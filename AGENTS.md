@@ -11,7 +11,7 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (a fork o
 
 ## Platforms
 
-- Windows, Linux, and macOS, each x64 and arm64, nothing else. Every change must build and pass tests on all three.
+- Windows, Linux, and macOS, each x64 and arm64. Every change must build and pass tests on all three.
 - File and folder names go through `util::sterilize_filename` with a `NameStyle`, and through `util::portable_file_name` when `--windows-filenames` is on. A suffix longer than `.f{itag}.frag{seq}.ts` needs a larger `SUFFIX_ROOM` (`output::final_location` keeps paths within MAX_PATH).
 - No Unix assumptions in code or tests: no hard-coded `/tmp` or `sh`, no unescaped paths in JSON. Gate platform code with `#[cfg(windows)]`/`#[cfg(unix)]` (see `src/platform.rs`, `util::set_mode`).
 - `rust-toolchain.toml` pins the Rust version; raise it in its own commit. When a dependency needs newer Rust, update `rust-version` in `Cargo.toml` and the oldest version in the README's "Building from source".
@@ -21,8 +21,8 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (a fork o
 
 ## Code
 
-- One module per file. A module with submodules is a folder with `mod.rs`. Shared types live in `src/types/`; update them before the feature that uses them.
-- Split a file over 400 lines only when editing it anyway, and say so in the commit. Don't refactor untouched files unless asked.
+- One module per file. Shared types live in `src/types/`; update them before the feature that uses them.
+- Must split a file over 400 lines only when editing it, and say so in the commit. Don't refactor untouched files unless asked.
 - No crate-wide `allow(...)`. Fix clippy findings; suppress only a false positive, narrowly, with `reason`. Remove unused code, dependencies, and their tests.
 - Change dependencies with `cargo add`/`cargo remove`; never hand-edit `Cargo.lock`.
 - No `unsafe` unless truly necessary; prefer a maintained safe wrapper. Lifting `#![forbid(unsafe_code)]` in `main.rs` needs a good reason and a `// SAFETY:` comment on each `unsafe` block.
@@ -45,8 +45,8 @@ cargo build --release --locked   # only when Cargo.toml, dependencies, or build.
 ```
 
 - While working, run the tests for what changed (`cargo test <name or module>`) after each change, and clippy after a set of related changes. Run the whole suite for broad changes and before pushing. A passing run stays valid while its inputs are unchanged.
-- If you don't know whether the affected tests already fail, run them once before the first edit, and report failures that were already there.
-- Local test binary: `cargo build --profile fast` (`target/fast/`). Use `--release` only to check the release build or measure speed or memory.
+- Run a baseline only when you suspect a failure already existed, and report those failures.
+- Local test binary: `cargo build --profile fast` (`target/fast/`).
 - Keep tests essential: every option under "Usage and options", downloads and storage, quality/codec selection, file names, ffmpeg arguments, and parsing of URLs, yt-dlp output, watch pages, durations, and cookies. None for logging, the progress line, help layout, version strings, or small helpers.
 - Minor-feature tests go only in `src/minor_tests.rs` (`#[cfg(test)] mod minor_tests;`, created with the first one), so they can be deleted at once.
 - Download behavior tests use the fake googlevideo server in `src/download/tests/`: `mod.rs`, retries in `retry/` (near-head in `retry/near_head.rs`), `resume.rs`, `sqlite.rs`, `recovery.rs`. Build them from the helpers in `tests/mod.rs` (`session_for`, `download_quickly`, `assert_output`, `assert_complete`, `stored_database`, `fail_inserts`, `forbidden_from`).
@@ -71,19 +71,18 @@ cargo build --release --locked   # only when Cargo.toml, dependencies, or build.
 
 ## Working in the repo
 
-- Change files with the editor's file tools, never the shell (redirection, `sed -i`, `perl -i`, `tee`). Never edit `.env` or `.env.*` except `.env.example`.
-- Grep before opening files, read only what you need, and cap output (`| head`; `| tail` for test and build failures).
+- Grep before opening files, read only what you need (use `offset` and `limit` on large files), and cap output (`| head`; `| tail` for test and build failures). Don't re-read a file after editing it. Never read lockfiles or build outputs.
 - Inspect git with `git status -s`, `git diff --stat`, and `git log --oneline -n 20`.
-- Delete temporary files and folders you created (test outputs, downloaded tools) before finishing.
-- Be brief, and reply in the user's language. Report completion in one sentence, then list only what applies: failing tests, untested changes, file splits, skipped steps, assumptions.
+- Delete temporary files and folders you created before finishing.
+- Report completion in one sentence, then list only what applies: failing tests, untested changes, file splits, skipped steps, assumptions.
+- Keep code, comments, commits, issues, PRs, and handoffs brief; do not write long prose.
 
 ## Commits
 
 - Title (Conventional Commits): `<type>(<scope>): <lowercase imperative summary>`, no trailing period. Types: `feat`, `fix`, `refactor`, `test`, `docs`, `ci`, `chore`. The scope is the module (`download`, `cli`), omitted for broad changes. `(#12)` only for a PR commit. Releases: `chore: release 0.2.0`. Example: `feat(cli): add --recover-private`.
 - Body: a bullet list of what changed, plus a paragraph on Go bugs fixed or behavior changes.
 - One commit per completed step. Each builds on its own and updates the docs it affects (`README.md`, `docs/CHANGES_FROM_GO.md`, `docs/NOT_TESTED.md`, this file). In a large docs update, attach each change to its commit; the rest goes in a separate `docs:` commit.
-- Commit and push only when asked, and pause after each step for review.
-- Never force-push or rewrite pushed history; unpushed commits may be reorganized. Never commit secrets.
+- Push only when asked. Never force-push or rewrite pushed history; unpushed commits may be reorganized. Never commit secrets.
 - Fold a fix into the unpushed commit it fixes, not a follow-up commit.
 - Before pushing, check each message against its diff, and drop lines that no longer match.
 - Do everything a handoff asks, including PR descriptions and questions for the user.
