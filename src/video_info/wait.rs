@@ -16,7 +16,7 @@ pub(super) async fn sleep_until_unix(cancel: &CancellationToken, unix: i64) -> b
     loop {
         let left = unix - chrono::Utc::now().timestamp();
         if left <= 0 {
-            return true;
+            return !cancel.is_cancelled();
         }
         if !sleep_or_cancel(cancel, Duration::from_secs((left as u64).min(60))).await {
             return false;

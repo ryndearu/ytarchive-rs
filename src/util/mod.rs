@@ -53,10 +53,10 @@ pub async fn sleep_wall_clock(cancel: &CancellationToken, dur: Duration) -> bool
     };
     loop {
         let Ok(remaining) = deadline.duration_since(SystemTime::now()) else {
-            return true;
+            return !cancel.is_cancelled();
         };
         if remaining.is_zero() {
-            return true;
+            return !cancel.is_cancelled();
         }
         if !sleep_or_cancel(cancel, remaining.min(Duration::from_secs(60))).await {
             return false;

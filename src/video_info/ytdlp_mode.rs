@@ -139,7 +139,9 @@ impl Extractor {
     ) -> bool {
         if *poll_count == 0 {
             log::finish_inline();
-            self.ask_ahead().await;
+            if !self.ask_ahead().await {
+                return false;
+            }
             log_general!("You have opted to wait for a livestream to be scheduled. Retrying every {secs} seconds.");
         }
         if !sleep_wall_clock(&self.cancel, Duration::from_secs(secs)).await {
@@ -179,6 +181,8 @@ impl Extractor {
                         }
                         if is_channel_offline_error(&error) {
                             retries = 0;
+                            // Back to idle: warn again if an error comes back.
+                            last_warned = None;
                         }
                         if !is_channel_offline_error(&error) && !is_transient_error(&error) {
                             let text = error.to_string();
@@ -223,14 +227,14 @@ impl Extractor {
                     log_debug!("Livestream status is upcoming mid-download");
                     return None;
                 }
-                if self.reject_negative_live_from() {
+                if self.reject_live_from_offset() {
                     return None;
                 }
                 retries = 0;
                 self.print_info(&info.channel, &info.title);
                 let interval = self.upcoming_wait_interval(info.start_unix).await?;
-                if !polling_announced {
-                    self.ask_ahead().await;
+                if !polling_announced && !self.ask_ahead().await {
+                    return None;
                 }
                 let secs = interval.as_secs().max(1);
                 let mut polling = true;
@@ -319,7 +323,8 @@ impl Extractor {
                 };
                 match self.retry_or_fail(&mut retries, msg).await {
                     Step::Retry => continue,
-                    Step::Fail => return self.fail_info(msg),
+                    // Mid-download (after --start-delay), the URLs still work.
+                    Step::Fail => return self.keep_urls_or_fail(msg),
                     Step::Cancelled => return None,
                 }
             }
@@ -339,6 +344,21 @@ impl Extractor {
             log_error!("No video ID found");
             return None;
         }
+        if self.in_progress {
+            self.live = info.is_live;
+        }
+        let Some(sel) = self.select(&info.urls).await else {
+            // /live may show a stream whose formats come later, or another
+            // stream once this one ends.
+            if let Some(secs) = self.channel_wait_secs()
+                && !self.cancel.is_cancelled()
+            {
+                log_general!("Continuing to check the channel.");
+                self.video_id.clear();
+                self.recheck_channel_after(secs).await;
+            }
+            return None;
+        };
         // Pin a channel's /live URL to the stream it resolved to, so URL
         // refreshes keep following this stream even if the channel starts
         // another one. The channel monitor starts each run from /live again.
@@ -358,11 +378,6 @@ impl Extractor {
         {
             log_general!("Stream started at time {}", local_unix_timestamp(start));
         }
-
-        if self.in_progress {
-            self.live = info.is_live;
-        }
-        let sel = self.select(&info.urls).await?;
         if !self.in_progress {
             let page = format!("https://www.youtube.com/watch?v={}", self.video_id);
             self.format_info = format_info_from_ytdlp(&info, &page);

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::log_unplayable;
 use crate::types::player_response::{PLAYABLE_ERROR, PLAYABLE_OFFLINE, PLAYABLE_OK, PLAYABLE_UNPLAYABLE};
-use crate::types::{DEFAULT_POLL_SECS, FormatSelection, PlayerResponse};
+use crate::types::{DEFAULT_POLL_SECS, DEFAULT_TARGET_DURATION_SECS, PlayerResponse};
 use crate::util::sleep_wall_clock;
 use crate::video_info::Extractor;
 use crate::{log, log_debug, log_error, log_general, log_warn};
@@ -35,6 +35,9 @@ impl Extractor {
             self.is_channel = true;
             self.members_only = self.opts.members_only;
             self.video_id.clear();
+            // Or the next stream inherits them when its own are missing.
+            self.last_sq = None;
+            self.target_duration = DEFAULT_TARGET_DURATION_SECS;
         }
     }
 
@@ -48,18 +51,21 @@ impl Extractor {
     }
 
     /// Passes over the stream `/live` showed and checks the channel again.
-    pub(in crate::video_info) async fn skip_channel_stream(
-        &mut self,
-        secs: u64,
-        probe_head: bool,
-    ) -> Option<FormatSelection> {
-        self.channel_skip_ids.insert(self.video_id.clone());
-        self.reset_to_channel();
-        if !sleep_wall_clock(&self.cancel, Duration::from_secs(secs)).await {
-            return None;
+    /// `temporary`: the stream may become usable (formats not published
+    /// yet), so it's skipped only for a few polls.
+    pub(in crate::video_info) async fn skip_channel_stream(&mut self, secs: u64, temporary: bool) {
+        if temporary {
+            self.channel_skip_polls.insert(self.video_id.clone(), UNUSABLE_SKIP_POLLS);
+        } else {
+            self.channel_skip_ids.insert(self.video_id.clone());
         }
-        // A skipped stream stays skipped, so this recurses once per stream at most.
-        Box::pin(self.get_video_info_player_response(probe_head)).await
+        self.reset_to_channel();
+        self.recheck_channel_after(secs).await;
+    }
+
+    /// Waits `secs`, then has `fetch_video_info` look up the channel again.
+    pub(in crate::video_info) async fn recheck_channel_after(&mut self, secs: u64) {
+        self.recheck_channel = sleep_wall_clock(&self.cancel, Duration::from_secs(secs)).await;
     }
 
     /// Waits one poll interval on an idle channel, asking for quality ahead on
@@ -68,7 +74,9 @@ impl Extractor {
         let secs = self.retry_secs.unwrap_or(DEFAULT_POLL_SECS);
         if *live_waited == 0 {
             log::finish_inline();
-            self.ask_ahead().await;
+            if !self.ask_ahead().await {
+                return false;
+            }
             log_general!("You have opted to wait for a livestream to be scheduled. Retrying every {secs} seconds.");
         }
         if !sleep_wall_clock(&self.cancel, Duration::from_secs(secs)).await {

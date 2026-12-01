@@ -63,11 +63,7 @@ pub async fn start(opts: Arc<Options>, http: Http, interrupt: Arc<Interrupt>) ->
         Some(url) => url.clone(),
         None => match read_answer("Enter a youtube livestream URL: ").await {
             Some(url) if !url.is_empty() => url,
-            answer => {
-                // Closed stdin leaves the cursor after the prompt.
-                if answer.is_none() {
-                    println!();
-                }
+            _ => {
                 log_error!("No URL was given.");
                 return ExitCode::FAILURE;
             }

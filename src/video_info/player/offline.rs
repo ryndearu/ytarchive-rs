@@ -35,7 +35,7 @@ impl Extractor {
             log_debug!("Livestream status is {PLAYABLE_OFFLINE} mid-download");
             return OfflineStep::Return(Outcome::NotUsable);
         }
-        if self.reject_negative_live_from() {
+        if self.reject_live_from_offset() {
             return OfflineStep::Return(Outcome::NotUsable);
         }
         if self.wait == Action::DoNot {
@@ -49,8 +49,8 @@ impl Extractor {
         {
             return OfflineStep::Return(Outcome::NotUsable);
         }
-        if state.first_wait {
-            self.ask_ahead().await;
+        if state.first_wait && !self.ask_ahead().await {
+            return OfflineStep::Return(Outcome::NotUsable);
         }
 
         if let Some(secs) = self.retry_secs {

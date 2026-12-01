@@ -19,6 +19,7 @@ use crate::error::Error;
 use crate::formats::{self, UrlMap};
 use crate::http::Http;
 use crate::input_url::InputUrl;
+use crate::live_from::is_offset;
 use crate::stream_meta::{apply_metadata, default_metadata, format_info_from_player_response, local_timestamp};
 use crate::types::{
     Action, DEFAULT_POLL_SECS, DEFAULT_TARGET_DURATION_SECS, FormatInfo, FormatSelection, LiveStatus, MetaInfo,
@@ -57,6 +58,10 @@ pub struct Extractor {
     /// starts), skipped for the given number of further channel polls.
     pub(super) channel_skip_polls: HashMap<String, u32>,
     pub skipped_already_recorded: bool,
+    /// The stream found on the channel was passed over; look up the
+    /// channel again (a loop, not recursion, since a temporary skip can
+    /// repeat for hours).
+    recheck_channel: bool,
     /// The last lookup failed on a network or server error that may pass,
     /// so `--monitor-channel` doesn't count it against the stream.
     pub transient_failure: bool,
@@ -113,6 +118,7 @@ impl Extractor {
             channel_skip_ids: skip_ids.clone(),
             channel_skip_polls: HashMap::new(),
             skipped_already_recorded: false,
+            recheck_channel: false,
             transient_failure: false,
             wait: opts.wait,
             retry_secs: opts.retry_stream.map(|duration| duration.as_secs()),
@@ -154,10 +160,18 @@ impl Extractor {
 
     /// Before waiting for a scheduled stream, ask for the quality so nobody
     /// needs to be around when it starts.
-    async fn ask_ahead(&mut self) {
+    /// `false` if no valid quality was given (see `prompt_quality`).
+    #[must_use]
+    async fn ask_ahead(&mut self) -> bool {
         if self.selected.is_empty() && self.fixed_itag.is_none() {
-            self.selected = formats::prompt_quality(&formats::selectable_qualities(self.opts.video_only), true).await;
+            let qualities = formats::selectable_qualities(self.opts.video_only);
+            let Some(selected) = formats::prompt_quality(&qualities, true).await else {
+                log_error!("No valid quality was given.");
+                return false;
+            };
+            self.selected = selected;
         }
+        true
     }
 
     fn print_info(&mut self, channel: &str, title: &str) {
@@ -176,9 +190,13 @@ impl Extractor {
         self.printed_info = Some((channel.to_string(), title.to_string()));
     }
 
-    pub(super) fn reject_negative_live_from(&self) -> bool {
-        if self.opts.live_from.as_deref().is_some_and(|value| value.trim().starts_with('-')) {
-            log_error!("Option --live-from with a negative duration is not valid for a scheduled stream.");
+    /// A stream that hasn't started has nothing to seek into; `30m` is
+    /// often meant as `--start-delay 30m`.
+    pub(super) fn reject_live_from_offset(&self) -> bool {
+        if self.opts.live_from.as_deref().is_some_and(is_offset) {
+            log_error!(
+                "Option --live-from with a duration or time is not valid for a scheduled stream. Use --start-delay to start later."
+            );
             return true;
         }
         false
@@ -203,10 +221,15 @@ impl Extractor {
         if !self.due() {
             return None;
         }
-        let selection = if self.opts.ytdlp_info {
-            self.get_video_info_ytdlp(probe_head).await
-        } else {
-            self.get_video_info_player_response(probe_head).await
+        let selection = loop {
+            let selection = if self.opts.ytdlp_info {
+                self.get_video_info_ytdlp(probe_head).await
+            } else {
+                self.get_video_info_player_response(probe_head).await
+            };
+            if !std::mem::take(&mut self.recheck_channel) {
+                break selection;
+            }
         };
         // A failed extraction can take minutes, and the workers queued on the
         // refresh lock would each run another one right away.
@@ -262,7 +285,8 @@ impl Extractor {
                         "The stream on the channel ({}) can't be downloaded ({error}); continuing to check the channel.",
                         self.video_id
                     );
-                    return self.skip_channel_stream(secs, probe_head).await;
+                    self.skip_channel_stream(secs, false).await;
+                    return None;
                 }
                 if ytdlp::is_ended_error(&error) {
                     if self.in_progress {
@@ -306,13 +330,11 @@ impl Extractor {
                     "The stream on the channel ({}) has ended; continuing to check the channel.",
                     self.video_id
                 );
-                return self.skip_channel_stream(secs, probe_head).await;
+                self.skip_channel_stream(secs, false).await;
+                return None;
             }
             log_general!("{ENDED_MESSAGE}");
             return None;
-        }
-        if !self.in_progress {
-            log_general!("Stream started at time {}", local_timestamp(&details.start_timestamp));
         }
 
         let Some(sel) = self.select(&info.urls).await else {
@@ -320,11 +342,12 @@ impl Extractor {
                 && !self.cancel.is_cancelled()
             {
                 log_general!("Continuing to check the channel.");
-                return self.skip_channel_stream(secs, probe_head).await;
+                self.skip_channel_stream(secs, true).await;
             }
             return None;
         };
         if !self.in_progress {
+            log_general!("Stream started at time {}", local_timestamp(&details.start_timestamp));
             self.format_info = format_info_from_player_response(&player_response);
             self.metadata = apply_metadata(&default_metadata(&self.opts.metadata_overrides), &self.format_info);
             if let Some(updated) = player_response.microformat.player_microformat_renderer.thumbnail.thumbnails.first()
@@ -347,26 +370,21 @@ impl Extractor {
         let video_only = self.opts.video_only;
         let sel = match self.fixed_itag {
             Some(itag) => formats::select_fixed(urls, itag, video_only),
-            None => {
-                let sel = formats::select_interactive(
-                    urls,
-                    std::mem::take(&mut self.selected),
-                    self.codecs.as_deref(),
-                    video_only,
-                )
+            // Kept until a stream passes: a channel wait may pass this one
+            // over and select again for the next.
+            None => formats::select_interactive(urls, self.selected.clone(), self.codecs.as_deref(), video_only)
                 .await
                 .inspect_err(|error| log_error!("{error}"))
-                .ok()?;
-                self.fixed_itag = Some(sel.video_itag);
-                sel
-            }
+                .ok()?,
         };
-        match formats::validate(&sel, video_only) {
-            Ok(()) => Some(sel),
-            Err(error) => {
-                log_error!("{error}");
-                None
-            }
+        if let Err(error) = formats::validate(&sel, video_only) {
+            log_error!("{error}");
+            return None;
         }
+        if self.fixed_itag.is_none() {
+            self.fixed_itag = Some(sel.video_itag);
+            self.selected.clear();
+        }
+        Some(sel)
     }
 }

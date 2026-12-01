@@ -53,6 +53,18 @@ fn log_unplayable(player_response: &PlayerResponse, ended: bool, in_progress: bo
     );
 }
 
+/// Warns once per distinct error while waiting on a channel, so a broken
+/// wait isn't silent forever; repeats (and `quiet` ones) go to debug.
+fn warn_once(last_warned: &mut Option<String>, message: String, quiet: bool) {
+    if quiet || last_warned.as_deref() == Some(message.as_str()) {
+        log_debug!("{message}");
+    } else {
+        log::finish_inline();
+        log_warn!("{message}");
+        *last_warned = Some(message);
+    }
+}
+
 impl Extractor {
     pub(super) async fn get_playable_player_response(&mut self) -> Outcome {
         let newlines = self.opts.status_newlines;
@@ -146,15 +158,8 @@ impl Extractor {
                     if wait_on_channel {
                         // An offline channel still returns a player response, so
                         // this is a mistyped channel, expired cookies, or a page
-                        // change: warn once per distinct error instead of
-                        // polling silently forever.
-                        if transient || last_warned.as_deref() == Some(err.as_str()) {
-                            log_debug!("Error while waiting on channel: {err}");
-                        } else {
-                            log::finish_inline();
-                            log_warn!("Error while waiting on channel: {err}");
-                            last_warned = Some(err);
-                        }
+                        // change.
+                        warn_once(&mut last_warned, format!("Error while waiting on channel: {err}"), transient);
                         if !self
                             .reset_and_wait_on_channel(
                                 &mut wait_state.live_waited,
@@ -191,6 +196,30 @@ impl Extractor {
             };
 
             let details = &player_response.video_details;
+            let playability = &player_response.playability_status;
+            // LOGIN_REQUIRED (bot check, private) and ERROR (deleted) often
+            // come without video details; retrying won't change them.
+            if details.video_id.is_empty()
+                && !playability.reason.is_empty()
+                && !matches!(playability.status.as_str(), "" | PLAYABLE_OK | PLAYABLE_OFFLINE)
+            {
+                let message = format!("Playability status: {}. Reason: {}", playability.status, playability.reason);
+                if wait_on_channel {
+                    warn_once(&mut last_warned, message, false);
+                    if !self
+                        .reset_and_wait_on_channel(&mut wait_state.live_waited, &mut wait_state.retry_count, newlines)
+                        .await
+                    {
+                        return Outcome::NotUsable;
+                    }
+                    continue;
+                }
+                log::finish_inline();
+                log_error!("{message}");
+                self.live = false;
+                self.unavailable = true;
+                return Outcome::NotUsable;
+            }
             if details.video_id.is_empty() {
                 if wait_on_channel {
                     if !self
@@ -222,6 +251,8 @@ impl Extractor {
                 return Outcome::NotUsable;
             }
             details_retries = 0;
+            // Warn again if an error comes back after the channel recovered.
+            last_warned = None;
 
             // /live falls back to a stream /streams passed over. Reloading its
             // watch page would only skip it again, and restart the countdown
@@ -243,6 +274,12 @@ impl Extractor {
             let broadcast = &player_response.microformat.player_microformat_renderer.live_broadcast_details;
             let not_live = streamability.video_id.is_empty() && !details.is_live_content;
             if wait_on_channel && (skipped || self.report_channel_unusable(&player_response, not_live)) {
+                // Now passed over, so look again at once: another stream may
+                // be live on the channel too.
+                if !skipped {
+                    self.reset_to_channel();
+                    continue;
+                }
                 if !self
                     .reset_and_wait_on_channel(&mut wait_state.live_waited, &mut wait_state.retry_count, newlines)
                     .await
@@ -311,7 +348,9 @@ impl Extractor {
                             let secs = self.retry_secs.unwrap_or(DEFAULT_POLL_SECS);
                             if wait_state.live_waited == 0 {
                                 log::finish_inline();
-                                self.ask_ahead().await;
+                                if !self.ask_ahead().await {
+                                    return Outcome::NotUsable;
+                                }
                                 log_general!(
                                     "The stream on the channel's /live page has not started. Checking the channel every {secs} seconds."
                                 );

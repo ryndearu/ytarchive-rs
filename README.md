@@ -171,7 +171,7 @@ Flag names match Go ytarchive, and Go-style single-dash long flags (`-threads 4`
         --trace    Trace output
         --newline  Print progress on new lines instead of updating one line
 
-Durations accept units (`1d8h10m`, `90s`) or time strings (`01:30:00`). `--live-from` also accepts negative durations (`-30m`) and `now`.
+Durations accept units (`1d8h10m`, `90s`) or time strings (`01:30:00`). `--live-from` also accepts negative durations (`-30m`) and `now`. On a stream that hasn't started, only `now` works; use `--start-delay` to start later.
 
 Without `--proxy`, the proxy environment variables (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`) are used. The proxy configured in the Windows or macOS system settings is not.
 

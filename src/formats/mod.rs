@@ -6,7 +6,7 @@ mod tests;
 use std::collections::HashMap;
 
 use crate::error::{Error, Result};
-use crate::prompt::get_user_input;
+use crate::prompt::read_answer;
 use crate::types::{
     AUDIO_ITAG, BEST_CODEC_ORDER, FormatSelection, FragmentUrl, VIDEO_QUALITIES, VideoCodec, VideoItag, itags_for_label,
 };
@@ -180,9 +180,10 @@ pub fn validate(sel: &FormatSelection, video_only: bool) -> Result<()> {
     Ok(())
 }
 
-/// Prompts until the user enters at least one valid quality.
+/// Prompts until the user enters at least one valid quality. `None` when
+/// stdin closes after an invalid answer: `best` isn't what was asked for.
 /// `waiting`: the stream hasn't started, so every possible quality is offered.
-pub async fn prompt_quality(qualities: &[&str], waiting: bool) -> Vec<String> {
+pub async fn prompt_quality(qualities: &[&str], waiting: bool) -> Option<Vec<String>> {
     if waiting {
         println!(
             "Since you are going to wait for the stream, you must pre-emptively select a video quality.\n\
@@ -191,16 +192,19 @@ pub async fn prompt_quality(qualities: &[&str], waiting: bool) -> Vec<String> {
         );
     }
     println!("Available video qualities: {}", quality_list_string(qualities));
+    let mut invalid = false;
     loop {
-        let mut quality = get_user_input("Enter desired video quality: ").await;
-        if quality.is_empty() {
-            quality = DEFAULT_QUALITY.into();
-        }
+        let quality = match read_answer("Enter desired video quality: ").await {
+            Some(quality) if !quality.is_empty() => quality,
+            None if invalid => return None,
+            _ => DEFAULT_QUALITY.into(),
+        };
         let sel = parse_quality_selection(&quality);
         if !sel.is_empty() {
-            return sel;
+            return Some(sel);
         }
         println!("No valid qualities selected");
+        invalid = true;
     }
 }
 
@@ -226,7 +230,9 @@ pub async fn select_interactive(
                 return Err(Error::NoUrls("video".into()));
             }
         }
-        selected = prompt_quality(&offered, false).await;
+        selected = prompt_quality(&offered, false)
+            .await
+            .ok_or_else(|| Error::InvalidArg("no valid quality was given".into()))?;
     }
     let sel = match try_select(urls, &selected, codecs, video_only) {
         Some(sel) => sel,

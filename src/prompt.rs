@@ -24,7 +24,7 @@ pub async fn read_answer(prompt: &str) -> Option<String> {
     }
 
     let _prompt = enter_prompt();
-    spawn_blocking(|| {
+    let answer = spawn_blocking(|| {
         let mut text = String::new();
         match io::stdin().lock().read_line(&mut text) {
             Ok(0) => None,
@@ -37,7 +37,12 @@ pub async fn read_answer(prompt: &str) -> Option<String> {
     })
     .await
     .ok()
-    .flatten()
+    .flatten();
+    // Closed stdin leaves the cursor after the prompt.
+    if answer.is_none() {
+        println!();
+    }
+    answer
 }
 
 /// Prints `prompt` and reads one trimmed line from stdin (empty when stdin

@@ -61,6 +61,11 @@ pub fn validate_live_from(value: &str) -> Result<()> {
     parse_live_from(value).map(|_| ())
 }
 
+/// Whether `value` points anywhere but the stream start or `now`.
+pub fn is_offset(value: &str) -> bool {
+    matches!(parse_live_from(value), Ok(Some((_, duration))) if !duration.is_zero())
+}
+
 /// Resolves `--live-from` (`now`, `-DURATION`, or `DURATION`/time string)
 /// against the current stream position.
 pub fn resolve_live_from(value: &str, last_sq: u64, target_duration: u32) -> Result<LiveFrom> {
