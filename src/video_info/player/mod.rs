@@ -4,6 +4,7 @@
 mod channel;
 mod offline;
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use self::offline::{OfflineStep, OfflineWaitState};
@@ -12,7 +13,7 @@ use crate::error::Error;
 use crate::types::player_response::{PLAYABLE_ERROR, PLAYABLE_OFFLINE, PLAYABLE_OK, PLAYABLE_UNPLAYABLE};
 use crate::types::{DEFAULT_POLL_SECS, PlayerResponse};
 use crate::util::{sleep_or_cancel, sleep_wall_clock};
-use crate::watch_page::{get_video_html, parse_player_response, video_id_from_watch_page};
+use crate::watch_page::{MembersFilter, get_video_html, parse_player_response, video_id_from_watch_page};
 use crate::{log, log_debug, log_error, log_general, log_info, log_warn};
 
 pub enum Outcome {
@@ -72,12 +73,20 @@ impl Extractor {
             if self.cancel.is_cancelled() {
                 return Outcome::NotUsable;
             }
+            let skips = if self.is_channel { self.next_channel_skips() } else { HashSet::new() };
+            let members = if self.members_only {
+                MembersFilter::Only
+            } else if self.opts.cookies_file.is_some() {
+                MembersFilter::Any
+            } else {
+                MembersFilter::Exclude
+            };
             let (parsed, transient) = match get_video_html(
                 &self.http,
                 &self.page_url,
                 self.is_channel,
-                self.members_only,
-                &self.channel_skip_ids,
+                members,
+                &skips,
                 &self.cancel,
             )
             .await

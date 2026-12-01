@@ -17,6 +17,16 @@ const CANONICAL_WATCH_LINK: &str = r#"<link rel="canonical" href="https://www.yo
 /// Membership streams are near the top; don't scan the whole /streams tab.
 const MAX_STREAM_ITEM_CHECK: usize = 5;
 
+/// Which `/streams` items count, by their members-only badge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MembersFilter {
+    /// `--members-only`.
+    Only,
+    /// No cookies: a members-only stream can't be played.
+    Exclude,
+    Any,
+}
+
 /// Returns the JSON object assigned by `decl` inside a `<script>`.
 pub fn extract_json<'a>(html: &'a str, decl: &str) -> Option<&'a str> {
     let decl_at = html.find(decl)?;
@@ -48,8 +58,8 @@ pub fn video_id_from_watch_page(html: &str) -> Option<String> {
 }
 
 /// Watch URL of the first currently-live item on a channel's /streams tab not
-/// in `skip_ids`. With `members_only`, only items with a members-only badge count.
-pub fn newest_live_stream(data: &YtInitialData, members_only: bool, skip_ids: &HashSet<String>) -> Option<String> {
+/// in `skip_ids` that `members` lets through.
+pub fn newest_live_stream(data: &YtInitialData, members: MembersFilter, skip_ids: &HashSet<String>) -> Option<String> {
     let contents = data
         .contents
         .two_column_browse_results_renderer
@@ -65,11 +75,13 @@ pub fn newest_live_stream(data: &YtInitialData, members_only: bool, skip_ids: &H
         .map(|content| &content.rich_item_renderer.content.video_renderer)
         .filter(|video| !skip_ids.contains(&video.video_id))
         .filter(|video| {
-            !members_only
-                || video
-                    .badges
-                    .iter()
-                    .any(|badge| badge.metadata_badge_renderer.style == "BADGE_STYLE_TYPE_MEMBERS_ONLY")
+            let is_members =
+                video.badges.iter().any(|badge| badge.metadata_badge_renderer.style == "BADGE_STYLE_TYPE_MEMBERS_ONLY");
+            match members {
+                MembersFilter::Only => is_members,
+                MembersFilter::Exclude => !is_members,
+                MembersFilter::Any => true,
+            }
         })
         .find(|video| {
             video
@@ -84,7 +96,7 @@ pub fn newest_live_stream(data: &YtInitialData, members_only: bool, skip_ids: &H
 pub async fn fetch_newest_live_stream(
     http: &Http,
     live_url: &str,
-    members_only: bool,
+    members: MembersFilter,
     skip_ids: &HashSet<String>,
     cancel: &CancellationToken,
 ) -> Result<Option<String>> {
@@ -102,7 +114,7 @@ pub async fn fetch_newest_live_stream(
             return Ok(None);
         }
     };
-    Ok(newest_live_stream(&data, members_only, skip_ids))
+    Ok(newest_live_stream(&data, members, skip_ids))
 }
 
 /// HTML for the stream's watch page. For channel URLs, a live item on the
@@ -111,12 +123,13 @@ pub async fn get_video_html(
     http: &Http,
     page_url: &str,
     is_channel: bool,
-    members_only: bool,
+    members: MembersFilter,
     skip_ids: &HashSet<String>,
     cancel: &CancellationToken,
 ) -> Result<String> {
+    let members_only = members == MembersFilter::Only;
     if is_channel {
-        match fetch_newest_live_stream(http, page_url, members_only, skip_ids, cancel).await {
+        match fetch_newest_live_stream(http, page_url, members, skip_ids, cancel).await {
             Ok(Some(stream_url)) => match http.get_bytes_cancellable(&stream_url, cancel).await {
                 Ok(page) => return Ok(String::from_utf8_lossy(&page).into_owned()),
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
@@ -208,18 +221,27 @@ mod tests {
     #[test]
     fn finds_live_stream() {
         let empty = HashSet::new();
-        let data = initial_data(vec![item("a", false, false), item("b", true, false), item("c", true, true)]);
-        assert_eq!(newest_live_stream(&data, false, &empty).as_deref(), Some("https://www.youtube.com/watch?v=b"));
-        assert_eq!(newest_live_stream(&data, true, &empty).as_deref(), Some("https://www.youtube.com/watch?v=c"));
         let skip = HashSet::from(["b".to_string()]);
-        assert_eq!(newest_live_stream(&data, false, &skip).as_deref(), Some("https://www.youtube.com/watch?v=c"));
+        let data = initial_data(vec![item("a", false, false), item("b", true, false), item("c", true, true)]);
+        let members_first = initial_data(vec![item("m", true, true), item("p", true, false), item("n", false, false)]);
+        let cases = [
+            ("any", &data, MembersFilter::Any, &empty, Some("b")),
+            ("members only", &data, MembersFilter::Only, &empty, Some("c")),
+            ("skipped", &data, MembersFilter::Any, &skip, Some("c")),
+            ("no cookies", &members_first, MembersFilter::Exclude, &empty, Some("p")),
+            ("cookies", &members_first, MembersFilter::Any, &empty, Some("m")),
+        ];
+        for (case, data, members, skip_ids, expected) in cases {
+            let expected = expected.map(|id| format!("https://www.youtube.com/watch?v={id}"));
+            assert_eq!(newest_live_stream(data, members, skip_ids), expected, "case {case}");
+        }
     }
 
     #[test]
     fn only_first_five_items() {
         let mut items: Vec<_> = (0..5).map(|number| item(&number.to_string(), false, false)).collect();
         items.push(item("late", true, false));
-        assert_eq!(newest_live_stream(&initial_data(items), false, &HashSet::new()), None);
+        assert_eq!(newest_live_stream(&initial_data(items), MembersFilter::Any, &HashSet::new()), None);
     }
 
     /// Hits YouTube. Run with `cargo test -- --ignored live_watch_page`.
@@ -231,7 +253,7 @@ mod tests {
             &http,
             "https://www.youtube.com/@LofiGirl/live",
             true,
-            false,
+            MembersFilter::Exclude,
             &HashSet::new(),
             &CancellationToken::new(),
         )

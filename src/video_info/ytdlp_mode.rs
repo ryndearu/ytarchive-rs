@@ -16,7 +16,7 @@ enum Step {
     Cancelled,
 }
 
-fn is_transient_error(error: &Error) -> bool {
+pub(super) fn is_transient_error(error: &Error) -> bool {
     match error {
         Error::Http(_) | Error::Io(_) => true,
         Error::HttpStatus { status, .. } => *status == 429 || *status >= 500,
@@ -31,6 +31,16 @@ fn is_transient_error(error: &Error) -> bool {
                 "connection reset",
                 "network is unreachable",
                 "no route to host",
+                "getaddrinfo failed",
+                "name or service not known",
+                "nodename nor servname",
+                "eof occurred",
+                "unexpected_eof",
+                "remotedisconnected",
+                "connection aborted",
+                "proxyerror",
+                "incompleteread",
+                "incomplete read",
                 "http error 5",
                 "http error 429",
             ]
@@ -149,6 +159,9 @@ impl Extractor {
                             log_error!("yt-dlp extraction failed: {error}");
                             return None;
                         }
+                        if is_channel_offline_error(&error) {
+                            retries = 0;
+                        }
                         if !is_channel_offline_error(&error) && !is_transient_error(&error) {
                             let text = error.to_string();
                             if last_warned.as_deref() != Some(text.as_str()) {
@@ -246,6 +259,7 @@ impl Extractor {
                     "The video on the channel's /live page ({}) has ended or is not a livestream; continuing to check the channel.",
                     info.id
                 );
+                retries = 0;
                 if last_warned.as_deref() != Some(text.as_str()) {
                     log::finish_inline();
                     log_general!("{text}");

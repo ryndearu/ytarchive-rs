@@ -101,7 +101,10 @@ pub fn format_info_from_ytdlp(info: &YtdlpExtraction, page_url: &str) -> FormatI
     format_info.insert("title".into(), info.title.trim().into());
     format_info.insert("channel_id".into(), info.channel_id.clone());
     format_info.insert("channel".into(), info.channel.clone());
-    format_info.insert("upload_date".into(), info.upload_date.clone());
+    // yt-dlp can leave upload_date null for a live stream; the watch-page
+    // path uses the start date as well.
+    let upload_date = if info.upload_date.is_empty() { start_date.clone() } else { info.upload_date.clone() };
+    format_info.insert("upload_date".into(), upload_date);
     format_info.insert("start_date".into(), start_date);
     format_info.insert("publish_date".into(), info.upload_date.clone());
     format_info.insert("description".into(), info.description.trim().into());
@@ -178,6 +181,10 @@ mod tests {
         assert_eq!(format_info["upload_date"], "20261106");
         assert_eq!(format_info["publish_date"], "20261106");
         assert_eq!(format_info["year"], "2025");
+
+        // No upload date: the start date stands in for it.
+        let no_upload = YtdlpExtraction { upload_date: String::new(), ..info.clone() };
+        assert_eq!(format_info_from_ytdlp(&no_upload, "")["upload_date"], "20251107");
 
         // No start time: the date parts come from the upload date.
         let format_info = format_info_from_ytdlp(&YtdlpExtraction { start_unix: None, ..info }, "");

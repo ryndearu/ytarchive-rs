@@ -20,13 +20,14 @@ fn args() {
     };
     let args = build_args(&opts, "https://youtu.be/x", true);
     assert_eq!(
-        &args[..13],
+        &args[..14],
         [
             "--encoding",
             "utf-8",
             "--live-from-start",
             "--no-download-archive",
             "--no-match-filters",
+            "--no-flat-playlist",
             "--cookies",
             "c.txt",
             "--proxy",
@@ -40,7 +41,7 @@ fn args() {
     assert_eq!(&args[args.len() - 2..], ["--", "https://youtu.be/x"]);
     assert!(!build_args(&Options::default(), "u", false).contains(&"--ignore-no-formats-error".to_string()));
     let repaired = Options { ytdlp_cookies_file: Some("fixed.txt".into()), ..opts };
-    assert_eq!(&build_args(&repaired, "u", false)[5..7], ["--cookies", "fixed.txt"]);
+    assert_eq!(&build_args(&repaired, "u", false)[6..8], ["--cookies", "fixed.txt"]);
     let v4 = Options { ip_version: IpVersion::V4, ..Options::default() };
     assert!(build_args(&v4, "u", false).contains(&"--force-ipv4".to_string()));
     let v6 = Options { ip_version: IpVersion::V6, ..Options::default() };
@@ -146,6 +147,21 @@ async fn run_with_retry_fails_fast_on_missing_binary() {
     let err = run_with_retry(&opts, "https://youtu.be/x", false, 3, &CancellationToken::new()).await.unwrap_err();
     assert!(is_start_error(&err), "{err}");
     assert!(started.elapsed() < RETRY_DELAY, "should not sleep between spawn failures");
+}
+
+#[test]
+fn permanent_errors() {
+    let cases = [
+        ("ERROR: [youtube] x: Private video. Sign in if you've been granted access to this video", true),
+        ("ERROR: [youtube] x: Video unavailable", true),
+        ("ERROR: [youtube] x: This video is available to this channel's members on level: Tier 1", true),
+        ("ERROR: Unsupported URL: https://example.com", true),
+        ("ERROR: [youtube] x: Unable to download webpage: timed out", false),
+        ("ERROR: [youtube] x: HTTP Error 503: Service Unavailable", false),
+    ];
+    for (message, permanent) in cases {
+        assert_eq!(is_permanent_error(&Error::Ytdlp(message.into())), permanent, "{message}");
+    }
 }
 
 /// Hits YouTube. Run with `cargo test -- --ignored live_extraction`.

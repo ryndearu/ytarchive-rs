@@ -7,7 +7,7 @@ mod player;
 mod tests;
 mod ytdlp_mode;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -52,6 +52,9 @@ pub struct Extractor {
     /// `skip_ids` plus live streams found unusable while waiting on the
     /// channel, passed over when picking one from /streams.
     pub(super) channel_skip_ids: HashSet<String>,
+    /// Live streams whose status can still change (e.g. `UNPLAYABLE` as it
+    /// starts), skipped for the given number of further channel polls.
+    pub(super) channel_skip_polls: HashMap<String, u32>,
     pub skipped_already_recorded: bool,
 
     pub wait: Action,
@@ -104,6 +107,7 @@ impl Extractor {
             video_id,
             skip_ids: skip_ids.clone(),
             channel_skip_ids: skip_ids.clone(),
+            channel_skip_polls: HashMap::new(),
             skipped_already_recorded: false,
             wait: opts.wait,
             retry_secs: opts.retry_stream.map(|duration| duration.as_secs()),

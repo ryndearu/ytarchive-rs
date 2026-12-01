@@ -1,6 +1,7 @@
 //! Waiting on a channel's `/live` page: polling an idle channel and going
 //! back to `/live` when the stream it showed can't be used.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use super::log_unplayable;
@@ -10,7 +11,22 @@ use crate::util::sleep_wall_clock;
 use crate::video_info::Extractor;
 use crate::{log, log_debug, log_error, log_general, log_warn};
 
+/// Channel polls that pass over a live stream with a status error.
+const UNUSABLE_SKIP_POLLS: u32 = 3;
+
 impl Extractor {
+    /// IDs to pass over on `/streams` for this poll; counts down the
+    /// temporary skips.
+    pub(in crate::video_info) fn next_channel_skips(&mut self) -> HashSet<String> {
+        let mut skips = self.channel_skip_ids.clone();
+        self.channel_skip_polls.retain(|video_id, polls| {
+            skips.insert(video_id.clone());
+            *polls -= 1;
+            *polls > 0
+        });
+        skips
+    }
+
     /// Restores channel `/live` polling after a resolved watch page turns out
     /// unavailable, offline, or not yet live.
     pub(super) fn reset_to_channel(&mut self) {
@@ -72,8 +88,13 @@ impl Extractor {
         let video_id = &player_response.video_details.video_id;
         let reason = &player_response.playability_status.reason;
         // Or /streams keeps offering it first, and another stream that is
-        // live on the channel at the same time is never tried.
-        self.channel_skip_ids.insert(video_id.clone());
+        // live on the channel at the same time is never tried. A status
+        // error can be brief, so that stream is tried again later.
+        if not_live || ended {
+            self.channel_skip_ids.insert(video_id.clone());
+        } else {
+            self.channel_skip_polls.insert(video_id.clone(), UNUSABLE_SKIP_POLLS);
+        }
         if self.reported_unusable.insert((video_id.clone(), reason_key.to_string())) {
             log::finish_inline();
             if not_live {

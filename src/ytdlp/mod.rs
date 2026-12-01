@@ -35,7 +35,8 @@ pub fn build_args(opts: &Options, url: &str, ignore_no_formats: bool) -> Vec<Str
     // UTF-8 output regardless of the console code page (Windows), so titles
     // aren't mangled; user --ytdlp-opts come later and can override it.
     // A user's yt-dlp config with an archive or a match filter (often
-    // `!is_live`) would make yt-dlp skip the stream and print nothing. The
+    // `!is_live`) would make yt-dlp skip the stream and print nothing, and
+    // --flat-playlist would print a channel's /live without formats. The
     // config isn't ignored outright: it can hold --js-runtimes or PO tokens.
     let mut args = vec![
         "--encoding".to_string(),
@@ -43,6 +44,7 @@ pub fn build_args(opts: &Options, url: &str, ignore_no_formats: bool) -> Vec<Str
         "--live-from-start".into(),
         "--no-download-archive".into(),
         "--no-match-filters".into(),
+        "--no-flat-playlist".into(),
     ];
     if let Some(path) = opts.ytdlp_cookies_file.as_ref().or(opts.cookies_file.as_ref()) {
         args.push("--cookies".into());
@@ -127,8 +129,28 @@ pub fn is_start_error(error: &Error) -> bool {
     matches!(error, Error::Ytdlp(message) if message.starts_with("failed to start '"))
 }
 
-/// Runs yt-dlp up to `attempts` times, 2s apart. Stops early on cancel or
-/// spawn errors.
+/// yt-dlp's answer won't change on a retry (e.g. a private video), so
+/// `--recover-private` can take over without waiting.
+pub fn is_permanent_error(error: &Error) -> bool {
+    let Error::Ytdlp(message) = error else {
+        return false;
+    };
+    let lower = message.to_ascii_lowercase();
+    [
+        "private video",
+        "video unavailable",
+        "available to this channel's members",
+        "members-only content",
+        "has been removed",
+        "account associated with this video has been terminated",
+        "unsupported url",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// Runs yt-dlp up to `attempts` times, 2s apart. Stops early on cancel,
+/// spawn errors, or errors a retry can't fix.
 pub async fn run_with_retry(
     opts: &Options,
     url: &str,
@@ -141,7 +163,7 @@ pub async fn run_with_retry(
         match run(opts, url, ignore_no_formats, cancel).await {
             Ok(out) => return Ok(out),
             Err(Error::Cancelled) => return Err(Error::Cancelled),
-            Err(error) if is_start_error(&error) => return Err(error),
+            Err(error) if is_start_error(&error) || is_permanent_error(&error) => return Err(error),
             Err(error) => {
                 log_warn!("yt-dlp attempt {attempt}/{attempts} failed: {error}");
                 last_err = error;

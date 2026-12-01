@@ -131,9 +131,43 @@ async fn channel_wait_returns_to_live_when_the_found_stream_is_unusable() {
         assert_eq!(count("/watch?v=vid1"), vid1_hits, "case {case}: {paths:?}");
         if let Some(reason) = reported {
             assert_eq!(extractor.reported_unusable, HashSet::from([("vid1".into(), reason.into())]), "case {case}");
-            // /streams then offers the next live stream instead.
-            assert!(extractor.channel_skip_ids.contains("vid1"), "case {case}");
+            // /streams then offers the next live stream instead; for a while
+            // only if the stream's status can still change.
+            let lasting = matches!(reason, "NOT_LIVE" | "ENDED");
+            assert_eq!(extractor.channel_skip_ids.contains("vid1"), lasting, "case {case}");
+            assert_eq!(extractor.channel_skip_polls.contains_key("vid1"), !lasting, "case {case}");
         }
+    }
+}
+
+#[test]
+fn status_error_skip_expires_after_a_few_polls() {
+    let mut extractor = channel_extractor("http://127.0.0.1:1");
+    extractor.channel_skip_ids.insert("ended".into());
+    extractor.channel_skip_polls.insert("vid1".into(), 3);
+    for poll in 0..3 {
+        assert!(extractor.next_channel_skips().contains("vid1"), "poll {poll}");
+    }
+    let skips = extractor.next_channel_skips();
+    assert!(!skips.contains("vid1"));
+    assert!(skips.contains("ended"));
+}
+
+#[test]
+fn classifies_transient_ytdlp_errors() {
+    let cases = [
+        ("<urlopen error [Errno 11001] getaddrinfo failed>", true),
+        ("<urlopen error [Errno -2] Name or service not known>", true),
+        ("[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol", true),
+        ("('Connection aborted.', RemoteDisconnected('Remote end closed connection'))", true),
+        ("Unable to connect to proxy: ProxyError", true),
+        ("IncompleteRead(1024 bytes read)", true),
+        ("HTTP Error 503: Service Unavailable", true),
+        ("Private video. Sign in if you've been granted access", false),
+        ("Video unavailable", false),
+    ];
+    for (message, transient) in cases {
+        assert_eq!(ytdlp_mode::is_transient_error(&Error::Ytdlp(message.into())), transient, "{message}");
     }
 }
 
