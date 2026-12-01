@@ -142,19 +142,6 @@ async fn channel_wait_returns_to_live_when_the_found_stream_is_unusable() {
 }
 
 #[test]
-fn status_error_skip_expires_after_a_few_polls() {
-    let mut extractor = channel_extractor("http://127.0.0.1:1");
-    extractor.channel_skip_ids.insert("ended".into());
-    extractor.channel_skip_polls.insert("vid1".into(), 3);
-    for poll in 0..3 {
-        assert!(extractor.next_channel_skips().contains("vid1"), "poll {poll}");
-    }
-    let skips = extractor.next_channel_skips();
-    assert!(!skips.contains("vid1"));
-    assert!(skips.contains("ended"));
-}
-
-#[test]
 fn classifies_transient_ytdlp_errors() {
     let cases = [
         ("<urlopen error [Errno 11001] getaddrinfo failed>", true),

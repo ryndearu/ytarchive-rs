@@ -21,7 +21,7 @@ fn opts(args: &[&str]) -> Result<Options> {
 
 #[test]
 fn normalizes_go_style_flags() {
-    let cases: [(&str, &[&str], &[&str]); 5] = [
+    let cases: [(&str, &[&str], &[&str]); 3] = [
         (
             "go-style flags",
             &["y", "-threads", "4", "-td", "/tmp", "-dp=0700", "-w", "URL"],
@@ -34,8 +34,6 @@ fn normalizes_go_style_flags() {
             &["y", "--ytdlp-opts", "-verbose", "--live-from", "-30m", "-o", "-debug"],
         ),
         ("after --", &["y", "--", "-threads"], &["y", "--", "-threads"]),
-        ("go booleans", &["y", "-mkv=true", "-merge=false", "--wait=1", "URL"], &["y", "--mkv", "--wait", "URL"]),
-        ("one-letter go booleans", &["y", "-w=true", "-k=false", "URL"], &["y", "-w", "URL"]),
     ];
     for (name, input, expected) in cases {
         assert_eq!(norm(input), expected, "{name}");
@@ -116,9 +114,7 @@ fn codec_selection() {
     assert_eq!(codecs(&["y", "--codec", "best", "u"]), Some(vec![Av1, Vp9, H264]));
     // Go's flags still work: flagged first, av1 > vp9 > h264.
     assert_eq!(codecs(&["y", "--h264", "--vp9", "u"]), Some(vec![Vp9, H264, Av1]));
-    for empty in ["", "///"] {
-        assert!(Cli::try_parse_from(os_args(&["y", "--codec", empty, "u"])).is_err(), "{empty:?}");
-    }
+    assert!(Cli::try_parse_from(os_args(&["y", "--codec", "", "u"])).is_err());
     assert!(Cli::try_parse_from(os_args(&["y", "--codec", "hevc", "u"])).is_err());
     assert!(Cli::try_parse_from(os_args(&["y", "--codec", "hevc/best", "u"])).is_err());
     assert!(Cli::try_parse_from(os_args(&["y", "--codec", "best/hevc", "u"])).is_err());

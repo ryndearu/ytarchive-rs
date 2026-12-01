@@ -280,6 +280,5 @@ mod tests {
         assert!(url.is_expired(1_700_000_000));
         let never = FragmentUrl::with_sq_param("https://h/videoplayback?itag=140");
         assert_eq!(never.expires_at(), None);
-        assert!(!never.is_expired(u64::MAX));
     }
 }

@@ -217,7 +217,7 @@ On Windows, use double quotes instead of single quotes around templates, e.g. `-
 - Resume state (`{id}.f{itag}.state`) goes to `--temporary-dir`, or the current folder. Resume from the same folder; a different `-o` still finds it by video ID.
 - Data that can't be continued is kept as `{name}.f{itag}.ts.old` (or `.sqlite.old` with `--sqlite`) in the temporary folder. Delete it yourself when done.
 - If data can't be stored (full disk, failed `--sqlite` export), ytarchive exits 1 without merging and keeps everything. Run the same command again to continue.
-- If `{name}.mp4` already exists, the new file is `{name}-1`, up to `{name}-10`. Past that, the `.ts` files stay unmuxed.
+- If `{name}.mp4` already exists, the new file is `{name}-1`, up to `{name}-10`.
 
 ### Output template keys
 

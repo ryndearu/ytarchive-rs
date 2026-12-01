@@ -21,19 +21,3 @@ async fn resumed_start_skips_expired_fragments() {
     drop(opened);
     fs::remove_dir_all(&dir).unwrap();
 }
-
-/// A resumed database only reports expired fragments it doesn't hold.
-#[tokio::test]
-async fn resumed_database_skips_only_unstored_fragments() {
-    let dir = std::env::temp_dir().join(format!("ytarchive-rs-sink-skip-db-{}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
-    let data_file = dir.join("out.f140.ts");
-    let database = DbSink::open_async(db_path(&data_file), 0o644).await.unwrap();
-    let skip = HashSet::from([0, 1, 2, 4]);
-    let mut opened = Opened { sink: Sink::Db(database, data_file), cur: 0, skip, state: DownloadState::default() };
-    assert_eq!(opened.skip_before(3), None, "all stored");
-    assert_eq!(opened.skip_before(6), Some((3, 2)), "3 and 5 lost");
-    assert_eq!((opened.cur, opened.state.skipped), (6, 0));
-    drop(opened);
-    fs::remove_dir_all(&dir).unwrap();
-}

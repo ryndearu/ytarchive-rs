@@ -99,15 +99,6 @@ pub(super) fn split_ytdlp_opts(input: &str) -> Result<Vec<String>> {
 const GO_SHORT_ALIASES: &[(&str, &str)] =
     &[("td", "temporary-dir"), ("dp", "directory-permissions"), ("fp", "file-permissions")];
 
-/// A boolean as Go's `strconv.ParseBool` reads it.
-fn go_bool(value: &str) -> Option<bool> {
-    match value {
-        "1" | "t" | "T" | "true" | "TRUE" | "True" => Some(true),
-        "0" | "f" | "F" | "false" | "FALSE" | "False" => Some(false),
-        _ => None,
-    }
-}
-
 /// Rewrites Go-style single-dash long options (`-threads 4`, `-td DIR`) to
 /// `--flag` so clap accepts them. Values following a value-taking flag are
 /// left untouched.
@@ -118,18 +109,15 @@ where
     let cmd = Cli::command();
     let mut long_takes_value = HashMap::new();
     let mut short_takes_value = HashSet::new();
-    let mut short_flags = HashSet::new();
     for arg in cmd.get_arguments() {
         let takes = arg.get_action().takes_values();
         if let Some(line) = arg.get_long() {
             long_takes_value.insert(line.to_string(), takes);
         }
-        if let Some(character) = arg.get_short() {
-            if takes {
-                short_takes_value.insert(character);
-            } else {
-                short_flags.insert(character.to_string());
-            }
+        if let Some(character) = arg.get_short()
+            && takes
+        {
+            short_takes_value.insert(character);
         }
     }
 
@@ -171,15 +159,6 @@ where
                     let suffix = rest.strip_prefix(name).unwrap_or("");
                     (Some(format!("--{long}{suffix}")), Some(long.to_string()))
                 }
-                // Go's `-w=true` / `-k=false` for one-letter boolean flags.
-                None if short_flags.contains(name) => {
-                    match rest.split_once('=').and_then(|(_, value)| go_bool(value)) {
-                        Some(true) => out.push(OsString::from(format!("-{name}"))),
-                        Some(false) => {}
-                        None => out.push(arg),
-                    }
-                    continue;
-                }
                 None => (None, None),
             }
         } else if let Some(character) = text.strip_prefix('-').and_then(|rest| rest.chars().next()) {
@@ -192,19 +171,7 @@ where
             (None, None)
         };
 
-        let mut final_arg = rewritten.unwrap_or_else(|| text.to_string());
-        // Go's flag package takes `-mkv=true` and `-mkv=false`; clap takes
-        // neither, so the first becomes the bare flag and the second is dropped.
-        if let Some(name) = &name
-            && long_takes_value.get(name) == Some(&false)
-            && let Some((flag, value)) = final_arg.split_once('=')
-        {
-            match go_bool(value) {
-                Some(true) => final_arg = flag.to_string(),
-                Some(false) => continue,
-                None => {}
-            }
-        }
+        let final_arg = rewritten.unwrap_or_else(|| text.to_string());
         if let Some(name) = name {
             let has_inline_value = final_arg.contains('=');
             if !has_inline_value && long_takes_value.get(&name).copied().unwrap_or(false) {

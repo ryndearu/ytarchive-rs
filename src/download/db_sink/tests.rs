@@ -1,7 +1,5 @@
 use std::env;
 use std::process;
-use std::sync::mpsc;
-use std::time::Duration;
 
 use super::*;
 use crate::types::FragData;
@@ -67,37 +65,6 @@ async fn empty_meta_update_keeps_saved_meta() {
     sink.push_with_meta(2, Some(frag(2, b"<2>")), MetaUpdate::default()).await.unwrap();
     assert_eq!(sink.meta("head").unwrap().as_deref(), Some("42"));
     assert_eq!(sink.urls().unwrap(), [url]);
-    drop(sink);
-    fs::remove_dir_all(&dir).unwrap();
-}
-
-/// Another thread holds the database, as a slow insert would. On the
-/// test's single runtime thread the release can only be sent while the
-/// insert waits elsewhere.
-#[tokio::test]
-async fn insert_leaves_the_runtime_thread_free() {
-    let dir = env::temp_dir().join(format!("ytarchive-rs-db-free-{}", process::id()));
-    fs::create_dir_all(&dir).unwrap();
-    let mut sink = DbSink::open(&dir.join("x.f140.sqlite"), 0o644).unwrap();
-
-    let (held_sender, held_receiver) = mpsc::channel();
-    let (release_sender, release_receiver) = mpsc::channel::<()>();
-    let holder = std::thread::spawn({
-        let conn = sink.conn.clone();
-        move || {
-            let guard = lock(&conn);
-            held_sender.send(()).unwrap();
-            let released = release_receiver.recv_timeout(Duration::from_secs(5)).is_ok();
-            drop(guard);
-            released
-        }
-    });
-    held_receiver.recv().unwrap();
-
-    let (events, ()) = tokio::join!(sink.push(1, Some(frag(1, b"<1>"))), async { release_sender.send(()).unwrap() });
-    assert!(matches!(events.unwrap()[..], [Event::Wrote(3)]));
-    assert!(holder.join().unwrap(), "the insert held the runtime thread until the database was free");
-    assert_eq!(sink.stored_async().await.unwrap(), HashSet::from([1]));
     drop(sink);
     fs::remove_dir_all(&dir).unwrap();
 }

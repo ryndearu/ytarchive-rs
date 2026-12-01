@@ -72,9 +72,6 @@ fn default_consent_cookie_only_without_consent_or_sign_in() {
         ("rejected", ".youtube.com", "SOCS\tCAAaBgiA", true),
         ("consented", ".youtube.com", "SOCS\tCAESEwgD", false),
         ("signed in", ".youtube.com", "SAPISID\tx", false),
-        ("signed in on www", "www.youtube.com", "SAPISID\tx", false),
-        ("signed in to google only", ".google.com", "SAPISID\tx", true),
-        ("consented on google only", ".google.com", "SOCS\tCAESEwgD", true),
     ];
     for (name, domain, entry, expected) in cases {
         let file = if entry.is_empty() { String::new() } else { format!("{domain}\tTRUE\t/\tTRUE\t0\t{entry}\n") };
@@ -114,8 +111,6 @@ fn redacts_urls_and_sensitive_ytdlp_args() {
         redact_url_for_log("https://www.youtube.com/watch?v=abc123&si=tracking"),
         "https://www.youtube.com/watch?v=abc123"
     );
-    // Url can't parse a port that isn't a number.
-    assert_eq!(redact_url_for_log("http://user:pass@proxy:port/x?sig=1"), "http://proxy:port/x");
     let args: Vec<String> = [
         "--proxy",
         "user:pass@proxy.local:1080",

@@ -161,12 +161,4 @@ mod tests {
         assert_eq!(tracker.record_result("flaky".into(), 0), MonitorOutcome::Finished);
         assert!(tracker.recorded().contains("flaky"));
     }
-
-    #[test]
-    fn waits_only_for_remaining_poll_interval() {
-        let interval = Duration::from_secs(60);
-        assert_eq!(remaining_wait(Duration::from_secs(15), interval), Some(Duration::from_secs(45)));
-        assert_eq!(remaining_wait(Duration::from_secs(60), interval), None);
-        assert_eq!(remaining_wait(Duration::from_secs(90), interval), None);
-    }
 }

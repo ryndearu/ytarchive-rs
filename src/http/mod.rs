@@ -182,7 +182,7 @@ pub fn redact_proxy(url: &Url) -> Url {
 /// (including googlevideo signatures and IPs) are dropped.
 pub fn redact_url_for_log(raw: &str) -> String {
     let Ok(mut url) = Url::parse(raw) else {
-        return strip_userinfo(&redact_query(raw));
+        return redact_query(raw);
     };
     url = redact_proxy(&url);
     let host = url.host_str().unwrap_or("").to_ascii_lowercase();
@@ -297,18 +297,6 @@ pub fn redact_proxy_args(args: &[String]) -> Vec<String> {
 /// Drops the query string, which for googlevideo URLs carries signatures and IPs.
 fn redact_query(url: &str) -> String {
     redact_videoplayback_path(url.split_once('?').map_or(url, |(base, _)| base)).to_string()
-}
-
-/// For a URL `Url` can't parse: drops `user:pass@` by hand.
-fn strip_userinfo(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_string();
-    };
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    match rest.get(..authority_end).and_then(|authority| authority.rfind('@')) {
-        Some(at) => format!("{scheme}://{}", rest.get(at + 1..).unwrap_or("")),
-        None => url.to_string(),
-    }
 }
 
 #[cfg(test)]

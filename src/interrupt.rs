@@ -12,9 +12,7 @@ use std::time::Duration;
 #[cfg(unix)]
 use tokio::signal::unix::{Signal, SignalKind, signal};
 #[cfg(windows)]
-use tokio::signal::windows::{
-    CtrlBreak, CtrlC, CtrlClose, CtrlLogoff, CtrlShutdown, ctrl_break, ctrl_c, ctrl_close, ctrl_logoff, ctrl_shutdown,
-};
+use tokio::signal::windows::{CtrlBreak, CtrlC, CtrlClose, ctrl_break, ctrl_c, ctrl_close};
 use tokio_util::sync::CancellationToken;
 
 use crate::types::LogLevel;
@@ -46,10 +44,6 @@ struct Signals {
     ctrl_break: CtrlBreak,
     #[cfg(windows)]
     ctrl_close: CtrlClose,
-    #[cfg(windows)]
-    ctrl_logoff: CtrlLogoff,
-    #[cfg(windows)]
-    ctrl_shutdown: CtrlShutdown,
     #[cfg(unix)]
     sigint: Signal,
     #[cfg(unix)]
@@ -65,10 +59,6 @@ impl Signals {
             ctrl_break: ctrl_break()?,
             #[cfg(windows)]
             ctrl_close: ctrl_close()?,
-            #[cfg(windows)]
-            ctrl_logoff: ctrl_logoff()?,
-            #[cfg(windows)]
-            ctrl_shutdown: ctrl_shutdown()?,
             #[cfg(unix)]
             sigint: signal(SignalKind::interrupt())?,
             #[cfg(unix)]
@@ -85,8 +75,6 @@ impl Signals {
             // Like SIGTERM: no one is there to answer a prompt, and Windows
             // ends the process a few seconds later.
             signal = self.ctrl_close.recv() => signal.map(|()| 143),
-            signal = self.ctrl_logoff.recv() => signal.map(|()| 143),
-            signal = self.ctrl_shutdown.recv() => signal.map(|()| 143),
         }
     }
 
