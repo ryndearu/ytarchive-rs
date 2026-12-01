@@ -29,8 +29,6 @@ impl Extractor {
     pub(super) async fn handle_offline(
         &mut self,
         player_response: &PlayerResponse,
-        author: &str,
-        title: &str,
         state: &mut OfflineWaitState,
     ) -> OfflineStep {
         if self.in_progress {
@@ -44,11 +42,12 @@ impl Extractor {
             log_error!("Stream has not started, and you have opted not to wait.");
             return OfflineStep::Return(Outcome::NotUsable);
         }
-        if state.first_wait && self.wait == Action::Ask && self.retry_secs.is_none() {
-            self.print_info(author, title);
-            if !self.ask_wait_for_stream().await {
-                return OfflineStep::Return(Outcome::NotUsable);
-            }
+        if state.first_wait
+            && self.wait == Action::Ask
+            && self.retry_secs.is_none()
+            && !self.ask_wait_for_stream().await
+        {
+            return OfflineStep::Return(Outcome::NotUsable);
         }
         if state.first_wait {
             self.ask_ahead().await;

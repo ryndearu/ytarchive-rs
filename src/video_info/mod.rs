@@ -25,7 +25,7 @@ use crate::types::{
     Action, DEFAULT_POLL_SECS, DEFAULT_TARGET_DURATION_SECS, FormatInfo, FormatSelection, LiveStatus, MetaInfo,
     Options, VideoCodec, new_format_info,
 };
-use crate::util::{clock_now, elapsed_at_least};
+use crate::util::{clock_now, elapsed_at_least, sleep_wall_clock};
 use crate::{log_debug, log_error, log_general, log_warn, ytdlp};
 
 /// Minimum time between two extractions; little changes faster than this.
@@ -58,6 +58,9 @@ pub struct Extractor {
     /// starts), skipped for the given number of further channel polls.
     pub(super) channel_skip_polls: HashMap<String, u32>,
     pub skipped_already_recorded: bool,
+    /// The last lookup failed on a network or server error that may pass,
+    /// so `--monitor-channel` doesn't count it against the stream.
+    pub transient_failure: bool,
 
     pub wait: Action,
     /// Poll interval while waiting; `None` = use the scheduled start time.
@@ -111,6 +114,7 @@ impl Extractor {
             channel_skip_ids: skip_ids.clone(),
             channel_skip_polls: HashMap::new(),
             skipped_already_recorded: false,
+            transient_failure: false,
             wait: opts.wait,
             retry_secs: opts.retry_stream.map(|duration| duration.as_secs()),
             selected,
@@ -196,6 +200,7 @@ impl Extractor {
     }
 
     async fn fetch_video_info(&mut self, probe_head: bool) -> Option<FormatSelection> {
+        self.transient_failure = false;
         if !self.due() {
             return None;
         }
@@ -219,7 +224,11 @@ impl Extractor {
                 self.unavailable = true;
                 return None;
             }
-            player::Outcome::TransientError | player::Outcome::NotUsable => return None,
+            player::Outcome::TransientError => {
+                self.transient_failure = true;
+                return None;
+            }
+            player::Outcome::NotUsable => return None,
         };
 
         let details = &player_response.microformat.player_microformat_renderer.live_broadcast_details;
@@ -227,8 +236,6 @@ impl Extractor {
         // the URLs, and a stale `live` keeps workers waiting on the head.
         if self.in_progress {
             self.live = details.is_live_now;
-        } else {
-            log_general!("Stream started at time {}", local_timestamp(&details.start_timestamp));
         }
         if let Some(format) = player_response.streaming_data.adaptive_formats.first()
             && format.target_duration_sec.is_finite()
@@ -246,6 +253,7 @@ impl Extractor {
             Ok(info) => info,
             Err(Error::Cancelled) => return None,
             Err(error) => {
+                self.transient_failure = ytdlp_mode::is_transient_error(&error);
                 // The watch page can still say playable (cached) after yt-dlp
                 // already sees the stream private or removed.
                 if self.in_progress && ytdlp::is_permanent_error(&error) {
@@ -276,8 +284,26 @@ impl Extractor {
             }
         }
         if !self.in_progress && !live_now && info.urls.is_empty() {
+            // Waiting on a channel: /live still showed a stream that ended.
+            if let (Some(_), Some(secs)) = (&self.channel_url, self.retry_secs) {
+                log_general!(
+                    "The stream on the channel ({}) has ended; continuing to check the channel.",
+                    self.video_id
+                );
+                self.channel_skip_ids.insert(self.video_id.clone());
+                self.reset_to_channel();
+                if !sleep_wall_clock(&self.cancel, Duration::from_secs(secs)).await {
+                    return None;
+                }
+                // Each ended stream is skipped from now on, so this recurses
+                // once per stream at most.
+                return Box::pin(self.get_video_info_player_response(probe_head)).await;
+            }
             log_general!("{ENDED_MESSAGE}");
             return None;
+        }
+        if !self.in_progress {
+            log_general!("Stream started at time {}", local_timestamp(&details.start_timestamp));
         }
 
         let sel = self.select(&info.urls).await?;

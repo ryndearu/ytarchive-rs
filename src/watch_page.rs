@@ -104,16 +104,12 @@ pub async fn fetch_newest_live_stream(
         live_url.strip_suffix("/live").map(|base| format!("{base}/streams")).unwrap_or_else(|| live_url.to_string());
     let html = http.get_bytes_cancellable(&streams_url, cancel).await?;
     let html = String::from_utf8_lossy(&html);
+    // Not "no stream": --members-only would wait on it silently forever.
     let Some(json) = extract_json(&html, INITIAL_DATA_DECL) else {
-        return Ok(None);
+        return Err(Error::BadPage(format!("{streams_url} has no channel data")));
     };
-    let data: YtInitialData = match serde_json::from_str(json) {
-        Ok(data) => data,
-        Err(error) => {
-            log_debug!("Failed to parse ytInitialData: {error}");
-            return Ok(None);
-        }
-    };
+    let data: YtInitialData = serde_json::from_str(json)
+        .map_err(|error| Error::BadPage(format!("could not read the channel data of {streams_url}: {error}")))?;
     Ok(newest_live_stream(&data, members, skip_ids))
 }
 

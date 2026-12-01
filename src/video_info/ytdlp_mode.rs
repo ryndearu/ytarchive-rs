@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use super::{ENDED_MESSAGE, Extractor, MAX_RETRIES, RETRY_DELAY};
 use crate::error::Error;
+use crate::http::is_transient_status;
 use crate::stream_meta::{apply_metadata, default_metadata, format_info_from_ytdlp, local_unix_timestamp};
 use crate::types::{FormatSelection, LiveStatus, YtdlpExtraction};
 use crate::util::seconds_to_duration_and_time_str;
@@ -19,7 +20,7 @@ enum Step {
 pub(super) fn is_transient_error(error: &Error) -> bool {
     match error {
         Error::Http(_) | Error::Io(_) => true,
-        Error::HttpStatus { status, .. } => *status == 429 || *status >= 500,
+        Error::HttpStatus { status, .. } => is_transient_status(*status),
         Error::Ytdlp(message) => {
             let lower = message.to_ascii_lowercase();
             [
@@ -182,6 +183,7 @@ impl Extractor {
                     }
                     if is_transient_error(&error) {
                         log_warn!("Temporary yt-dlp extraction failure: {error}");
+                        self.transient_failure = true;
                     } else {
                         if self.in_progress {
                             log_debug!("yt-dlp extraction failed: {error}");

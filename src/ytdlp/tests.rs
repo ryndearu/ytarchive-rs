@@ -106,7 +106,7 @@ fn upcoming_without_formats() {
     let (info, probe_urls) = to_extraction(raw);
     assert_eq!(info.live_status, LiveStatus::IsUpcoming);
     assert!(!info.is_live);
-    assert_eq!(info.start_unix, Some(5));
+    assert_eq!(info.start_unix, None, "timestamp is the creation time");
     assert!(info.urls.is_empty());
     assert!(probe_urls.is_empty());
 }

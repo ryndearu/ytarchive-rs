@@ -8,7 +8,7 @@ use reqwest::StatusCode;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, ORIGIN, REFERER};
 
 use crate::error::Error;
-use crate::http::without_query;
+use crate::http::{is_transient_status, without_query};
 use crate::session::Session;
 use crate::types::{DEFAULT_FRAG_MAX_TRIES, FragData, FragThreadState, Fragment, FragmentUrl, StreamProgress};
 use crate::util::{sleep_or_cancel, write_file_with_mode};
@@ -177,7 +177,7 @@ async fn retry_fragment_url(session: &Session, state: &FragThreadState, url: &Fr
 fn handle_http_error(session: &Session, state: &mut FragThreadState, response: &reqwest::Response) -> bool {
     let status = response.status();
     log_debug!("{}: HTTP Error for fragment {}: {status}", state.name, state.seq);
-    if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+    if is_transient_status(status.as_u16()) {
         state.backoff_step += 1;
         state.retry_after = header_u64(response.headers(), "retry-after").map(Duration::from_secs);
     } else {

@@ -29,7 +29,7 @@ impl Extractor {
 
     /// Restores channel `/live` polling after a resolved watch page turns out
     /// unavailable, offline, or not yet live.
-    pub(super) fn reset_to_channel(&mut self) {
+    pub(in crate::video_info) fn reset_to_channel(&mut self) {
         if let Some(live_url) = self.channel_url.clone() {
             self.page_url = live_url;
             self.is_channel = true;
@@ -71,6 +71,9 @@ impl Extractor {
     /// while waiting on a channel, returning `true` when polling should reset to `/live`.
     pub(super) fn report_channel_unusable(&mut self, player_response: &PlayerResponse, not_live: bool) -> bool {
         let status = player_response.playability_status.status.as_str();
+        // An error page lacks the live details, so it only looks like a
+        // video; it may be brief, so it isn't skipped for good.
+        let not_live = not_live && matches!(status, PLAYABLE_OK | PLAYABLE_OFFLINE);
         let broadcast = &player_response.microformat.player_microformat_renderer.live_broadcast_details;
         // /live can still show the stream that just ended (only judged on
         // the resolved watch page; /live's own response is incomplete).

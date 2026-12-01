@@ -213,7 +213,9 @@ pub fn is_adaptive_format(format: &YtdlpFormat) -> bool {
 /// Returns the adaptive format URLs in encounter order for sequence probing.
 pub fn to_extraction(raw: YtdlpRawInfo) -> (YtdlpExtraction, Vec<String>) {
     let live_status = LiveStatus::parse(raw.live_status.as_deref().unwrap_or(""));
-    let start_unix = raw.release_timestamp.filter(|time| *time > 0).or(raw.timestamp.filter(|time| *time > 0));
+    // An upcoming stream's `timestamp` is when it was created, not a start.
+    let timestamp = raw.timestamp.filter(|_| live_status != LiveStatus::IsUpcoming);
+    let start_unix = raw.release_timestamp.filter(|time| *time > 0).or(timestamp.filter(|time| *time > 0));
 
     let mut info = YtdlpExtraction {
         id: raw.id.unwrap_or_default(),

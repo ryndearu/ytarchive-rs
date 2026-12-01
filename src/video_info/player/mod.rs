@@ -10,6 +10,7 @@ use std::time::Duration;
 use self::offline::{OfflineStep, OfflineWaitState};
 use super::{ENDED_MESSAGE, Extractor, MAX_RETRIES, RETRY_DELAY, sleep_until_unix};
 use crate::error::Error;
+use crate::http::is_transient_status;
 use crate::types::player_response::{PLAYABLE_ERROR, PLAYABLE_OFFLINE, PLAYABLE_OK, PLAYABLE_UNPLAYABLE};
 use crate::types::{DEFAULT_POLL_SECS, PlayerResponse};
 use crate::util::{sleep_or_cancel, sleep_wall_clock};
@@ -30,7 +31,7 @@ pub enum Outcome {
 fn is_transient_http(error: &Error) -> bool {
     match error {
         Error::Http(_) | Error::Io(_) => true,
-        Error::HttpStatus { status, .. } => *status == 429 || *status >= 500,
+        Error::HttpStatus { status, .. } => is_transient_status(*status),
         _ => false,
     }
 }
@@ -222,17 +223,18 @@ impl Extractor {
             }
             details_retries = 0;
 
-            if !self.in_progress && self.skip_ids.contains(&details.video_id) {
+            // /live falls back to a stream /streams passed over. Reloading its
+            // watch page would only skip it again, and restart the countdown
+            // of a temporary skip.
+            let skipped = self.is_channel && skips.contains(&details.video_id);
+            // Waiting on the channel goes on below instead, keeping the skips
+            // and errors already reported.
+            if !self.in_progress && !(wait_on_channel && skipped) && self.skip_ids.contains(&details.video_id) {
                 self.video_id = details.video_id.clone();
                 self.skipped_already_recorded = true;
                 log_info!("{} was already downloaded; not downloading it again", details.video_id);
                 return Outcome::NotUsable;
             }
-
-            // /live falls back to a stream /streams passed over. Reloading its
-            // watch page would only skip it again, and restart the countdown
-            // of a temporary skip.
-            let skipped = self.is_channel && skips.contains(&details.video_id);
             if skipped {
                 log_debug!("/live shows {}, which is being skipped; checking the channel again", details.video_id);
             }
@@ -249,8 +251,7 @@ impl Extractor {
                 }
                 continue;
             }
-            let (author, title) = (details.author.clone(), details.title.clone());
-            self.print_info(&author, &title);
+            self.print_info(&details.author.clone(), &details.title.clone());
             if not_live {
                 if self.live {
                     self.live = false;
@@ -281,8 +282,7 @@ impl Extractor {
                     self.unavailable = true;
                     return Outcome::NotUsable;
                 }
-                PLAYABLE_OFFLINE => match self.handle_offline(&player_response, &author, &title, &mut wait_state).await
-                {
+                PLAYABLE_OFFLINE => match self.handle_offline(&player_response, &mut wait_state).await {
                     OfflineStep::Continue => continue,
                     OfflineStep::Return(outcome) => return outcome,
                 },

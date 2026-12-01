@@ -143,6 +143,11 @@ fn needs_default_consent(cookies: &CookieSet) -> bool {
 
 /// Drops the query string from a request error, which for googlevideo URLs
 /// holds the signature and the user's IP address.
+/// A status worth retrying later: a timeout, rate limit, or server error.
+pub fn is_transient_status(status: u16) -> bool {
+    status == 408 || status == 429 || status >= 500
+}
+
 pub fn without_query(mut error: reqwest::Error) -> reqwest::Error {
     if let Some(url) = error.url_mut() {
         url.set_query(None);

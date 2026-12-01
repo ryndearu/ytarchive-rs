@@ -31,6 +31,11 @@ pub enum Error {
     #[error("no members-only stream is live on the channel")]
     NoMembersStream,
 
+    /// A page without the data it should have (consent wall, captcha, cut
+    /// off, or a layout change).
+    #[error("{0}")]
+    BadPage(String),
+
     #[error("invalid filename format: {0}")]
     InvalidFormat(String),
 

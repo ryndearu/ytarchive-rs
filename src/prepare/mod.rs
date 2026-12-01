@@ -96,7 +96,8 @@ pub async fn prepare(
         return if extractor.skipped_already_recorded {
             PrepareOutcome::Skipped(extractor.video_id)
         } else {
-            PrepareOutcome::Failed(Some(extractor.video_id).filter(|id| !id.is_empty()))
+            // A failure that may pass doesn't count against the stream.
+            PrepareOutcome::Failed(Some(extractor.video_id).filter(|id| !id.is_empty() && !extractor.transient_failure))
         };
     };
     PrepareOutcome::Ready(Box::new(Prepared {
