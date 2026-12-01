@@ -36,13 +36,11 @@ jobs:
             dl="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG"
             echo "## Downloads"
             echo
-            echo "One zip per platform, holding only the executable. Linux builds are static and run on any distribution. Checksums are in \`SHA256SUMS\`."
-            echo
             echo "| Platform | x64 | arm64 |"
             echo "| --- | --- | --- |"
             echo "| Windows | [\`ytarchive_windows_x64.zip\`]($dl/ytarchive_windows_x64.zip) | [\`ytarchive_windows_arm64.zip\`]($dl/ytarchive_windows_arm64.zip) |"
             echo "| Linux | [\`ytarchive_linux_x64.zip\`]($dl/ytarchive_linux_x64.zip) | [\`ytarchive_linux_arm64.zip\`]($dl/ytarchive_linux_arm64.zip) |"
-            echo "| macOS | [\`ytarchive_macos_x64.zip\`]($dl/ytarchive_macos_x64.zip) (Intel) | [\`ytarchive_macos_arm64.zip\`]($dl/ytarchive_macos_arm64.zip) (Apple Silicon) |"
+            echo "| macOS | [\`ytarchive_macos_x64.zip\`]($dl/ytarchive_macos_x64.zip) | [\`ytarchive_macos_arm64.zip\`]($dl/ytarchive_macos_arm64.zip) |"
             echo
             bash .github/changelog.sh "$SHA" "$TAG" "$TAG"
           } > notes.md
