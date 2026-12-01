@@ -96,7 +96,16 @@ pub async fn start(opts: Arc<Options>, http: Http, interrupt: Arc<Interrupt>) ->
             && let Some(id) = outcome.video_id
         {
             let display_id = id.clone();
-            match tracker.record_result(id, outcome.code) {
+            // A failed mux keeps the .ts files; downloading again would start
+            // over and only fail the same way.
+            let code = if outcome.saved { 0 } else { outcome.code };
+            match tracker.record_result(id, code) {
+                MonitorOutcome::Finished if outcome.code != 0 => {
+                    log_warn!(
+                        "{display_id} was downloaded but not muxed (exit code {}); its .ts files were kept. Continuing to monitor the channel.",
+                        outcome.code
+                    );
+                }
                 MonitorOutcome::Finished => {
                     log_general!("Finished with {display_id}; continuing to monitor the channel.");
                 }

@@ -27,11 +27,14 @@ pub struct RunResult {
     pub code: i32,
     pub video_id: Option<String>,
     pub downloaded: bool,
+    /// The data reached the final folder (see `Finish::saved`), even if
+    /// muxing failed.
+    pub saved: bool,
 }
 
 impl RunResult {
     fn code(code: i32) -> Self {
-        Self { code, video_id: None, downloaded: false }
+        Self { code, video_id: None, downloaded: false, saved: false }
     }
 }
 
@@ -48,7 +51,7 @@ pub async fn run(
     let prepared = match prepare(&opts, &http, &cancel, input, skip_ids).await {
         PrepareOutcome::Ready(prepared) => *prepared,
         PrepareOutcome::Skipped(id) => {
-            return RunResult { code: 0, video_id: Some(id), downloaded: false };
+            return RunResult { video_id: Some(id), ..RunResult::code(0) };
         }
         PrepareOutcome::Failed(failed_id) => {
             // A download kept for retrying missing fragments can still go on
@@ -57,22 +60,24 @@ pub async fn run(
                 && let InputUrl::Video { id } = input
                 && let Some(prepared) = prepared_from_kept(&opts, id)
             {
-                let code = download(opts.clone(), http, cancel, prepared, interrupt).await;
-                return RunResult { code, video_id: Some(id.clone()), downloaded: true };
+                let mut saved = false;
+                let code = download(opts.clone(), http, cancel, prepared, interrupt, &mut saved).await;
+                return RunResult { code, video_id: Some(id.clone()), downloaded: true, saved };
             }
             if interrupt.is_set() {
                 return RunResult::code(interrupt.cancel_code());
             }
             // A stream that resolved but can't be downloaded counts as a
             // failed attempt, so the channel monitor gives up on it.
-            return RunResult { code: 1, downloaded: failed_id.is_some(), video_id: failed_id };
+            return RunResult { downloaded: failed_id.is_some(), video_id: failed_id, ..RunResult::code(1) };
         }
     };
     if skip_ids.contains(&prepared.video_id) {
         log_info!("{} was already downloaded; not downloading it again", prepared.video_id);
-        return RunResult { code: 0, video_id: Some(prepared.video_id), downloaded: false };
+        return RunResult { video_id: Some(prepared.video_id), ..RunResult::code(0) };
     }
     let video_id = Some(prepared.video_id.clone());
-    let code = download(opts, http, cancel, prepared, interrupt).await;
-    RunResult { code, video_id, downloaded: true }
+    let mut saved = false;
+    let code = download(opts, http, cancel, prepared, interrupt, &mut saved).await;
+    RunResult { code, video_id, downloaded: true, saved }
 }

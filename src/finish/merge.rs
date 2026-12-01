@@ -16,6 +16,18 @@ impl Finish<'_> {
             self.discard_empty();
             return 1;
         }
+        if self.recovered_nothing {
+            log_error!("No missing fragment was recovered; the earlier output is unchanged.");
+            self.pending_exports.clear();
+            if self.retry_until().is_some() {
+                self.cleanup_or_keep(true);
+            } else {
+                // The earlier run merged: files outside our temp dir are outputs.
+                self.remove_temp_dir(true);
+                self.delete_state_files();
+            }
+            return 1;
+        }
         if !self.export_pending().await {
             return self.on_storage_error(true);
         }
@@ -34,6 +46,7 @@ impl Finish<'_> {
             self.move_all(&[&self.audio_ts, &self.video_ts, &self.thumbnail, &self.description, &mux_file]).await;
         if self.retry_until().is_none() && moves_ok {
             self.delete_state_files();
+            self.saved = true;
         }
         // A retry run reuses it: the thumbnail URL often 404s once the stream
         // is private. That includes the run for another kept stream.

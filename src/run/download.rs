@@ -61,6 +61,7 @@ pub(super) async fn download(
     cancel: CancellationToken,
     mut prepared: Prepared,
     interrupt: Arc<Interrupt>,
+    data_saved: &mut bool,
 ) -> i32 {
     let (dir, file_name) = match final_location(&opts, &prepared.format_info) {
         Ok(location) => location,
@@ -253,6 +254,7 @@ pub(super) async fn download(
     let (sender, receiver) = mpsc::unbounded_channel();
     let reporter = tokio::spawn(report_progress(receiver, opts.status_newlines));
 
+    let stored_before: u64 = states.iter().map(|state| state.fragments).sum();
     let mut tasks = Vec::new();
     for ((data_type, itag), state) in streams.iter().copied().zip(states) {
         let adopt_renamed = plan.owns_temp_dir(&prepared.video_id);
@@ -346,6 +348,9 @@ pub(super) async fn download(
         video_frags: frags.video,
         keep_for_retry: retry_until,
         keep_other_streams: prepared.kept_other_stream,
+        recovered_nothing: prepared.unavailable
+            && [frags.audio, frags.video].iter().flatten().sum::<u64>() <= stored_before,
+        saved: false,
         pending_exports,
         interrupt: Some(&interrupt),
     };
@@ -363,5 +368,7 @@ pub(super) async fn download(
     {
         return code;
     }
-    fin.finish().await
+    let code = fin.finish().await;
+    *data_saved = fin.saved;
+    code
 }

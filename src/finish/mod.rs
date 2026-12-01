@@ -11,7 +11,7 @@ use tokio::task::spawn_blocking;
 use crate::download::{PendingExport, local_time};
 use crate::interrupt::Interrupt;
 use crate::mux::MuxCommand;
-use crate::output::OutputPlan;
+use crate::output::{OutputPlan, remove_stream_files};
 use crate::prompt::read_yes_no;
 use crate::types::{Action, Options};
 use crate::util::{try_delete, try_move};
@@ -46,6 +46,12 @@ pub struct Finish<'a> {
     /// Another kept stream in the temp dir was skipped (`--no-audio`/`--no-video`),
     /// so cleanup must leave the temp folder intact.
     pub keep_other_streams: bool,
+    /// A retry of a kept download stored no new fragment: its earlier
+    /// output is already as complete, so nothing is exported or muxed.
+    pub recovered_nothing: bool,
+    /// Set once the data is in the final folder and its state files are
+    /// gone, even if muxing then fails: running again would start over.
+    pub saved: bool,
     /// Deferred SQLite exports when interrupted so cancel prompts run first.
     pub pending_exports: Vec<PendingExport>,
     /// Shared signal state, used to cancel ffmpeg if interrupted during muxing.
@@ -125,9 +131,29 @@ impl Finish<'_> {
         log_warn!("Delete that folder if you don't want to retry.");
     }
 
-    fn remove_temp_dir(&self) {
+    /// `merged`: the files were moved to `final_dir`, so in a temp dir that
+    /// is `final_dir` they are outputs now.
+    fn remove_temp_dir(&self, merged: bool) {
+        let ts: Vec<&Path> = self.audio_ts.iter().chain(&self.video_ts).map(|moved| moved.temp.as_path()).collect();
+        if !self.plan.owns_temp_dir(self.video_id) {
+            // Data went to a folder we can't delete (e.g. `final_dir` after
+            // the temp dir couldn't be created): delete only our own files.
+            if merged {
+                remove_stream_files(&ts, &["sqlite", "sqlite-wal", "sqlite-shm"], &[]);
+                return;
+            }
+            // The thumbnail stays for the other stream's retry.
+            let thumbnail = self.thumbnail.as_ref().filter(|_| !self.keep_other_streams);
+            let extra: Vec<&Path> = thumbnail
+                .into_iter()
+                .chain(&self.description)
+                .map(|moved| moved.temp.as_path())
+                .chain([self.mux_file.temp.as_path()])
+                .collect();
+            remove_stream_files(&ts, &["ts", "sqlite", "sqlite-wal", "sqlite-shm"], &extra);
+            return;
+        }
         if self.keep_other_streams {
-            let ts: Vec<&Path> = self.audio_ts.iter().chain(&self.video_ts).map(|moved| moved.temp.as_path()).collect();
             // The thumbnail stays for the other stream's retry.
             let extra: Vec<&Path> = self
                 .description
@@ -143,7 +169,7 @@ impl Finish<'_> {
 
     fn cleanup_temp(&self, moves_ok: bool) {
         if moves_ok {
-            self.remove_temp_dir();
+            self.remove_temp_dir(true);
         } else {
             log_error!("At least one error occurred when moving files. Will not delete them.");
         }
@@ -164,13 +190,18 @@ impl Finish<'_> {
             );
         } else {
             log_error!("Nothing was downloaded because a download's storage couldn't be opened.");
-            self.remove_temp_dir();
+            self.remove_temp_dir(false);
             self.delete_state_files();
         }
         1
     }
 
     pub fn on_terminate(&mut self) -> i32 {
+        if self.total_frags() == 0 {
+            log_warn!("Termination signal received before any fragment was downloaded.");
+            self.discard_empty();
+            return 143;
+        }
         self.pending_exports.clear();
         log_warn!("Termination signal received. Files were left in {} to resume later.", self.plan.temp_dir.display());
         143
@@ -187,7 +218,7 @@ impl Finish<'_> {
         if self.retry_until().is_some() {
             self.cleanup_or_keep(true);
         } else {
-            self.remove_temp_dir();
+            self.remove_temp_dir(false);
             self.delete_state_files();
         }
     }
@@ -259,7 +290,7 @@ impl Finish<'_> {
         } else {
             self.pending_exports.clear();
             if !save_state {
-                self.remove_temp_dir();
+                self.remove_temp_dir(false);
                 self.delete_state_files();
             }
         }

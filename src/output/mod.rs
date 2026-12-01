@@ -84,18 +84,24 @@ impl OutputPlan {
         if !self.owns_temp_dir(video_id) {
             return;
         }
-        for path in ts_files {
-            for ext in ["ts", "sqlite", "sqlite-wal", "sqlite-shm"] {
-                try_delete(&path.with_extension(ext));
-            }
-        }
-        for path in extra_files {
-            try_delete(path);
-        }
+        remove_stream_files(ts_files, &["ts", "sqlite", "sqlite-wal", "sqlite-shm"], extra_files);
         log_warn!(
             "Other kept stream data remains in {}; leaving that folder. Delete it once you don't need it.",
             self.temp_dir.display()
         );
+    }
+}
+
+/// Deletes each `.ts` path with every extension in `extensions`, then
+/// `extra_files`.
+pub fn remove_stream_files(ts_files: &[&Path], extensions: &[&str], extra_files: &[&Path]) {
+    for path in ts_files {
+        for extension in extensions {
+            try_delete(&path.with_extension(extension));
+        }
+    }
+    for path in extra_files {
+        try_delete(path);
     }
 }
 
