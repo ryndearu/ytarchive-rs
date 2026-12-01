@@ -154,7 +154,7 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
     let mut saved = Saved::default();
     if recovering && let Sink::Db(database, _) = &sink {
         match save_info_async(&session, data_type, database, params.saved.as_deref()).await {
-            Ok(count) => saved.urls = count,
+            Ok(in_database) => saved = in_database,
             Err(error) => log_warn!("{name}: Error saving the download info for later retries: {error}"),
         }
     }
@@ -164,7 +164,9 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
         .map(|duration| params.state.start_frag.saturating_add(duration.as_secs().div_ceil(u64::from(target))));
     let dispatch = Arc::new(Mutex::new(Dispatch {
         next: cur,
-        max_seq: params.last_sq,
+        // A resumed recovery knows the head an earlier run saw, even when
+        // this run's probe failed.
+        max_seq: params.last_sq.max(saved.head),
         end_seq,
         stop_from: None,
         in_flight: 0,

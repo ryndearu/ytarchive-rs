@@ -68,13 +68,15 @@ async fn recovery_gives_up_and_a_later_run_retries() {
     assert_eq!(kept.head, Some(12));
     assert_eq!(kept.urls, [FragmentUrl::with_sq_param(&url)]);
 
-    // Later run, the stream still can't be looked up: straight to recovery,
-    // where a working URL now fetches only the missing fragments.
+    // Later run, the stream still can't be looked up and the head probe
+    // failed: straight to recovery up to the saved head, where a working URL
+    // now fetches only the missing fragments.
     let working = serve(12, vec![]).await;
     let session = session_for(recovery_opts(2), &working, false);
     session.set_unavailable();
     let state = load_state(&dir.join("out.f140.state")).unwrap();
-    let (stream_params, mut receiver) = params(&dir, 12, state);
+    let (mut stream_params, mut receiver) = params(&dir, 12, state);
+    stream_params.last_sq = None;
     let out = download_stream(session, stream_params).await.unwrap();
     assert!(out.skipped.is_empty(), "{:?}", out.skipped);
     // 0..=4 were stored; 5..=11 are fetched again, nothing else.

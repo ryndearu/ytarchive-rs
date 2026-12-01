@@ -243,15 +243,20 @@ impl DbSink {
 }
 
 /// Stores what a later run needs to retry missing fragments, and adds the
-/// URLs saved by an earlier run to the ones recovery can use. Returns how
-/// many URLs are saved.
+/// URLs saved by an earlier run to the ones recovery can use. Returns what
+/// the database holds: how many URLs, and the newest fragment an earlier run
+/// saw.
 pub(super) async fn save_info_async(
     session: &Session,
     data_type: DataType,
     database: &DbSink,
     saved: Option<&SavedDownload>,
-) -> Result<usize> {
-    let older = run_blocking(&database.conn, |conn| urls_with(conn)).await?;
+) -> Result<Saved> {
+    let (older, head) = run_blocking(&database.conn, |conn| {
+        let head = meta_with(conn, "head")?.and_then(|text| text.parse().ok());
+        Ok((urls_with(conn)?, head))
+    })
+    .await?;
     session.remember_older(data_type, older);
     let urls = session.known_urls_oldest_first(data_type);
     let count = urls.len();
@@ -266,7 +271,7 @@ pub(super) async fn save_info_async(
         Ok(())
     })
     .await?;
-    Ok(count)
+    Ok(Saved { urls: count, head })
 }
 
 /// What `push_with_meta` has already written, so only changes are persisted.

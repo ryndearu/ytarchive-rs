@@ -111,7 +111,13 @@ impl Dispatch {
         self.in_flight = self.in_flight.saturating_sub(1);
         self.downloaded += u64::from(downloaded);
         if let Some(head_seq) = head {
-            self.max_seq = Some(self.max_seq.map_or(head_seq, |max| max.max(head_seq)));
+            let max = self.max_seq.map_or(head_seq, |max| max.max(head_seq));
+            self.max_seq = Some(max);
+            // The stop was judged near an older head; this one shows that
+            // fragments after it exist.
+            if self.stop_from.is_some_and(|stop| stop.saturating_add(2) < max) {
+                self.stop_from = None;
+            }
         }
     }
 }
@@ -194,3 +200,6 @@ pub(super) async fn worker(
     }
     log_debug!("{name}: exiting");
 }
+
+#[cfg(test)]
+mod tests;
