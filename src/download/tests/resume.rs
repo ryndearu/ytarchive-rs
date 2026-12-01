@@ -98,6 +98,8 @@ async fn unresumable_ts_starts_over_with_sqlite() {
     assert_eq!(out.state.fragments, 3);
     assert!(dir.join("out.f140.sqlite").exists());
     assert_eq!(fs::read(dir.join("out.f140.ts.old")).unwrap(), b"short");
+    // Its pending export holds the database open, which Windows won't delete.
+    drop(out);
     fs::remove_dir_all(&dir).unwrap();
 }
 
