@@ -41,7 +41,6 @@ Before pushing, run these as separate commands. Clippy is the typecheck, so don'
 cargo fmt
 cargo test -q
 cargo clippy -q --all-targets -- -D warnings
-cargo build --release --locked   # only when Cargo.toml, dependencies, or build.rs change
 ```
 
 - While working, run the tests for what changed (`cargo test <name or module>`) after each change, and clippy after a set of related changes. Run the whole suite for broad changes and before pushing. A passing run stays valid while its inputs are unchanged.

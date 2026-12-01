@@ -62,7 +62,7 @@ jobs:
       - name: Publish nightly pre-release
         shell: bash
         run: |
-          title="Nightly $(date -u +%Y-%m-%d) (${SHA:0:7})"
+          title="Nightly $(date -u +%Y-%m-%d) ($(git rev-parse --short=7 "$SHA"))"
           draft_tag="nightly-draft-${GITHUB_RUN_ID}"
           cleanup_draft() {
             local id
