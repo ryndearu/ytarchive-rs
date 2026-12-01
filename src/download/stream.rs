@@ -353,6 +353,7 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
 }
 
 /// Loads a saved state file, if present and valid.
+#[cfg(test)]
 pub fn load_state(path: &Path) -> Option<DownloadState> {
     read_state(path).ok().flatten()
 }

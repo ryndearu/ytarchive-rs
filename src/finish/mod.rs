@@ -57,6 +57,9 @@ pub struct Finish<'a> {
     pub pending_exports: Vec<PendingExport>,
     /// Shared signal state, used to cancel ffmpeg if interrupted during muxing.
     pub interrupt: Option<&'a Interrupt>,
+    /// The user chose to merge after a Ctrl-C, so the signal already set in
+    /// `interrupt` doesn't stop the merge.
+    pub merge_confirmed: bool,
 }
 
 async fn decide(action: Action, question: &str) -> Option<bool> {

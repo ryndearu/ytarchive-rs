@@ -51,6 +51,7 @@ fn finish_of<'a>(opts: &'a Options, plan: &'a OutputPlan, state_file: &Path) -> 
         saved: false,
         pending_exports: Vec::new(),
         interrupt: None,
+        merge_confirmed: false,
     }
 }
 
@@ -385,6 +386,19 @@ async fn kept_for_retry_keeps_a_thumbnail_copy() {
     assert!(state_file.exists());
     let database = DbSink::open(&plan.temp(".f140.sqlite"), 0o644).unwrap();
     assert_eq!(database.meta("merged").unwrap().as_deref(), Some("1"));
+    drop(database);
+    fs::remove_dir_all(&plan.final_dir).unwrap();
+
+    // A failed mux isn't a merge: the next retry must mux again.
+    let (plan, state_file) = downloaded("retry-mux-failed");
+    drop(DbSink::open(&plan.temp(".f140.sqlite"), 0o644).unwrap());
+    let opts = Options { ffmpeg_path: "ytarchive-rs-no-such-ffmpeg".into(), ..Default::default() };
+    let mut finish = finish_of(&opts, &plan, &state_file);
+    finish.video_ts = None;
+    finish.keep_for_retry = Some(u64::MAX);
+    assert_eq!(finish.finish().await, 1);
+    let database = DbSink::open(&plan.temp(".f140.sqlite"), 0o644).unwrap();
+    assert_eq!(database.meta("merged").unwrap(), None);
     drop(database);
     fs::remove_dir_all(&plan.final_dir).unwrap();
 }

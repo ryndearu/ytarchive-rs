@@ -18,7 +18,7 @@ use crate::live_from::{resolve_live_from, start_delay};
 use crate::log::{finish_inline, report_progress};
 use crate::mux::{MuxInput, ffmpeg_args, mux_file_contents};
 use crate::output::{OutputPlan, ensure_dir, final_location, load_states, state_file, temp_dir};
-use crate::prepare::Prepared;
+use crate::prepare::{Prepared, merged_before};
 use crate::session::Session;
 use crate::types::{AUDIO_ITAG, DEFAULT_POLL_SECS, DataType, FormatSelection, Options, PerType, SavedDownload};
 use crate::util::{seconds_to_duration_and_time_str, sleep_wall_clock, write_file_with_mode};
@@ -104,6 +104,9 @@ pub(super) async fn download(
     let itags: Vec<u32> = streams.iter().map(|stream| stream.1).collect();
     let (mut states, mut prev_temp) = load_states(&opts, &prepared.video_id, &itags);
     let mut resuming = states.iter().any(|state| state.fragments > 0);
+    if opts.recover_private && resuming && !prepared.merged_before {
+        prepared.merged_before = merged_before(&states, &itags);
+    }
 
     // --live-from and --start-delay are ignored when resuming.
     let mut start_sq = None;
@@ -369,6 +372,7 @@ pub(super) async fn download(
         saved: false,
         pending_exports,
         interrupt: Some(&interrupt),
+        merge_confirmed: false,
     };
     if storage_failed {
         let had_data = resuming
@@ -385,7 +389,8 @@ pub(super) async fn download(
         return code;
     }
     // A merge the user asked for runs even if nothing new was recovered.
-    fin.recovered_nothing &= !interrupt.is_set();
+    fin.merge_confirmed = interrupt.is_set();
+    fin.recovered_nothing &= !fin.merge_confirmed;
     let code = fin.finish().await;
     *data_saved = fin.saved;
     code

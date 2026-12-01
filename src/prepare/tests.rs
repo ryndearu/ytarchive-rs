@@ -95,6 +95,12 @@ fn prepared_from_kept_honors_stream_filters() {
         assert_eq!(prepared.merged_before, want_merged, "{name}");
     }
 
+    // The same check while the stream can still be looked up.
+    let state: DownloadState = serde_json::from_slice(&state_bytes).unwrap();
+    let states = [state.clone(), state];
+    assert!(merged_before(&states[..1], &[140]), "audio merged");
+    assert!(!merged_before(&states, &[140, 299]), "video merged with fewer fragments");
+
     fs::remove_file(dir.join("vid1.f299.state")).unwrap();
     let audio_only =
         Options { recover_private: true, temp_dir: Some(dir.clone()), audio_only: true, ..Default::default() };

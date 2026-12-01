@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
-use crate::download::{KeptStream, load_state, read_kept};
+use crate::download::{KeptStream, read_kept, read_state};
 use crate::error::Error;
 use crate::formats::parse_quality_selection;
 use crate::http::Http;
@@ -25,11 +25,11 @@ use crate::output::state_file;
 use crate::prompt::{self, get_user_input};
 use crate::stream_meta::apply_metadata;
 use crate::types::{
-    AUDIO_ITAG, DEFAULT_TARGET_DURATION_SECS, DataType, FormatInfo, FormatSelection, FragmentUrl, MetaInfo, Options,
-    new_format_info,
+    AUDIO_ITAG, DEFAULT_TARGET_DURATION_SECS, DataType, DownloadState, FormatInfo, FormatSelection, FragmentUrl,
+    MetaInfo, Options, new_format_info,
 };
 use crate::video_info::Extractor;
-use crate::{log_error, log_general};
+use crate::{log_error, log_general, log_warn};
 
 /// Everything known about the stream once formats are selected.
 pub struct Prepared {
@@ -193,6 +193,20 @@ fn state_itags(dir: &Path, video_id: &str) -> Vec<u32> {
     itags
 }
 
+/// A kept download retried while its stream can still be looked up: every
+/// stream (`states` in `itags` order) was merged by an earlier run with all
+/// the fragments its state counts.
+pub fn merged_before(states: &[DownloadState], itags: &[u32]) -> bool {
+    !states.is_empty()
+        && states.iter().zip(itags).all(|(state, &itag)| {
+            state.fragments > 0
+                && state.temp_dir.is_dir()
+                && read_kept(&state.temp_dir, itag)
+                    .and_then(|kept_stream| kept_stream.merged)
+                    .is_some_and(|merged| merged >= state.fragments)
+        })
+}
+
 /// Rebuilds what `download` needs from a download of `video_id` that was
 /// kept for retrying. `None` if there is none, or without --recover-private.
 pub fn prepared_from_kept(opts: &Options, video_id: &str) -> Option<Prepared> {
@@ -204,8 +218,14 @@ pub fn prepared_from_kept(opts: &Options, video_id: &str) -> Option<Prepared> {
     let mut temp_dir = PathBuf::new();
     let mut unmerged: Vec<u32> = Vec::new();
     for itag in state_itags(&dir, video_id) {
-        let Some(state) = load_state(&state_file(opts, video_id, itag)) else {
-            continue;
+        let path = state_file(opts, video_id, itag);
+        let state = match read_state(&path) {
+            Ok(Some(state)) => state,
+            Ok(None) => continue,
+            Err(error) => {
+                log_warn!("Could not read {} ({error}); not retrying from it.", path.display());
+                continue;
+            }
         };
         if state.fragments == 0 || !state.temp_dir.is_dir() {
             continue;

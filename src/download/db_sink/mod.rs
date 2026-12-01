@@ -335,6 +335,7 @@ fn read_kept_from(conn: &Connection) -> Result<Option<KeptStream>> {
 /// retry that recovers nothing knows that output exists.
 pub fn mark_merged(path: &Path, fragments: u64) -> Result<()> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
     conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('merged', ?1)", params![fragments.to_string()])?;
     Ok(())
 }

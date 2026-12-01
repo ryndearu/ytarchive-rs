@@ -33,6 +33,13 @@ impl Finish<'_> {
         if !self.export_pending().await {
             return self.on_storage_error(true);
         }
+        if let Some(interrupt) = self.fresh_interrupt() {
+            log_warn!(
+                "Interrupted before merging. Files were left in {} to resume later.",
+                self.plan.temp_dir.display()
+            );
+            return interrupt.cancel_code();
+        }
         let options = self.opts;
         log_general!("Download Finished");
 
@@ -49,9 +56,6 @@ impl Finish<'_> {
         self.saved = moves_ok;
         if self.retry_until().is_none() && moves_ok {
             self.delete_state_files();
-        }
-        if self.retry_until().is_some() && moves_ok {
-            self.mark_merged().await;
         }
         // A retry run reuses it: the thumbnail URL often 404s once the stream
         // is private. That includes the run for another kept stream. A
@@ -86,8 +90,11 @@ impl Finish<'_> {
         }
 
         if options.write_mux_file {
+            if moves_ok {
+                self.mark_merged().await;
+            }
             self.cleanup_or_keep(moves_ok);
-            return if moves_ok { 0 } else { 1 };
+            return if moves_ok { self.fresh_interrupt().map_or(0, Interrupt::cancel_code) } else { 1 };
         }
         if !moves_ok {
             log_error!("Not muxing because moving downloaded files failed.");
@@ -118,9 +125,10 @@ impl Finish<'_> {
         }
 
         // When merging after a user Ctrl-C, the shared token is already
-        // cancelled; only cancel muxing on a fresh signal during muxing.
+        // cancelled; only cancel muxing on a fresh signal. One that came
+        // while the files moved cancels it at once.
         let mux_cancel = match self.interrupt {
-            Some(interrupt) if !interrupt.is_set() => interrupt.child_token(),
+            Some(interrupt) if !self.merge_confirmed => interrupt.child_token(),
             _ => CancellationToken::new(),
         };
         let cancel_code = || self.interrupt.map_or(2, Interrupt::cancel_code);
@@ -175,6 +183,9 @@ impl Finish<'_> {
         if code != 0 {
             return code;
         }
+        // Only after muxing: a retry that recovers nothing skips muxing, so
+        // its earlier output must exist.
+        self.mark_merged().await;
         for file in &to_delete {
             try_delete(file);
         }
@@ -185,7 +196,16 @@ impl Finish<'_> {
         0
     }
 
+    /// A Ctrl-C or termination signal that came after the download ended,
+    /// not one whose merge the user already chose.
+    fn fresh_interrupt(&self) -> Option<&Interrupt> {
+        self.interrupt.filter(|interrupt| interrupt.is_set() && !self.merge_confirmed)
+    }
+
     async fn mark_merged(&self) {
+        if self.retry_until().is_none() {
+            return;
+        }
         let streams = [(&self.audio_ts, self.audio_frags), (&self.video_ts, self.video_frags)];
         for (moved, fragments) in streams {
             let (Some(moved), Some(fragments)) = (moved, fragments) else {
