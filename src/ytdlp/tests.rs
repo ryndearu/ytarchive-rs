@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_http;
+use crate::types::IpVersion;
 
 const SAMPLE: &str = r#"WARNING: something
 {"id":"abc123","title":" My Stream ","channel_id":"UC1","channel":"Chan","description":"d","thumbnail":"https://i/t.jpg","upload_date":"20261107","release_timestamp":1762500000,"timestamp":null,"live_status":"is_live","is_live":null,"formats":[
@@ -20,7 +21,7 @@ fn args() {
     };
     let args = build_args(&opts, "https://youtu.be/x", true);
     assert_eq!(
-        &args[..14],
+        &args[..16],
         [
             "--encoding",
             "utf-8",
@@ -28,6 +29,8 @@ fn args() {
             "--no-download-archive",
             "--no-match-filters",
             "--no-flat-playlist",
+            "--no-wait-for-video",
+            "--no-exec",
             "--cookies",
             "c.txt",
             "--proxy",
@@ -41,7 +44,7 @@ fn args() {
     assert_eq!(&args[args.len() - 2..], ["--", "https://youtu.be/x"]);
     assert!(!build_args(&Options::default(), "u", false).contains(&"--ignore-no-formats-error".to_string()));
     let repaired = Options { ytdlp_cookies_file: Some("fixed.txt".into()), ..opts };
-    assert_eq!(&build_args(&repaired, "u", false)[6..8], ["--cookies", "fixed.txt"]);
+    assert_eq!(&build_args(&repaired, "u", false)[8..10], ["--cookies", "fixed.txt"]);
     let v4 = Options { ip_version: IpVersion::V4, ..Options::default() };
     assert!(build_args(&v4, "u", false).contains(&"--force-ipv4".to_string()));
     let v6 = Options { ip_version: IpVersion::V6, ..Options::default() };
@@ -156,6 +159,9 @@ fn permanent_errors() {
         ("ERROR: [youtube] x: Video unavailable", true),
         ("ERROR: [youtube] x: This video is available to this channel's members on level: Tier 1", true),
         ("ERROR: Unsupported URL: https://example.com", true),
+        ("ERROR: [youtube] x: The uploader has not made this video available in your country", true),
+        ("ERROR: [youtube] x: Sign in to confirm your age. This video may be inappropriate for some users.", true),
+        ("ERROR: [youtube] x: This video is no longer available due to a copyright claim by y", true),
         ("ERROR: [youtube] x: Unable to download webpage: timed out", false),
         ("ERROR: [youtube] x: HTTP Error 503: Service Unavailable", false),
     ];

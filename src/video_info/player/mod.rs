@@ -100,7 +100,11 @@ impl Extractor {
                             }
                             (Ok(player_response), false)
                         }
-                        Err(error) => (Err(error.to_string()), false),
+                        // Mid-download, a page without a player response is a
+                        // captcha, rate-limit, or truncated page: a private or
+                        // removed video still has one. Treating it as final
+                        // would stop URL refreshes for the rest of the stream.
+                        Err(error) => (Err(error.to_string()), self.in_progress),
                     }
                 }
                 Err(Error::Cancelled) => return Outcome::NotUsable,

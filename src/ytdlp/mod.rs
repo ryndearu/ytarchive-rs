@@ -1,5 +1,7 @@
 //! Stream info extraction by running yt-dlp and parsing its `--print` JSON.
 
+mod args;
+
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -9,12 +11,12 @@ use reqwest::header::{ORIGIN, REFERER};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
+use self::args::build_args;
 use crate::error::{Error, Result};
-use crate::http::{Http, redact_proxy_args};
+use crate::http::{Http, redact_proxy_args, redact_url_for_log};
 use crate::log;
 use crate::types::{
-    FragmentUrl, IpVersion, LiveStatus, LogLevel, Options, YTDLP_INFO_PRINT_TEMPLATE, YtdlpExtraction, YtdlpFormat,
-    YtdlpRawInfo, is_fragmented,
+    FragmentUrl, LiveStatus, LogLevel, Options, YtdlpExtraction, YtdlpFormat, YtdlpRawInfo, is_fragmented,
 };
 use crate::util::{resolve_program, sleep_or_cancel};
 use crate::{log_debug, log_trace, log_warn};
@@ -28,51 +30,6 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const PROBE_ATTEMPTS: u32 = 3;
 const PROBE_RETRY_DELAY: Duration = Duration::from_secs(1);
 pub const DEFAULT_ATTEMPTS: u32 = 3;
-
-/// Arguments for one yt-dlp invocation. `ignore_no_formats` keeps yt-dlp from
-/// failing on upcoming streams so we can still read their status.
-pub fn build_args(opts: &Options, url: &str, ignore_no_formats: bool) -> Vec<String> {
-    // UTF-8 output regardless of the console code page (Windows), so titles
-    // aren't mangled; user --ytdlp-opts come later and can override it.
-    // A user's yt-dlp config with an archive or a match filter (often
-    // `!is_live`) would make yt-dlp skip the stream and print nothing, and
-    // --flat-playlist would print a channel's /live without formats. The
-    // config isn't ignored outright: it can hold --js-runtimes or PO tokens.
-    let mut args = vec![
-        "--encoding".to_string(),
-        "utf-8".into(),
-        "--live-from-start".into(),
-        "--no-download-archive".into(),
-        "--no-match-filters".into(),
-        "--no-flat-playlist".into(),
-    ];
-    if let Some(path) = opts.ytdlp_cookies_file.as_ref().or(opts.cookies_file.as_ref()) {
-        args.push("--cookies".into());
-        args.push(path.to_string_lossy().into_owned());
-    }
-    if let Some(url) = &opts.proxy {
-        args.push("--proxy".into());
-        args.push(url.to_string());
-    }
-    match opts.ip_version {
-        IpVersion::Any => {}
-        IpVersion::V4 => args.push("--force-ipv4".into()),
-        IpVersion::V6 => args.push("--force-ipv6".into()),
-    }
-    if ignore_no_formats {
-        args.push("--ignore-no-formats-error".into());
-    }
-    args.extend(opts.ytdlp_opts.iter().cloned());
-    // After the user's options, so `--no-simulate` in a yt-dlp config or
-    // --ytdlp-opts can't start a real download.
-    args.push("--simulate".into());
-    args.push("--print".into());
-    args.push(YTDLP_INFO_PRINT_TEMPLATE.into());
-    // `--` so a URL can never be read as an option.
-    args.push("--".into());
-    args.push(url.into());
-    args
-}
 
 fn stderr_error_line(stderr: &str) -> &str {
     stderr
@@ -120,7 +77,22 @@ pub async fn run(opts: &Options, url: &str, ignore_no_formats: bool, cancel: &Ca
         let line = stderr_error_line(&stderr);
         return Err(Error::Ytdlp(format!("{}: {line}", out.status)));
     }
+    // A missing JS runtime or rejected cookies only warn here, yet leave
+    // formats out.
+    if log::enabled(LogLevel::Debug) {
+        for line in String::from_utf8_lossy(&out.stderr).lines().map(str::trim).filter(|line| !line.is_empty()) {
+            log_debug!("yt-dlp: {}", redact_urls(line));
+        }
+    }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Drops the query strings of URLs in yt-dlp's messages (signatures, your IP).
+fn redact_urls(line: &str) -> String {
+    line.split(' ')
+        .map(|word| if word.contains("://") { redact_url_for_log(word) } else { word.to_string() })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Whether `error` came from failing to spawn the yt-dlp binary itself
@@ -144,6 +116,10 @@ pub fn is_permanent_error(error: &Error) -> bool {
         "has been removed",
         "account associated with this video has been terminated",
         "unsupported url",
+        "available in your country",
+        "sign in to confirm your age",
+        "this video is no longer available",
+        "copyright claim",
     ]
     .iter()
     .any(|needle| lower.contains(needle))
