@@ -1,7 +1,7 @@
 //! Classifies the URL given on the command line.
 
 use crate::error::{Error, Result};
-use crate::types::{AUDIO_ITAG, DataType, FragmentUrl};
+use crate::types::{AUDIO_ITAG, DataType, FragmentUrl, gvideo_param};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputUrl {
@@ -78,7 +78,7 @@ pub fn parse_input_url(raw: &str) -> Result<InputUrl> {
         let itag = parse_itag(&parsed)?;
         let data_type = if itag == AUDIO_ITAG { DataType::Audio } else { DataType::Video };
         let (url, itag) = parse_gvideo_url(raw, data_type)?;
-        let id = query_param(&parsed, "id").unwrap_or_default();
+        let id = gvideo_param(&parsed, "id").unwrap_or_default();
         // The id parameter looks like `VIDEOID.N`.
         let id = id.rsplit_once('.').map_or(id.as_str(), |(value, _)| value).to_string();
         return Ok(InputUrl::GoogleVideo { id, itag, url });
@@ -97,7 +97,7 @@ pub fn parse_gvideo_url(raw: &str, data_type: DataType) -> Result<(FragmentUrl, 
         return Err(Error::InvalidArg("not a Google Video URL".into()));
     }
     let itag = parse_itag(&parsed)?;
-    if query_param(&parsed, "noclen").is_none() {
+    if gvideo_param(&parsed, "noclen").is_none() {
         return Err(Error::InvalidArg("given Google Video URL is not for a fragmented stream".into()));
     }
     match data_type {
@@ -112,7 +112,7 @@ pub fn parse_gvideo_url(raw: &str, data_type: DataType) -> Result<(FragmentUrl, 
 }
 
 fn parse_itag(url: &reqwest::Url) -> Result<u32> {
-    query_param(url, "itag")
+    gvideo_param(url, "itag")
         .and_then(|text| text.parse().ok())
         .filter(|itag| *itag > 0)
         .ok_or_else(|| Error::InvalidArg("error parsing itag parameter of Google Video URL".into()))
@@ -202,5 +202,8 @@ mod tests {
         assert!(parse_gvideo_url(video, DataType::Audio).is_err());
         assert!(parse_gvideo_url("https://r.googlevideo.com/videoplayback?itag=299&clen=5", DataType::Video).is_err());
         assert!(parse_gvideo_url("https://example.com/?itag=299&noclen=1", DataType::Video).is_err());
+        let path_style = "https://r.googlevideo.com/videoplayback/expire/1700000000/itag/299/noclen/1";
+        let (url, itag) = parse_gvideo_url(path_style, DataType::Video).unwrap();
+        assert_eq!((itag, url.expires_at()), (299, Some(1_700_000_000)), "path-style");
     }
 }

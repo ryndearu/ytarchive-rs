@@ -2,6 +2,7 @@
 //! and sends the results to the stream's writer.
 
 use std::collections::HashSet;
+use std::mem;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -39,6 +40,10 @@ pub(super) struct Dispatch {
     /// missing one, and how many are allowed before no more are started.
     pub waiting_bytes: u64,
     pub memory_limit: u64,
+    /// Given up on at an end-of-stream stop; reported missing only once the
+    /// stop holds, and handed out again if a newer head lifts it.
+    pub ended: Vec<u64>,
+    pub retry: Vec<u64>,
 }
 
 enum Take {
@@ -55,6 +60,10 @@ impl Dispatch {
     }
 
     fn take(&mut self, live: bool) -> Take {
+        if let Some(seq) = self.retry.pop() {
+            self.in_flight += 1;
+            return Take::Seq(seq, self.max_seq);
+        }
         self.skip_stored();
         if self.end_seq.is_some_and(|end| self.next >= end) {
             log_debug!("Reached the maximum duration specified by --capture-duration.");
@@ -106,8 +115,15 @@ impl Dispatch {
         }
     }
 
+    /// A head reported since `seq` was handed out may already show that
+    /// fragments after it exist.
     fn stop_from(&mut self, seq: u64) {
+        if self.max_seq.is_some_and(|max| seq.saturating_add(2) < max) {
+            self.retry.push(seq);
+            return;
+        }
         self.stop_from = Some(self.stop_from.map_or(seq, |prev| prev.min(seq)));
+        self.ended.push(seq);
     }
 
     fn complete(&mut self, downloaded: bool, head: Option<u64>) {
@@ -120,6 +136,7 @@ impl Dispatch {
             // fragments after it exist.
             if self.stop_from.is_some_and(|stop| stop.saturating_add(2) < max) {
                 self.stop_from = None;
+                self.retry.append(&mut self.ended);
             }
         }
     }
@@ -156,6 +173,12 @@ pub(super) async fn worker(
             // which made other workers abandon fragments they were retrying.
             Take::Done => {
                 log_debug!("{name}: Stream is finished and highest sequence reached");
+                let ended = mem::take(&mut lock(&dispatch).ended);
+                for seq in ended {
+                    if sender.send(Msg::Missing(seq)).await.is_err() {
+                        break;
+                    }
+                }
                 break;
             }
             Take::Wait => {
@@ -185,7 +208,8 @@ pub(super) async fn worker(
         let is_storage_error = matches!(outcome, FragOutcome::StorageError(..));
         let msg = match outcome {
             FragOutcome::Downloaded(fragment) => Msg::Done(fragment),
-            FragOutcome::Missing | FragOutcome::EndOfStream => Msg::Missing(seq),
+            FragOutcome::EndOfStream => continue,
+            FragOutcome::Missing => Msg::Missing(seq),
             FragOutcome::Stopped => break,
             FragOutcome::StorageError(error) => Msg::StorageError(seq, error),
         };

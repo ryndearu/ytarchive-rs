@@ -50,17 +50,19 @@ pub struct Opened {
 impl Opened {
     /// Moves a resumed start up to `earliest`, the oldest fragment YouTube
     /// still serves; older ones would 404 forever while the stream is live.
-    /// A `.ts` download counts the range as skipped. Returns whether it moved.
-    pub fn skip_before(&mut self, earliest: u64) -> bool {
+    /// A `.ts` download counts the range as skipped. Returns the first
+    /// skipped sequence not already stored, `None` if nothing was lost.
+    pub fn skip_before(&mut self, earliest: u64) -> Option<u64> {
         if self.cur >= earliest {
-            return false;
+            return None;
         }
+        let first_lost = (self.cur..earliest).find(|sequence| !self.skip.contains(sequence));
         if let Sink::Ts(sink) = &mut self.sink {
             self.state.skipped += earliest - self.cur;
             sink.skip_to(earliest);
         }
         self.cur = earliest;
-        true
+        first_lost
     }
 }
 

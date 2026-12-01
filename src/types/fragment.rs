@@ -185,8 +185,7 @@ impl FragmentUrl {
     /// When the URL stops working (its `expire` parameter, Unix seconds).
     pub fn expires_at(&self) -> Option<u64> {
         let url = Url::parse(self.base()).ok()?;
-        let (_, value) = url.query_pairs().find(|(key, _)| key == "expire")?;
-        value.parse().ok()
+        gvideo_param(&url, "expire")?.parse().ok()
     }
 
     /// Whether the URL has expired by `now` (Unix seconds). URLs without
@@ -194,6 +193,21 @@ impl FragmentUrl {
     pub fn is_expired(&self, now: u64) -> bool {
         self.expires_at().is_some_and(|end| end <= now)
     }
+}
+
+/// A googlevideo parameter from the query, or from the path of the older
+/// `/videoplayback/key/value/...` form.
+pub fn gvideo_param(url: &Url, key: &str) -> Option<String> {
+    if let Some((_, value)) = url.query_pairs().find(|(name, _)| name == key) {
+        return Some(value.into_owned());
+    }
+    let mut segments = url.path_segments()?.skip_while(|segment| *segment != "videoplayback").skip(1);
+    while let (Some(name), Some(value)) = (segments.next(), segments.next()) {
+        if name == key {
+            return Some(value.to_string());
+        }
+    }
+    None
 }
 
 pub fn is_fragmented(url: &str) -> bool {

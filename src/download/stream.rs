@@ -2,7 +2,7 @@
 //! a storage sink, with resumable state.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -143,17 +143,17 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
             return Err(Error::OpenStorage(Box::new(error)));
         }
     };
+    // Recovery still counts fragments before an expired start as missing.
+    let span_start = opened.cur;
     // A kept download's saved URLs may still reach older fragments.
     if !session.is_unavailable()
         && let Some(last) = params.last_sq
+        && let Some(from) = opened.skip_before(seekable_start_sq(last, target))
     {
-        let from = opened.cur;
-        if opened.skip_before(seekable_start_sq(last, target)) {
-            log_warn!(
-                "{name}: YT only retains the livestream 7 days past for seeking, skipping sequences {from}-{} (latest is {last})",
-                opened.cur - 1
-            );
-        }
+        log_warn!(
+            "{name}: YT only retains the livestream 7 days past for seeking, skipping sequences {from}-{} (latest is {last})",
+            opened.cur - 1
+        );
     }
     let mut sink = opened.sink;
     let cur = opened.cur;
@@ -192,6 +192,8 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
         skip: opened.skip,
         waiting_bytes: 0,
         memory_limit: params.memory_limit,
+        ended: Vec::new(),
+        retry: Vec::new(),
     }));
 
     // A kept download whose stream can't be looked up anymore goes straight
@@ -313,7 +315,7 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
             && !session.is_stopping()
             && let Some(head_seq) = head
         {
-            let mut span = Span { start: cur, head: head_seq, end: end_seq };
+            let mut span = Span { start: span_start, head: head_seq, end: end_seq };
             let mut stored = match database.stored_async().await {
                 Ok(stored) => Some(stored),
                 Err(error) => {
@@ -341,7 +343,13 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
             }
             head = Some(span.head);
             if let Some(stored) = stored {
-                skipped = span.missing(&stored, still_live(&session));
+                // Gaps the workers gave up on stay missing even when the
+                // head lags behind them (a --capture-duration tail).
+                let mut missing = span.missing(&stored, still_live(&session));
+                missing.extend(skipped.iter().filter(|gap| !stored.contains(gap)));
+                missing.sort_unstable();
+                missing.dedup();
+                skipped = missing;
             }
         }
         if let Err(error) = save_end_async(&session, data_type, database, head).await {
@@ -356,6 +364,9 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
     }
     if let Some(error) = store_err {
         sink.abort().await;
+        if params.state.fragments == 0 && !matches!(error, Error::OpenStorage(_)) {
+            return Err(Error::OpenStorage(Box::new(error)));
+        }
         return Err(error);
     }
     let pending_export = match sink.finish(&name, mode).await {
@@ -371,22 +382,4 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
     session.set_finished(data_type);
     log_debug!("{name} thread closing");
     Ok(StreamOutcome { state: params.state, skipped, retry_until, pending_export })
-}
-
-/// Loads a saved state file, if present and valid.
-#[cfg(test)]
-pub fn load_state(path: &Path) -> Option<DownloadState> {
-    read_state(path).ok().flatten()
-}
-
-/// Loads a saved state file. `Ok(None)` if there is none.
-pub fn read_state(path: &Path) -> Result<Option<DownloadState>> {
-    let data = match std::fs::read(path) {
-        Ok(data) => data,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    let mut state: DownloadState = serde_json::from_slice(&data)?;
-    state.file = path.to_path_buf();
-    Ok(Some(state))
 }

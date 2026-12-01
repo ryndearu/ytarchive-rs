@@ -16,7 +16,8 @@ pub use db_sink::{KeptStream, db_path, mark_merged, read_kept};
 pub use recovery::local_time;
 pub use sink::PendingExport;
 #[cfg(test)]
-pub use stream::StreamOutcome;
+pub use state_saver::load_state;
+pub use state_saver::read_state;
 #[cfg(test)]
-pub use stream::load_state;
-pub use stream::{MEMORY_LIMIT, StreamParams, download_stream, read_state};
+pub use stream::StreamOutcome;
+pub use stream::{MEMORY_LIMIT, StreamParams, download_stream};

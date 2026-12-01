@@ -335,8 +335,8 @@ pub(super) async fn download(
                 }
             }
             Ok(Err(error)) => {
-                // Every error a download returns is about its storage. One
-                // that isn't from opening it came after data was stored.
+                // Every error a download returns is about its storage. Only
+                // `OpenStorage` means the stream stored nothing.
                 storage_failed = true;
                 stored_before_failing |= !matches!(error, Error::OpenStorage(_));
                 log_error!("{} download failed: {error}", data_type.as_str());

@@ -1,12 +1,13 @@
-//! Saves a stream's resume state on a blocking thread, so a slow disk doesn't
-//! hold up the download.
+//! A stream's resume state file: saved on a blocking thread, so a slow disk
+//! doesn't hold up the download, and read back to resume.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, spawn_blocking};
 
+use crate::error::Result;
 use crate::log_warn;
 use crate::types::DownloadState;
 use crate::util::write_atomic;
@@ -55,4 +56,22 @@ impl StateSaver {
             log_warn!("Error when saving state: {error}");
         }
     }
+}
+
+/// Loads a saved state file, if present and valid.
+#[cfg(test)]
+pub fn load_state(path: &Path) -> Option<DownloadState> {
+    read_state(path).ok().flatten()
+}
+
+/// Loads a saved state file. `Ok(None)` if there is none.
+pub fn read_state(path: &Path) -> Result<Option<DownloadState>> {
+    let data = match std::fs::read(path) {
+        Ok(data) => data,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let mut state: DownloadState = serde_json::from_slice(&data)?;
+    state.file = path.to_path_buf();
+    Ok(Some(state))
 }

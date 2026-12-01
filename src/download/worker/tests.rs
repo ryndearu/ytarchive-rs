@@ -11,20 +11,32 @@ fn dispatch(next: u64, max_seq: u64) -> Dispatch {
         skip: HashSet::new(),
         waiting_bytes: 0,
         memory_limit: u64::MAX,
+        ended: Vec::new(),
+        retry: Vec::new(),
     }
 }
 
 /// A worker hit end-of-stream at 101 against a stale head (100), then a
-/// slower one reported head 105: the tail still downloads.
+/// slower one reported head 105 (before or after it ended): 101 is tried
+/// again and the tail still downloads.
 #[test]
 fn newer_head_lifts_a_stale_stop() {
-    for (name, head, want_stop) in [("far past", 105, None), ("still near", 103, Some(101))] {
+    let cases =
+        [("far past", 105, false, None), ("head first", 105, true, None), ("still near", 103, false, Some(101))];
+    for (name, head, head_first, want_stop) in cases {
         let mut dispatch = dispatch(102, 100);
-        dispatch.in_flight = 1;
-        dispatch.stop_from(101);
-        dispatch.complete(true, Some(head));
+        dispatch.in_flight = 2;
+        if head_first {
+            dispatch.complete(true, Some(head));
+            dispatch.stop_from(101);
+        } else {
+            dispatch.stop_from(101);
+            dispatch.complete(true, Some(head));
+        }
+        dispatch.in_flight = 0;
         assert_eq!(dispatch.stop_from, want_stop, "{name}");
-        assert_eq!(matches!(dispatch.take(false), Take::Seq(102, _)), want_stop.is_none(), "{name}");
+        assert_eq!(dispatch.ended.is_empty(), want_stop.is_none(), "{name}");
+        assert_eq!(matches!(dispatch.take(false), Take::Seq(101, _)), want_stop.is_none(), "{name}");
     }
 }
 

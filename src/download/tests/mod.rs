@@ -317,7 +317,8 @@ async fn a_fragment_that_does_not_reach_a_full_disk_is_not_counted() {
     stream_params.data_file = PathBuf::from("/dev/full");
     let err = download_stream(session.clone(), stream_params).await.unwrap_err();
 
-    assert!(matches!(err, Error::Io(_)), "{err}");
+    // Nothing was stored, so the run doesn't keep the folder for a resume.
+    assert!(matches!(&err, Error::OpenStorage(inner) if matches!(**inner, Error::Io(_))), "{err}");
     assert!(session.is_stopping());
     assert!(receiver.try_recv().is_err(), "progress was reported for an unwritten fragment");
     let saved = load_state(&dir.join("out.f140.state")).unwrap();
