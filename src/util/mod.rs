@@ -39,6 +39,12 @@ pub async fn sleep_or_cancel(cancel: &CancellationToken, dur: Duration) -> bool 
     }
 }
 
+/// For a child that failed: Ctrl-C reaches the whole console, and the child
+/// can exit before our handler cancels, so a failure may really be a cancel.
+pub async fn cancelled_soon(cancel: &CancellationToken) -> bool {
+    !sleep_or_cancel(cancel, Duration::from_millis(200)).await
+}
+
 /// Sleeps for `dur` measured by the wall clock, re-checking every 60 s so
 /// system sleep/suspend does not extend the wait. Returns `false` if cancelled.
 pub async fn sleep_wall_clock(cancel: &CancellationToken, dur: Duration) -> bool {

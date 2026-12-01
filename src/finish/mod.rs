@@ -301,8 +301,10 @@ impl Finish<'_> {
             let mux_file = Some(self.mux_file.clone());
             let ok =
                 self.move_all(&[&self.audio_ts, &self.video_ts, &self.thumbnail, &self.description, &mux_file]).await;
-            self.cleanup_temp(ok);
-            if ok {
+            // A --recover-private download with fragments still missing stays
+            // for a retry, as after a merge.
+            self.cleanup_or_keep(ok);
+            if ok && self.retry_until().is_none() {
                 self.delete_state_files();
             }
             return Some(if ok { 2 } else { 1 });

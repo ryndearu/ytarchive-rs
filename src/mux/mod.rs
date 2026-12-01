@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::log;
 use crate::types::{LogLevel, MetaInfo};
-use crate::util::resolve_program;
+use crate::util::{cancelled_soon, resolve_program};
 use crate::{log_debug, log_error};
 
 pub struct MuxInput<'a> {
@@ -251,6 +251,7 @@ pub async fn execute(program: &str, args: &[String], cancel: &CancellationToken)
             MuxExit::Cancelled
         }
         status = child.wait() => match status {
+            Ok(status) if !status.success() && cancelled_soon(cancel).await => MuxExit::Cancelled,
             Ok(status) => MuxExit::Code(status.code().unwrap_or(-1)),
             Err(error) => {
                 log_error!("{error}");

@@ -18,7 +18,7 @@ use crate::log;
 use crate::types::{
     FragmentUrl, LiveStatus, LogLevel, Options, YtdlpExtraction, YtdlpFormat, YtdlpRawInfo, is_fragmented,
 };
-use crate::util::{resolve_program, sleep_or_cancel};
+use crate::util::{cancelled_soon, resolve_program, sleep_or_cancel};
 use crate::{log_debug, log_trace, log_warn};
 
 // Go allowed 30 seconds. A run that also solves the JavaScript challenge on a
@@ -84,6 +84,9 @@ pub async fn run(opts: &Options, url: &str, ignore_no_formats: bool, cancel: &Ca
         }
     }
     if !out.status.success() {
+        if cancelled_soon(cancel).await {
+            return Err(Error::Cancelled);
+        }
         let line = stderr_error_line(&stderr);
         return Err(Error::Ytdlp(format!("{}: {line}", out.status)));
     }

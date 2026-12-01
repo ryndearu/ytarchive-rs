@@ -125,6 +125,14 @@ impl Interrupt {
         installed
     }
 
+    /// An interrupt that already got `code` (130 or 143), without listening.
+    #[cfg(test)]
+    pub fn for_test(code: i32) -> Self {
+        let interrupt = Self { signal: AtomicI32::new(code), token: CancellationToken::new() };
+        interrupt.token.cancel();
+        interrupt
+    }
+
     pub fn is_set(&self) -> bool {
         self.signal.load(Ordering::SeqCst) != 0
     }

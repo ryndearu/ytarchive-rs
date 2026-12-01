@@ -29,7 +29,7 @@ impl Finish<'_> {
             self.discard_empty();
             return 1;
         }
-        if self.recovered_nothing {
+        if self.recovered_nothing && self.earlier_output_exists() {
             log_error!("No missing fragment was recovered; the earlier output is unchanged.");
             self.pending_exports.clear();
             if self.retry_until().is_some() {
@@ -164,7 +164,10 @@ impl Finish<'_> {
         log_general!("Muxing final file...");
         let code = match mux::execute(&options.ffmpeg_path, &mux.args, &mux_cancel).await {
             MuxExit::Cancelled => {
-                log_warn!("Muxing interrupted; keeping .ts files.");
+                log_warn!(
+                    "Muxing interrupted; keeping .ts files. The ffmpeg command was written to {}",
+                    self.mux_file.dest.display()
+                );
                 try_delete(&mux.output);
                 self.cleanup_or_keep(moves_ok);
                 return cancel_code();
@@ -186,7 +189,10 @@ impl Finish<'_> {
             log_general!("Creating separate audio file...");
             audio_code = match mux::execute(&options.ffmpeg_path, &audio_mux.args, &mux_cancel).await {
                 MuxExit::Cancelled => {
-                    log_warn!("Muxing interrupted; keeping .ts files.");
+                    log_warn!(
+                        "Muxing interrupted; keeping .ts files. The ffmpeg command was written to {}",
+                        self.mux_file.dest.display()
+                    );
                     try_delete(&audio_mux.output);
                     self.rewrite_mux_file((code != 0).then_some(&mux), Some(audio_mux)).await;
                     self.cleanup_or_keep(moves_ok);
@@ -228,6 +234,16 @@ impl Finish<'_> {
         0
     }
 
+    /// Whether what an earlier merge made is still there. If it was moved or
+    /// deleted, or this run's options name other files, merging again
+    /// recreates it.
+    fn earlier_output_exists(&self) -> bool {
+        if self.opts.write_mux_file {
+            return self.mux_file.dest.exists();
+        }
+        self.mux.output.exists() && self.audio_mux.as_ref().is_none_or(|audio_mux| audio_mux.output.exists())
+    }
+
     /// Leaves only the given commands in the moved mux file.
     async fn rewrite_mux_file(&self, mux: Option<&MuxCommand>, audio_mux: Option<&MuxCommand>) {
         let Some(first) = mux.or(audio_mux) else {
@@ -256,10 +272,12 @@ impl Finish<'_> {
                 continue;
             };
             let database = db_path(&moved.temp);
-            let result = spawn_blocking(move || mark_merged(&database, fragments)).await;
-            if !matches!(result, Ok(Ok(()))) {
-                log_debug!("Could not record the merge in {}", db_path(&moved.temp).display());
-            }
+            let error = match spawn_blocking(move || mark_merged(&database, fragments)).await {
+                Ok(Ok(())) => continue,
+                Ok(Err(error)) => error.to_string(),
+                Err(error) => error.to_string(),
+            };
+            log_debug!("Could not record the merge in {}: {error}", db_path(&moved.temp).display());
         }
     }
 }
