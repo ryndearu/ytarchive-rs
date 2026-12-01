@@ -154,6 +154,7 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
         memory_limit: params.memory_limit,
         ended: Vec::new(),
         retry: Vec::new(),
+        wake: Arc::default(),
     }));
 
     // A kept download whose stream can't be looked up anymore goes straight
@@ -208,7 +209,7 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
         };
         let events = match sink.push(seq, frag, meta).await {
             Ok(events) => {
-                lock(&dispatch).waiting_bytes = sink.waiting_bytes();
+                lock(&dispatch).set_waiting_bytes(sink.waiting_bytes());
                 if let Some((url_count, head_seq)) = next_saved {
                     saved.urls = url_count;
                     saved.head = head_seq;

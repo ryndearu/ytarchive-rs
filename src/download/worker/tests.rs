@@ -13,6 +13,7 @@ fn dispatch(next: u64, max_seq: u64) -> Dispatch {
         memory_limit: u64::MAX,
         ended: Vec::new(),
         retry: Vec::new(),
+        wake: Arc::default(),
     }
 }
 

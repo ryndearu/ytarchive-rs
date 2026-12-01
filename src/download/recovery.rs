@@ -9,6 +9,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::task::JoinSet;
@@ -81,10 +82,16 @@ pub fn local_time(unix: u64) -> String {
     local_unix_timestamp(i64::try_from(unix).unwrap_or(i64::MAX))
 }
 
-/// Tries `seq` once with each URL, starting at a different one each round.
-async fn fetch(session: Arc<Session>, urls: Arc<Vec<FragmentUrl>>, seq: u64, offset: usize) -> (u64, Option<Fragment>) {
-    let start = offset % urls.len().max(1);
-    for url in urls.iter().cycle().skip(start).take(urls.len()) {
+/// Tries `seq` once with each URL, starting at `preferred`: the one that
+/// last worked, so dead URLs aren't tried first for every fragment.
+async fn fetch(
+    session: Arc<Session>,
+    urls: Arc<Vec<FragmentUrl>>,
+    seq: u64,
+    preferred: Arc<AtomicUsize>,
+) -> (u64, Option<Fragment>) {
+    let start = preferred.load(Ordering::Relaxed) % urls.len().max(1);
+    for (index, url) in urls.iter().enumerate().cycle().skip(start).take(urls.len()) {
         if session.is_stopping() {
             break;
         }
@@ -118,6 +125,7 @@ async fn fetch(session: Arc<Session>, urls: Arc<Vec<FragmentUrl>>, seq: u64, off
             },
         };
         if !body.is_empty() {
+            preferred.store(index, Ordering::Relaxed);
             let data = FragData::Memory(body);
             return (seq, Some(Fragment { seq, x_head_seqnum: head, data, mime_type }));
         }
@@ -176,6 +184,8 @@ pub async fn recover(
         let targets = span.unstored(stored);
         log_debug!("{name}: Round {round}: {} fragment(s), {} URL(s)", targets.len(), urls.len());
         let urls = Arc::new(urls);
+        // Starts at a different URL each round.
+        let preferred = Arc::new(AtomicUsize::new(round - 1));
         let mut queue = targets.into_iter();
         let mut tasks = JoinSet::new();
         let mut recovered = 0u64;
@@ -184,7 +194,7 @@ pub async fn recover(
                 && !session.is_stopping()
                 && let Some(seq) = queue.next()
             {
-                tasks.spawn(fetch(session.clone(), urls.clone(), seq, round - 1));
+                tasks.spawn(fetch(session.clone(), urls.clone(), seq, preferred.clone()));
             }
             let Some(res) = tasks.join_next().await else { break };
             let (seq, Some(frag)) = (match res {

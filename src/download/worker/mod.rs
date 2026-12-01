@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::SendError;
+use tokio::sync::{Notify, mpsc};
 
 use super::fragment::{FragOutcome, download_fragment};
 use super::sink::remove_frag_file;
@@ -17,9 +17,6 @@ use crate::log_debug;
 use crate::session::Session;
 use crate::types::{DataType, FragThreadState, Fragment, StreamProgress};
 use crate::util::lock;
-
-/// How long a worker waits when it's ahead of the newest fragment.
-const AHEAD_WAIT: Duration = Duration::from_millis(500);
 
 /// Hands out sequence numbers to workers, never running more than one
 /// fragment past the newest known one.
@@ -44,6 +41,8 @@ pub(super) struct Dispatch {
     /// stop holds, and handed out again if a newer head lifts it.
     pub ended: Vec<u64>,
     pub retry: Vec<u64>,
+    /// Wakes waiting workers when something `take` checks changes.
+    pub wake: Arc<Notify>,
 }
 
 enum Take {
@@ -70,7 +69,7 @@ impl Dispatch {
         let ended = |dispatch: &Self| if dispatch.in_flight > 0 { Take::Wait } else { Take::Done };
         if self.end_seq.is_some_and(|end| self.next >= end) {
             let take = ended(self);
-            // Idle workers ask again every AHEAD_WAIT while the rest finish.
+            // Idle workers ask again each time another one finishes.
             if matches!(take, Take::Done) {
                 log_debug!("Reached the maximum duration specified by --capture-duration.");
             }
@@ -106,6 +105,14 @@ impl Dispatch {
         self.waiting_bytes >= self.memory_limit
     }
 
+    pub fn set_waiting_bytes(&mut self, bytes: u64) {
+        let was_held = self.held();
+        self.waiting_bytes = bytes;
+        if was_held && !self.held() {
+            self.wake.notify_waiters();
+        }
+    }
+
     fn progress(&self) -> StreamProgress {
         // With --capture-duration the other workers stop at the last
         // fragment, so nothing else downloads to show that the ones still
@@ -131,6 +138,7 @@ impl Dispatch {
     }
 
     fn complete(&mut self, downloaded: bool, head: Option<u64>) {
+        self.wake.notify_waiters();
         self.in_flight = self.in_flight.saturating_sub(1);
         self.downloaded += u64::from(downloaded);
         if let Some(head_seq) = head {
@@ -164,13 +172,17 @@ pub(super) async fn worker(
     retry_sleep: Duration,
 ) {
     let mut state = FragThreadState::new(name.clone(), data_type, retry_sleep);
+    let wake = lock(&dispatch).wake.clone();
     loop {
         if session.is_stopping() || session.is_finished(data_type) {
             break;
         }
-        let (take, downloaded) = {
+        let (take, downloaded, woken) = {
             let mut dispatch = lock(&dispatch);
-            (dispatch.take(session.is_live()), dispatch.downloaded)
+            // Created under the lock, so a change made right after still
+            // wakes this worker.
+            let woken = wake.notified();
+            (dispatch.take(session.is_live()), dispatch.downloaded, woken)
         };
         let (seq, max) = match take {
             // Only this worker stops. Go marked the whole stream finished here,
@@ -189,7 +201,7 @@ pub(super) async fn worker(
                 tokio::select! {
                     biased;
                     _ = session.cancel.cancelled() => break,
-                    _ = tokio::time::sleep(AHEAD_WAIT) => continue,
+                    () = woken => continue,
                 }
             }
             Take::Seq(seq, max) => (seq, max),

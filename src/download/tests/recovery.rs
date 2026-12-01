@@ -176,6 +176,31 @@ async fn recovery_skips_fragments_stored_in_earlier_round() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Newer URLs are tried first, so 3 dead ones come before the working one;
+/// after it works once, the dead ones aren't tried for every fragment.
+#[tokio::test]
+async fn recovery_starts_at_the_url_that_worked() {
+    let dir = temp_dir("recover-preferred");
+    stored_database(&dir.join("out.f140.sqlite"), [0, 1]).await;
+    let dead_requests = Arc::new(Mutex::new(0usize));
+    let working = serve(42, vec![]).await;
+    let session = session_for(recovery_opts(1), &working, false);
+    for _ in 0..3 {
+        let count = Arc::clone(&dead_requests);
+        let dead =
+            serve_with_status(42, vec![], "", 0, None, Some(Arc::new(move |_| *count.lock().unwrap() += 1))).await;
+        session.remember(DataType::Audio, &FragmentUrl::with_sq_param(&dead));
+    }
+    session.set_unavailable();
+    let state = DownloadState { start_frag: 0, fragments: 2, ..Default::default() };
+    let (stream_params, _rx) = params(&dir, 42, state);
+    let out = download_stream(session, stream_params).await.unwrap();
+    assert_eq!(out.state.fragments, 42);
+    assert_eq!(*dead_requests.lock().unwrap(), 3);
+    drop(out);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 #[tokio::test]
 async fn a_killed_download_keeps_the_head() {
     // A kill (taskkill /F, a closed console) skips the end-of-download save,
