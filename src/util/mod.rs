@@ -33,6 +33,7 @@ pub fn elapsed_at_least((wall, mono): (SystemTime, Instant), interval: Duration)
 /// Sleeps unless cancelled first. Returns `false` if cancelled.
 pub async fn sleep_or_cancel(cancel: &CancellationToken, dur: Duration) -> bool {
     tokio::select! {
+        biased;
         _ = cancel.cancelled() => false,
         _ = tokio::time::sleep(dur) => true,
     }

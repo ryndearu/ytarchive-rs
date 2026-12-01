@@ -29,6 +29,7 @@ impl Session {
                 let mut failed_at: Option<(SystemTime, Instant)> = None;
                 loop {
                     tokio::select! {
+                        biased;
                         _ = session.cancel.cancelled() => return,
                         _ = tokio::time::sleep(REFRESH_CHECK_INTERVAL) => {}
                     }

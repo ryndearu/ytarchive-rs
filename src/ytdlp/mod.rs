@@ -165,6 +165,7 @@ pub async fn run_with_retry(
         }
         if attempt < attempts {
             tokio::select! {
+                biased;
                 _ = cancel.cancelled() => return Err(Error::Cancelled),
                 _ = tokio::time::sleep(RETRY_DELAY) => {}
             }

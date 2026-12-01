@@ -160,6 +160,7 @@ pub(super) async fn worker(
             }
             Take::Wait => {
                 tokio::select! {
+                    biased;
                     _ = session.cancel.cancelled() => break,
                     _ = tokio::time::sleep(AHEAD_WAIT) => continue,
                 }
