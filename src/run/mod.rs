@@ -54,10 +54,13 @@ pub async fn run(
         PrepareOutcome::Skipped(id) => {
             return RunResult { video_id: Some(id), ..RunResult::code(0) };
         }
-        PrepareOutcome::Failed(failed_id) => {
+        PrepareOutcome::Failed { id: failed_id, transient } => {
             // A download kept for retrying missing fragments can still go on
-            // with its saved URLs after the stream went private.
+            // with its saved URLs after the stream went private. Not after a
+            // network error: a live download kept by Ctrl-C would be merged
+            // as if its stream had ended.
             if !interrupt.is_set()
+                && !transient
                 && let InputUrl::Video { id } = input
                 && let Some(prepared) = prepared_from_kept(&opts, id)
             {

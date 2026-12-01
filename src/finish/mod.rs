@@ -214,7 +214,9 @@ impl Finish<'_> {
         if had_data {
             log_error!("Not merging because a download's data couldn't be stored. {}", self.files_left());
         } else {
-            log_error!("Nothing was downloaded because a download's storage couldn't be opened.");
+            // Also a first fragment that couldn't be written, or a worker that
+            // panicked before any was.
+            log_error!("Nothing was downloaded because a download's storage failed.");
             self.remove_temp_dir(false);
             self.delete_state_files();
         }

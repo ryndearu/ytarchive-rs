@@ -150,6 +150,7 @@ fn params(dir: &Path, last_sq: u64, state: DownloadState) -> (StreamParams, mpsc
             retry_sleep: Duration::from_millis(10),
             progress: sender,
             saved: None,
+            saved_is_bare: false,
             memory_limit: MEMORY_LIMIT,
             adopt_renamed: true,
         },

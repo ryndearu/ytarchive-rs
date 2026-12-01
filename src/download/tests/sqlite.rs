@@ -203,3 +203,33 @@ async fn sqlite_failed_export_keeps_database_for_retry() {
     assert_output(&blocked, 0..4);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[tokio::test]
+async fn stopping_reports_fragments_still_in_flight() {
+    // Fragment 2 never answers, so later ones are stored before the stop.
+    let addr = test_http::serve(|request| {
+        let sequence = request_sequence(&request);
+        async move {
+            if sequence == 2 {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+            let (status, body) =
+                if sequence <= 6 { ("200 OK", fragment_body(sequence)) } else { ("404 Not Found", vec![]) };
+            Some(fragment_response(status, 6, &body))
+        }
+    })
+    .await;
+    let dir = temp_dir("sqlite-stop-in-flight");
+    let session = session_for(sqlite_opts(3), &fragment_url(addr), true);
+    let (stream_params, mut receiver) = params(&dir, 6, DownloadState::default());
+    let download = tokio::spawn(download_stream(session.clone(), stream_params));
+    let mut stored = 0;
+    while stored < 5 {
+        stored += receiver.recv().await.unwrap().fragments;
+    }
+    session.stop();
+    let out = timeout(Duration::from_secs(10), download).await.expect("download hangs").unwrap().unwrap();
+    assert_eq!(out.skipped, [2]);
+    drop(out.pending_export);
+    fs::remove_dir_all(&dir).unwrap();
+}

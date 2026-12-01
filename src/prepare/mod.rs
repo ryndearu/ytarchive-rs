@@ -55,9 +55,13 @@ pub enum PrepareOutcome {
     Ready(Box<Prepared>),
     /// Resolved to a stream already recorded by `--monitor-channel`.
     Skipped(String),
-    /// Nothing downloadable was found (already logged). Holds the stream's
-    /// ID once one was resolved, so `--monitor-channel` counts the failure.
-    Failed(Option<String>),
+    /// Nothing downloadable was found (already logged). `id`: the stream's ID
+    /// once one was resolved, so `--monitor-channel` counts the failure.
+    /// `transient`: the lookup failed on an error that may pass.
+    Failed {
+        id: Option<String>,
+        transient: bool,
+    },
 }
 
 pub async fn prepare(
@@ -69,7 +73,7 @@ pub async fn prepare(
 ) -> PrepareOutcome {
     if let InputUrl::GoogleVideo { id, itag, url } = input {
         let Some(sel) = gvideo_selection(opts, *itag, url.clone()).await else {
-            return PrepareOutcome::Failed(None);
+            return PrepareOutcome::Failed { id: None, transient: false };
         };
         let mut format_info = new_format_info();
         format_info.insert("id".into(), id.clone());
@@ -98,7 +102,8 @@ pub async fn prepare(
             PrepareOutcome::Skipped(extractor.video_id)
         } else {
             // A failure that may pass doesn't count against the stream.
-            PrepareOutcome::Failed(Some(extractor.video_id).filter(|id| !id.is_empty() && !extractor.transient_failure))
+            let transient = extractor.transient_failure;
+            PrepareOutcome::Failed { id: Some(extractor.video_id).filter(|id| !id.is_empty() && !transient), transient }
         };
     };
     PrepareOutcome::Ready(Box::new(Prepared {

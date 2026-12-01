@@ -22,24 +22,8 @@ use crate::output::{OutputPlan, ensure_dir, fallback_dir, final_location, load_s
 use crate::prepare::{Prepared, merged_before};
 use crate::session::Session;
 use crate::types::{DEFAULT_POLL_SECS, DataType, Options, PerType, SavedDownload};
-use crate::util::{seconds_to_duration_and_time_str, sleep_wall_clock, write_file_with_mode};
+use crate::util::{seconds_to_duration_and_time_str, sequence_ranges, sleep_wall_clock, write_file_with_mode};
 use crate::{log_debug, log_error, log_general, log_info, log_warn};
-
-/// Sorted sequences as `1, 5-9, 12`, so a long gap stays one short line.
-fn sequence_ranges(sorted: &[u64]) -> String {
-    let mut ranges: Vec<(u64, u64)> = Vec::new();
-    for &seq in sorted {
-        match ranges.last_mut() {
-            Some((_, end)) if *end + 1 == seq => *end = seq,
-            _ => ranges.push((seq, seq)),
-        }
-    }
-    let parts: Vec<String> = ranges
-        .iter()
-        .map(|&(start, end)| if start == end { start.to_string() } else { format!("{start}-{end}") })
-        .collect();
-    parts.join(", ")
-}
 
 pub(super) async fn download(
     mut opts: Arc<Options>,
@@ -249,6 +233,8 @@ pub(super) async fn download(
         log_warn!("Failed to write initial mux file: {error}");
     }
 
+    // Direct googlevideo URLs: no watch page was read.
+    let saved_is_bare = prepared.extractor.is_none() && !prepared.unavailable;
     let session = Session::new(
         opts.clone(),
         http,
@@ -295,6 +281,7 @@ pub(super) async fn download(
                 retry_sleep: Duration::from_secs(u64::from(prepared.target_duration.max(1))),
                 progress: sender.clone(),
                 saved: Some(saved.clone()),
+                saved_is_bare,
                 memory_limit: MEMORY_LIMIT,
                 adopt_renamed,
             },

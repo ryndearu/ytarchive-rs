@@ -69,8 +69,12 @@ impl Dispatch {
         // stop or raises `max_seq`, so the other workers wait for it.
         let ended = |dispatch: &Self| if dispatch.in_flight > 0 { Take::Wait } else { Take::Done };
         if self.end_seq.is_some_and(|end| self.next >= end) {
-            log_debug!("Reached the maximum duration specified by --capture-duration.");
-            return ended(self);
+            let take = ended(self);
+            // Idle workers ask again every AHEAD_WAIT while the rest finish.
+            if matches!(take, Take::Done) {
+                log_debug!("Reached the maximum duration specified by --capture-duration.");
+            }
+            return take;
         }
         if self.stop_from.is_some_and(|stop| self.next >= stop) {
             return ended(self);

@@ -245,12 +245,13 @@ impl DbSink {
 /// Stores what a later run needs to retry missing fragments, and adds the
 /// URLs saved by an earlier run to the ones recovery can use. Returns what
 /// the database holds: how many URLs, and the newest fragment an earlier run
-/// saw.
+/// saw. `replace`: `saved` replaces stream info an earlier run saved.
 pub(super) async fn save_info_async(
     session: &Session,
     data_type: DataType,
     database: &DbSink,
     saved: Option<&SavedDownload>,
+    replace: bool,
 ) -> Result<Saved> {
     let (older, head) = run_blocking(&database.conn, |conn| {
         let head = meta_with(conn, "head")?.and_then(|text| text.parse().ok());
@@ -265,7 +266,8 @@ pub(super) async fn save_info_async(
         let tx = conn.transaction()?;
         save_urls_with(&tx, &urls)?;
         if let Some(json) = download_json {
-            tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('download', ?1)", params![json])?;
+            let insert = if replace { "INSERT OR REPLACE" } else { "INSERT OR IGNORE" };
+            tx.execute(&format!("{insert} INTO meta (key, value) VALUES ('download', ?1)"), params![json])?;
         }
         tx.commit()?;
         Ok(())

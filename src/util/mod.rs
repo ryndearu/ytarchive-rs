@@ -117,6 +117,22 @@ pub fn seconds_to_time_str(seconds: u64) -> String {
     if hours > 0 { format!("{hours}:{minutes:02}:{secs:02}") } else { format!("{minutes:02}:{secs:02}") }
 }
 
+/// Sorted sequences as `1, 5-9, 12`, so a long gap stays one short line.
+pub fn sequence_ranges(sorted: &[u64]) -> String {
+    let mut ranges: Vec<(u64, u64)> = Vec::new();
+    for &seq in sorted {
+        match ranges.last_mut() {
+            Some((_, end)) if *end + 1 == seq => *end = seq,
+            _ => ranges.push((seq, seq)),
+        }
+    }
+    let parts: Vec<String> = ranges
+        .iter()
+        .map(|&(start, end)| if start == end { start.to_string() } else { format!("{start}-{end}") })
+        .collect();
+    parts.join(", ")
+}
+
 /// `1h1m1s (1:01:01)`
 pub fn seconds_to_duration_and_time_str(seconds: u64) -> String {
     format!("{} ({})", seconds_to_duration_str(seconds), seconds_to_time_str(seconds))

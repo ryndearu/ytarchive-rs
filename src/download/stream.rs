@@ -2,69 +2,23 @@
 //! a storage sink, with resumable state.
 
 use std::io;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use tokio::sync::mpsc;
 
 use super::db_sink::{MetaUpdate, Saved, save_end_async, save_info_async};
 use super::recovery::{Span, recover, usable_until};
 use super::sink::remove_frag_file;
-use super::sink::{self, Event, PendingExport, Sink};
+use super::sink::{self, Event, Sink};
 use super::state_saver::StateSaver;
+use super::stream_params::{StreamOutcome, StreamParams};
 use super::worker::{Dispatch, Msg, worker};
 use crate::error::{Error, Result};
 use crate::live_from::seekable_start_sq;
 use crate::session::Session;
-use crate::types::{DataType, DownloadState, ProgressInfo, SavedDownload, StorageMode};
+use crate::types::{ProgressInfo, StorageMode};
 use crate::util::lock;
 use crate::{log_debug, log_error, log_trace, log_warn};
-
-pub struct StreamParams {
-    pub data_type: DataType,
-    /// The `.ts` file fragments end up in.
-    pub data_file: PathBuf,
-    /// Prefix for temp fragment files (`{prefix}.frag{seq}.ts`).
-    pub frag_prefix: PathBuf,
-    /// Resume state; `fragments > 0` means a previous run can be continued.
-    pub state: DownloadState,
-    /// Where to persist `state` (`None` with `--disable-save-state`).
-    pub state_file: Option<PathBuf>,
-    pub last_sq: Option<u64>,
-    /// From `--live-from` / `--start-delay`.
-    pub start_sq: Option<u64>,
-    pub capture_duration: Option<Duration>,
-    /// Delay between attempts of a failing fragment.
-    pub retry_sleep: Duration,
-    pub progress: mpsc::UnboundedSender<ProgressInfo>,
-    /// Stored in the SQLite database for retrying in a later run.
-    pub saved: Option<Arc<SavedDownload>>,
-    /// See `MEMORY_LIMIT`.
-    pub memory_limit: u64,
-    /// True when `data_file` lives in an owned `{video_id}__*` temp dir, so
-    /// resuming can adopt an existing `.f{itag}` file under an older title/`-o`.
-    pub adopt_renamed: bool,
-}
-
-/// With `--no-frag-files`, fragments downloaded past a missing one wait in
-/// memory. Once this many bytes wait, no more are started until the missing
-/// one arrives or is given up on. Go had no limit.
-pub const MEMORY_LIMIT: u64 = 256 * 1024 * 1024;
-
-#[derive(Debug)]
-pub struct StreamOutcome {
-    pub state: DownloadState,
-    /// Fragments that could not be downloaded and were skipped.
-    pub skipped: Vec<u64>,
-    /// Set when fragments are missing but a later run can retry them (the
-    /// database has a download URL that hasn't expired): until when, in
-    /// Unix seconds (`u64::MAX` if the URLs don't say).
-    pub retry_until: Option<u64>,
-    /// Deferred SQLite export, run by `Finish` once all streams succeed (and
-    /// past Ctrl-C prompts).
-    pub pending_export: Option<PendingExport>,
-}
 
 /// Where a fresh download starts: `--live-from`/`--start-delay`, else the
 /// beginning (or as far back as YouTube still serves).
@@ -177,7 +131,7 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
     let recovering = session.opts.recover_private && sink.is_db();
     let mut saved = Saved::default();
     if recovering && let Sink::Db(database, _) = &sink {
-        match save_info_async(&session, data_type, database, params.saved.as_deref()).await {
+        match save_info_async(&session, data_type, database, params.saved.as_deref(), !params.saved_is_bare).await {
             Ok(in_database) => saved = in_database,
             Err(error) => log_warn!("{name}: Error saving the download info for later retries: {error}"),
         }
@@ -307,7 +261,28 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
         // be merged as if it were complete.
         if let Err(error) = worker.await {
             log_error!("{name}: A download worker stopped unexpectedly: {error}");
+            // The run won't merge, so the other stream can stop too.
+            session.stop();
             store_err.get_or_insert_with(|| Error::Io(io::Error::other(format!("download worker failed: {error}"))));
+        }
+    }
+    // Stopped with --sqlite: fragments after one still in flight are already
+    // stored, so a merge would have holes. The .ts file stops at the first.
+    if store_err.is_none()
+        && session.is_stopping()
+        && let Sink::Db(database, _) = &sink
+    {
+        match database.stored_async().await {
+            Ok(stored) => {
+                let newest = stored.iter().copied().max().unwrap_or(span_start);
+                let holes = (span_start..newest).filter(|sequence| !stored.contains(sequence));
+                let holes: Vec<u64> = holes.filter(|sequence| !skipped.contains(sequence)).collect();
+                if !holes.is_empty() {
+                    log_warn!("{name}: {} fragment(s) were still downloading when stopped", holes.len());
+                }
+                skipped.extend(holes);
+            }
+            Err(error) => log_warn!("{name}: Error reading stored fragments: {error}"),
         }
     }
 
