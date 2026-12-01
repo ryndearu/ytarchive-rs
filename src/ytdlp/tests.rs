@@ -21,16 +21,19 @@ fn args() {
     };
     let args = build_args(&opts, "https://youtu.be/x", true);
     assert_eq!(
-        &args[..16],
+        &args[..19],
         [
             "--encoding",
             "utf-8",
+            "--color",
+            "no_color",
             "--live-from-start",
             "--no-download-archive",
             "--no-match-filters",
             "--no-flat-playlist",
             "--no-wait-for-video",
             "--no-exec",
+            "--no-cookies-from-browser",
             "--cookies",
             "c.txt",
             "--proxy",
@@ -44,7 +47,7 @@ fn args() {
     assert_eq!(&args[args.len() - 2..], ["--", "https://youtu.be/x"]);
     assert!(!build_args(&Options::default(), "u", false).contains(&"--ignore-no-formats-error".to_string()));
     let repaired = Options { ytdlp_cookies_file: Some("fixed.txt".into()), ..opts };
-    assert_eq!(&build_args(&repaired, "u", false)[8..10], ["--cookies", "fixed.txt"]);
+    assert_eq!(&build_args(&repaired, "u", false)[11..13], ["--cookies", "fixed.txt"]);
     let v4 = Options { ip_version: IpVersion::V4, ..Options::default() };
     assert!(build_args(&v4, "u", false).contains(&"--force-ipv4".to_string()));
     let v6 = Options { ip_version: IpVersion::V6, ..Options::default() };

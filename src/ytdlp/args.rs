@@ -13,9 +13,12 @@ pub fn build_args(opts: &Options, url: &str, ignore_no_formats: bool) -> Vec<Str
     // config isn't ignored outright: it can hold --js-runtimes or PO tokens.
     // --wait-for-video there would hold an upcoming stream until the run
     // times out, and --exec pre_process commands run even with --simulate.
+    // `--color always` would hide the `ERROR:` prefix behind escape codes.
     let mut args = vec![
         "--encoding".to_string(),
         "utf-8".into(),
+        "--color".into(),
+        "no_color".into(),
         "--live-from-start".into(),
         "--no-download-archive".into(),
         "--no-match-filters".into(),
@@ -24,6 +27,8 @@ pub fn build_args(opts: &Options, url: &str, ignore_no_formats: bool) -> Vec<Str
         "--no-exec".into(),
     ];
     if let Some(path) = opts.ytdlp_cookies_file.as_ref().or(opts.cookies_file.as_ref()) {
+        // Not mixed with --cookies-from-browser from a yt-dlp config.
+        args.push("--no-cookies-from-browser".into());
         args.push("--cookies".into());
         args.push(path.to_string_lossy().into_owned());
     }

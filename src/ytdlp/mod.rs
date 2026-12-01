@@ -57,6 +57,9 @@ pub async fn run(opts: &Options, url: &str, ignore_no_formats: bool, cancel: &Ca
         .args(&args)
         .env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONUTF8", "1")
+        // FORCE_COLOR would color the `ERROR:` prefix past --color no_color.
+        .env("NO_COLOR", "1")
+        .env_remove("FORCE_COLOR")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -136,6 +139,7 @@ pub fn is_permanent_error(error: &Error) -> bool {
         "sign in to confirm your age",
         "this video is no longer available",
         "copyright claim",
+        "this live event has ended",
     ]
     .iter()
     .any(|needle| lower.contains(needle))
