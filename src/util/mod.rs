@@ -6,7 +6,7 @@ pub mod filename;
 
 use std::env;
 use std::fs;
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -156,14 +156,14 @@ pub async fn write_file_with_mode(path: &Path, data: &[u8], mode: u32) -> Result
     res
 }
 
-/// Renames `from` to `to`, retrying briefly on Windows when antivirus or an
+/// Runs a file operation, retrying briefly on Windows when antivirus or an
 /// indexer holds a transient lock on the state, storage, or temp file
 /// (access-denied 5 or sharing-violation 32).
 #[cfg(windows)]
-pub fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
+pub fn with_lock_retry(mut operation: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     let mut delay = Duration::from_millis(10);
     for _ in 0..3 {
-        match fs::rename(from, to) {
+        match operation() {
             Ok(()) => return Ok(()),
             Err(error)
                 if error.kind() == io::ErrorKind::PermissionDenied || matches!(error.raw_os_error(), Some(5 | 32)) =>
@@ -174,12 +174,20 @@ pub fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
             Err(error) => return Err(error),
         }
     }
-    fs::rename(from, to)
+    operation()
 }
 
 #[cfg(not(windows))]
+pub fn with_lock_retry(mut operation: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    operation()
+}
+
 pub fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
-    fs::rename(from, to)
+    with_lock_retry(|| fs::rename(from, to))
+}
+
+pub fn remove_file_with_retry(path: &Path) -> io::Result<()> {
+    with_lock_retry(|| fs::remove_file(path))
 }
 
 pub async fn rename_with_retry_async(from: PathBuf, to: PathBuf) -> io::Result<()> {
@@ -258,10 +266,24 @@ pub fn resolve_program(program: &str) -> Option<PathBuf> {
 
 /// Copies `src` to `dst` without failing when setting Unix permissions is
 /// rejected (e.g. exFAT, FAT32, or SMB mounts).
-fn copy_file_data(src: &Path, dst: &Path) -> io::Result<()> {
+/// Stops with `Interrupted` once `cancel` fires: a copy to another drive can
+/// take minutes.
+fn copy_file_data(src: &Path, dst: &Path, cancel: &CancellationToken) -> io::Result<()> {
     let mut reader = fs::File::open(src)?;
     let mut writer = fs::File::create(dst)?;
-    io::copy(&mut reader, &mut writer)?;
+    let mut buffer = vec![0; 1 << 20];
+    loop {
+        if cancel.is_cancelled() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
+        let read = match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        writer.write_all(buffer.get(..read).unwrap_or_default())?;
+    }
     #[cfg(unix)]
     if let Ok(metadata) = reader.metadata() {
         use std::os::unix::fs::PermissionsExt;
@@ -272,7 +294,7 @@ fn copy_file_data(src: &Path, dst: &Path) -> io::Result<()> {
 
 /// Moves `src` to `dst`, copying across filesystems if rename fails.
 /// A missing `src` is not an error (nothing to move).
-pub fn try_move(src: &Path, dst: &Path) -> io::Result<()> {
+pub fn try_move(src: &Path, dst: &Path, cancel: &CancellationToken) -> io::Result<()> {
     if !src.exists() {
         return Ok(());
     }
@@ -282,9 +304,17 @@ pub fn try_move(src: &Path, dst: &Path) -> io::Result<()> {
     crate::log_info!("Moving file {} to {}", src.display(), dst.display());
     match rename_with_retry(src, dst) {
         Ok(()) => return Ok(()),
-        Err(error) => crate::log_debug!("Rename failed ({error}); copying {} instead", src.display()),
+        // Any other failure would copy a file that stays where it is (e.g.
+        // one held by antivirus), leaving two of a multi-GB file.
+        Err(error) if matches!(error.kind(), io::ErrorKind::CrossesDevices | io::ErrorKind::Unsupported) => {
+            crate::log_debug!("Rename failed ({error}); copying {} instead", src.display());
+        }
+        Err(error) => {
+            crate::log_warn!("Error moving file {}: {error}", src.display());
+            return Err(error);
+        }
     }
-    if let Err(error) = copy_file_data(src, dst) {
+    if let Err(error) = copy_file_data(src, dst, cancel) {
         if let Err(remove_err) = fs::remove_file(dst)
             && remove_err.kind() != io::ErrorKind::NotFound
         {
@@ -293,7 +323,7 @@ pub fn try_move(src: &Path, dst: &Path) -> io::Result<()> {
         crate::log_warn!("Error moving file {}: {error}", src.display());
         return Err(error);
     }
-    fs::remove_file(src).inspect_err(|error| crate::log_warn!("Error moving file {}: {error}", src.display()))
+    remove_file_with_retry(src).inspect_err(|error| crate::log_warn!("Error moving file {}: {error}", src.display()))
 }
 
 /// Deletes `path` if it exists, logging (not returning) errors.
@@ -302,7 +332,7 @@ pub fn try_delete(path: &Path) {
         return;
     }
     crate::log_info!("Deleting file {}", path.display());
-    if let Err(error) = fs::remove_file(path)
+    if let Err(error) = remove_file_with_retry(path)
         && error.kind() != io::ErrorKind::NotFound
     {
         crate::log_warn!("Error deleting file {}: {error}", path.display());

@@ -8,7 +8,8 @@ use crate::error::{Error, Result};
 use crate::types::{DownloadState, FormatInfo, Options};
 use crate::util::filename::{MAX_FILENAME_LEN, SUFFIX_ROOM, format_filename_untruncated};
 use crate::util::{
-    NameStyle, apply_mode, create_temp_dir, format_filename, portable_file_name, sterilize_filename, try_delete,
+    NameStyle, apply_mode, create_temp_dir, format_filename, portable_file_name, remove_file_with_retry,
+    sterilize_filename, try_delete, with_lock_retry,
 };
 use crate::{log_error, log_warn};
 
@@ -60,13 +61,17 @@ impl OutputPlan {
                 .is_some_and(|extension| matches!(extension, "old" | "old-wal" | "old-shm"))
         });
         if kept.is_empty() {
-            if let Err(error) = fs::remove_dir_all(&self.temp_dir) {
+            if let Err(error) = with_lock_retry(|| fs::remove_dir_all(&self.temp_dir)) {
                 log_warn!("Error removing temporary directory {}: {error}", self.temp_dir.display());
             }
             return;
         }
         for path in others {
-            let removed = if path.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
+            let removed = if path.is_dir() {
+                with_lock_retry(|| fs::remove_dir_all(&path))
+            } else {
+                remove_file_with_retry(&path)
+            };
             if let Err(error) = removed {
                 log_warn!("Error removing {}: {error}", path.display());
             }

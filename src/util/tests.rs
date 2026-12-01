@@ -47,10 +47,11 @@ fn move_replaces_the_destination_and_skips_a_missing_source() {
     let (source, destination) = (dir.join("a.ts"), dir.join("b.ts"));
     fs::write(&source, b"data").unwrap();
     fs::write(&destination, b"stale").unwrap();
-    try_move(&source, &destination).unwrap();
+    let cancel = CancellationToken::new();
+    try_move(&source, &destination, &cancel).unwrap();
     assert!(!source.exists());
     assert_eq!(fs::read(&destination).unwrap(), b"data");
-    try_move(&source, &destination).unwrap();
+    try_move(&source, &destination, &cancel).unwrap();
     assert_eq!(fs::read(&destination).unwrap(), b"data");
     fs::remove_dir_all(&dir).unwrap();
 }

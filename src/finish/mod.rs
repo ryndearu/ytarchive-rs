@@ -7,6 +7,7 @@ use std::mem;
 use std::path::{Path, PathBuf};
 
 use tokio::task::spawn_blocking;
+use tokio_util::sync::CancellationToken;
 
 use crate::download::{PendingExport, local_time};
 use crate::interrupt::Interrupt;
@@ -90,12 +91,22 @@ impl Finish<'_> {
     }
 
     async fn move_all(&self, items: &[&Option<Moved>]) -> bool {
+        // A signal from before (a merge or save the user chose) doesn't stop
+        // the moves; only a new one does.
+        let cancel = match self.interrupt {
+            Some(interrupt) if !interrupt.is_set() => interrupt.child_token(),
+            _ => CancellationToken::new(),
+        };
         let mut ok = true;
         for moved in items.iter().copied().flatten() {
+            if cancel.is_cancelled() {
+                return false;
+            }
             // A move to another filesystem copies the whole file.
             let result = spawn_blocking({
                 let moved = moved.clone();
-                move || try_move(&moved.temp, &moved.dest)
+                let cancel = cancel.clone();
+                move || try_move(&moved.temp, &moved.dest, &cancel)
             })
             .await;
             ok &= matches!(result, Ok(Ok(())));

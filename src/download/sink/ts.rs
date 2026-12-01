@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+use tokio::task::spawn_blocking;
 
 use super::Event;
 use crate::mp4_atoms::strip_for_concat;
 use crate::types::{DownloadState, FragData, Fragment};
-use crate::util::apply_mode;
+use crate::util::{apply_mode, remove_file_with_retry};
 use crate::{log_debug, log_info, log_warn};
 
 /// Default storage: fragments appended in sequence order to the `.ts` file;
@@ -45,8 +46,16 @@ pub async fn fragment_bytes(data: &FragData) -> io::Result<Bytes> {
 }
 
 pub async fn remove_frag_file(data: &FragData) {
-    if let FragData::File(path) = data
-        && let Err(error) = tokio::fs::remove_file(path).await
+    let FragData::File(path) = data else {
+        return;
+    };
+    let removed = spawn_blocking({
+        let path = path.clone();
+        move || remove_file_with_retry(&path)
+    })
+    .await
+    .unwrap_or_else(|error| Err(io::Error::other(error)));
+    if let Err(error) = removed
         && error.kind() != io::ErrorKind::NotFound
     {
         log_debug!("Could not delete the fragment file {}: {error}", path.display());
