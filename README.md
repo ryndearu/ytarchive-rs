@@ -85,7 +85,7 @@ cargo build --release
 
     ytarchive [OPTIONS] [URL] [QUALITY]
 
-`URL` can be a watch URL (`youtube.com/watch?v=`, `youtu.be/`, `/live/ID`), a channel URL (`/@name`, `/channel/ID`, `/c/name`; its `/live` page is used), or a direct googlevideo fragment URL. `QUALITY` is a slash-delimited preference list such as `1080p60/720p/best`. Either one is prompted for if omitted.
+`URL` can be a watch URL (`youtube.com/watch?v=`, `youtu.be/`, `/live/ID`, `/shorts/ID`), a channel URL (`/@name`, `/channel/ID`, `/c/name`, `/user/name`; its `/live` page is used), or a direct googlevideo fragment URL. `QUALITY` is a slash-delimited preference list such as `1080p60/720p/best`. Either one is prompted for if omitted.
 
 Flag names match Go ytarchive, and Go-style single-dash long flags (`-threads 4`, `-td DIR`, `-dp`, `-fp`) are still accepted. `ytarchive --help` prints the same list.
 
