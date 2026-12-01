@@ -70,11 +70,13 @@ pub struct StreamOutcome {
 /// beginning (or as far back as YouTube still serves).
 fn fresh_start(params: &StreamParams, target_duration: u32) -> u64 {
     let name = params.data_type.as_str();
-    if let Some(start) = params.start_sq {
+    let earliest = params.last_sq.map_or(0, |last| seekable_start_sq(last, target_duration));
+    // A resumed sibling's start can be older than the 7-day window by now.
+    if let Some(start) = params.start_sq.filter(|&start| start >= earliest) {
         log_debug!("{name}: Starting from sequence {start} (latest is {:?})", params.last_sq);
         return start;
     }
-    let cur = params.last_sq.map_or(0, |last| seekable_start_sq(last, target_duration));
+    let cur = earliest;
     if cur > 0 {
         log_warn!(
             "{name}: YT only retains the livestream 7 days past for seeking, starting from sequence {cur} (latest is {:?})",
@@ -335,7 +337,14 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
         sink.abort().await;
         return Err(error);
     }
-    let pending_export = sink.finish(&name, mode).await?;
+    let pending_export = match sink.finish(&name, mode).await {
+        Ok(pending_export) => pending_export,
+        Err(error) => {
+            // The run won't merge, so the other stream can stop too.
+            session.stop();
+            return Err(error);
+        }
+    };
     skipped.sort_unstable();
     log_debug!("{name} thread closing");
     Ok(StreamOutcome { state: params.state, skipped, retry_until, pending_export })

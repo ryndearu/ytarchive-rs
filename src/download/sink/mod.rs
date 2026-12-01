@@ -174,12 +174,20 @@ pub async fn open(
     // database isn't ignored.
     let resume_db = state.fragments > 0 && database_path.exists();
     let resume_ts = state.fragments > 0 && !database_path.exists() && data_file.exists();
-    let use_db = resume_db || (sqlite && !resume_ts);
-    if use_db != sqlite {
-        let how = if use_db { "with SQLite" } else { "without SQLite" };
-        log_info!("{name}: Resuming {} {how}, as it was started", data_file.display());
+    if resume_ts && let Some((sink, cur)) = TsSink::resume(data_file, &state, name).await? {
+        if sqlite {
+            log_info!("{name}: Resuming {} without SQLite, as it was started", data_file.display());
+        }
+        return Ok(Opened { sink: Sink::Ts(sink), cur, skip: Default::default(), state });
     }
-    if use_db {
+    if resume_db && !sqlite {
+        log_info!("{name}: Resuming {} with SQLite, as it was started", data_file.display());
+    }
+    if resume_db || sqlite {
+        if resume_ts {
+            // The .ts couldn't be resumed: the export would overwrite it.
+            keep_existing_data(data_file, name).await?;
+        }
         let mut sink = DbSink::open_async(database_path.clone(), mode).await?;
         let (mut skip, mut size) = sink.stored_and_size_async().await?;
         let mut fragments = skip.len() as u64;
@@ -206,11 +214,6 @@ pub async fn open(
         return Ok(Opened { sink: Sink::Db(sink, data_file.to_path_buf()), cur, skip, state });
     }
 
-    if state.fragments > 0
-        && let Some((sink, cur)) = TsSink::resume(data_file, &state, name).await?
-    {
-        return Ok(Opened { sink: Sink::Ts(sink), cur, skip: Default::default(), state });
-    }
     let temp_dir = mem::take(&mut state.temp_dir);
     state = DownloadState { temp_dir, file: state.file, ..Default::default() };
     let start = fresh_start();

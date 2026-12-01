@@ -370,3 +370,18 @@ async fn capture_duration_and_start_sq() {
     assert_eq!(out.state.start_frag, 50);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[tokio::test]
+async fn start_sq_older_than_seek_window_is_clamped() {
+    // Target duration is 1s in tests: the window is a week of fragments.
+    let head = 7 * 24 * 3600 + 3;
+    let url = serve(head, vec![]).await;
+    let dir = temp_dir("stale-start");
+    let (mut stream_params, _rx) = params(&dir, head, DownloadState::default());
+    stream_params.start_sq = Some(0);
+    stream_params.capture_duration = Some(Duration::from_secs(2));
+    let out = download_stream(session_for(opts(2, false), &url, true), stream_params).await.unwrap();
+    assert_eq!(out.state.start_frag, 3);
+    assert_output(&dir.join("out.f140.ts"), 3..5);
+    fs::remove_dir_all(&dir).unwrap();
+}

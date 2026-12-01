@@ -88,6 +88,20 @@ async fn resume_with_missing_file_starts_over() {
 }
 
 #[tokio::test]
+async fn unresumable_ts_starts_over_with_sqlite() {
+    let url = serve(3, vec![]).await;
+    let dir = temp_dir("resume-short-sqlite");
+    fs::write(dir.join("out.f140.ts"), b"short").unwrap();
+    let state = DownloadState { start_frag: 0, fragments: 3, size: 100, ..Default::default() };
+    let (stream_params, _receiver) = params(&dir, 3, state);
+    let out = download_stream(session_for(sqlite_opts(1), &url, false), stream_params).await.unwrap();
+    assert_eq!(out.state.fragments, 3);
+    assert!(dir.join("out.f140.sqlite").exists());
+    assert_eq!(fs::read(dir.join("out.f140.ts.old")).unwrap(), b"short");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
 async fn resume_after_skipped_fragment_does_not_duplicate() {
     let dir = temp_dir("resume-skipped");
 
