@@ -16,6 +16,7 @@ reqwest = { version = "0.13.5", default-features = false, features = [
     "http2",
     "cookies",
     "gzip",
+    "brotli",
     "socks",
 ] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }

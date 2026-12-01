@@ -60,7 +60,10 @@ impl Http {
             .read_timeout(READ_TIMEOUT)
             .pool_idle_timeout(POOL_IDLE_TIMEOUT)
             .tcp_keepalive(TCP_KEEPALIVE)
-            .http2_max_header_list_size(HTTP2_MAX_HEADER_LIST_SIZE);
+            .http2_max_header_list_size(HTTP2_MAX_HEADER_LIST_SIZE)
+            // hyper's fixed 64 KiB stream window caps a fragment's speed on
+            // high-latency links.
+            .http2_adaptive_window(true);
 
         // Binding to the unspecified address of a family forces that family.
         builder = match opts.ip_version {

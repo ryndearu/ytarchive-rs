@@ -7,6 +7,7 @@
 - **Near-head transport error retries on a real ended stream** (tested only against the fake server).
 - **`--recover-private` against a real stream going private** (only the fake server was used).
 - **The 5-hour background URL refresh.**
+- **Adaptive HTTP/2 windows** speeding up fragments on a high-latency link (no difference showed on a real download through run-to-run noise).
 - **`--sqlite` on a hard disk or network share**: on NVMe limited to 5 MB/s, one insert paused up to about 3.4 s.
 - **Sleep/suspend during waits:** scheduled streams, `-r`, `--monitor-channel`, `--start-delay`, `--recover-private` rounds, and the 15-second extraction cooldown.
 - **Windows rename and delete retries** while antivirus holds a `.state`, storage, or temp file, or keeps a deleted one in a folder being removed.
