@@ -72,7 +72,7 @@ cargo clippy -q --all-targets -- -D warnings
 
 - Grep before opening files, read only what you need (use `offset` and `limit` on large files), and cap output (`| head`; `| tail` for test and build failures). Don't re-read a file after editing it. Never read lockfiles or build outputs.
 - Inspect git with `git status -s`, `git diff --stat`, and `git log --oneline -n 20`.
-- Delete temporary files and folders you created before finishing.
+- Delete temporary files and folders you created after pushing or before finishing.
 - Report completion in one sentence, then list only what applies: failing tests, untested changes, file splits, skipped steps, assumptions.
 - Keep code, comments, commits, issues, PRs, and handoffs brief; do not write long prose.
 - Write docs tersely to save tokens, but in plain sentences a person can follow.
