@@ -38,10 +38,12 @@ jobs:
       - name: Write release notes
         shell: bash
         run: |
-          # Same string build.rs stamps for nightly builds.
-          version="v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)+${SHA:0:7} ($(git log -1 --format=%cs "$SHA"))"
+          # Same string build.rs stamps for nightly builds (git lengthens an
+          # ambiguous short hash).
+          short=$(git rev-parse --short=7 "$SHA")
+          version="v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)+${short} ($(git log -1 --format=%cs "$SHA"))"
           {
-            echo "Automated nightly build of [\`${SHA:0:7}\`]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$SHA): \`ytarchive $version\`. Checksums are in \`SHA256SUMS\`."
+            echo "Automated nightly build of [\`${short}\`]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$SHA): \`ytarchive $version\`. Checksums are in \`SHA256SUMS\`."
             echo
             bash .github/changelog.sh "$SHA" "$SHA"
           } > notes.md

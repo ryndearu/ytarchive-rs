@@ -76,6 +76,7 @@ cargo build --release --locked   # only when Cargo.toml, dependencies, or build.
 - Delete temporary files and folders you created before finishing.
 - Report completion in one sentence, then list only what applies: failing tests, untested changes, file splits, skipped steps, assumptions.
 - Keep code, comments, commits, issues, PRs, and handoffs brief; do not write long prose.
+- Write docs tersely to save tokens, but in plain sentences a person can follow.
 
 ## Commits
 
