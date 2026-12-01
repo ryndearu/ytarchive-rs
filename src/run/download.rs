@@ -9,41 +9,21 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::download::{MEMORY_LIMIT, PendingExport, StreamParams, download_stream};
+use super::start::{live_from_start, select_streams};
+use crate::download::{MEMORY_LIMIT, PendingExport, StreamParams, db_path, download_stream};
 use crate::error::Error;
 use crate::finish::{Finish, Moved};
 use crate::http::Http;
 use crate::interrupt::Interrupt;
-use crate::live_from::{resolve_live_from, start_delay};
+use crate::live_from::start_delay;
 use crate::log::{finish_inline, report_progress};
 use crate::mux::{MuxInput, ffmpeg_args, mux_file_contents};
-use crate::output::{OutputPlan, ensure_dir, final_location, load_states, state_file, temp_dir};
+use crate::output::{OutputPlan, ensure_dir, fallback_dir, final_location, load_states, state_file, temp_dir};
 use crate::prepare::{Prepared, merged_before};
 use crate::session::Session;
-use crate::types::{AUDIO_ITAG, DEFAULT_POLL_SECS, DataType, FormatSelection, Options, PerType, SavedDownload};
+use crate::types::{DEFAULT_POLL_SECS, DataType, Options, PerType, SavedDownload};
 use crate::util::{seconds_to_duration_and_time_str, sleep_wall_clock, write_file_with_mode};
 use crate::{log_debug, log_error, log_general, log_info, log_warn};
-
-/// The sequence `--live-from` starts at. `Err` has been logged. Resolved
-/// only for a fresh download, so resuming never fails on a position that
-/// has since left the seek window.
-fn live_from_start(opts: &Options, prepared: &Prepared) -> Result<Option<u64>, ()> {
-    let Some(value) = &opts.live_from else { return Ok(None) };
-    let Some(last) = prepared.last_sq else {
-        log_error!("--live-from needs the current stream position, which could not be determined");
-        return Err(());
-    };
-    match resolve_live_from(value, last, prepared.target_duration) {
-        Ok(live_from) => {
-            log_general!("{}", live_from.message);
-            Ok(Some(live_from.start_sq))
-        }
-        Err(error) => {
-            log_error!("{error}");
-            Err(())
-        }
-    }
-}
 
 /// Sorted sequences as `1, 5-9, 12`, so a long gap stays one short line.
 fn sequence_ranges(sorted: &[u64]) -> String {
@@ -59,16 +39,6 @@ fn sequence_ranges(sorted: &[u64]) -> String {
         .map(|&(start, end)| if start == end { start.to_string() } else { format!("{start}-{end}") })
         .collect();
     parts.join(", ")
-}
-
-fn select_streams(sel: &FormatSelection) -> Vec<(DataType, u32)> {
-    [
-        sel.audio_url.as_ref().map(|_| (DataType::Audio, AUDIO_ITAG)),
-        sel.video_url.as_ref().zip(sel.video_itag).map(|(_, itag)| (DataType::Video, itag)),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
 }
 
 pub(super) async fn download(
@@ -94,6 +64,19 @@ pub(super) async fn download(
     let itags: Vec<u32> = streams.iter().map(|stream| stream.1).collect();
     let (mut states, mut prev_temp) = load_states(&opts, &prepared.video_id, &itags);
     let mut resuming = states.iter().any(|state| state.fragments > 0);
+    // An earlier run that couldn't create --temporary-dir left its state in
+    // the current directory; found now, so --live-from and --start-delay
+    // know it's a resume.
+    if !resuming && opts.temp_dir.as_ref().is_some_and(|dir| !dir.is_dir()) {
+        let fallback = Options { temp_dir: Some(fallback_dir()), ..(*opts).clone() };
+        let (fallback_states, fallback_prev) = load_states(&fallback, &prepared.video_id, &itags);
+        if fallback_states.iter().any(|state| state.fragments > 0) {
+            log_info!("Resuming from the state files in {}", fallback_dir().display());
+            opts = Arc::new(fallback);
+            (states, prev_temp) = (fallback_states, fallback_prev);
+            resuming = true;
+        }
+    }
 
     // --live-from and --start-delay are ignored when resuming.
     let mut start_sq = None;
@@ -177,10 +160,9 @@ pub(super) async fn download(
             resuming = states.iter().any(|state| state.fragments > 0);
         }
     }
-    if opts.recover_private && resuming && !prepared.merged_before {
-        let itags: Vec<u32> = streams.iter().map(|stream| stream.1).collect();
-        prepared.merged_before = merged_before(&states, &itags);
-    }
+    let itags: Vec<u32> = streams.iter().map(|stream| stream.1).collect();
+    let mut merged_fragments =
+        (opts.recover_private && resuming).then(|| merged_before(&states, &itags, &prepared.video_id)).flatten();
 
     // A stream with nothing stored yet starts where the resumed one did;
     // from the stream's beginning the two would cover different parts.
@@ -230,6 +212,12 @@ pub(super) async fn download(
 
     let moved_ts =
         |itag: u32| Moved { temp: plan.temp(&format!(".f{itag}.ts")), dest: plan.final_path(&format!(".f{itag}.ts")) };
+    // The merged database must be the one this run opens. Our own temp dir
+    // adopts it under a new title; in another folder a new title opens a
+    // new database.
+    if !plan.owns_temp_dir(&prepared.video_id) && !itags.iter().all(|itag| db_path(&moved_ts(*itag).temp).is_file()) {
+        merged_fragments = None;
+    }
     let audio_ts = streams.iter().find(|stream| stream.0 == DataType::Audio).map(|stream| moved_ts(stream.1));
     let video_ts = streams.iter().find(|stream| stream.0 == DataType::Video).map(|stream| moved_ts(stream.1));
 
@@ -280,7 +268,6 @@ pub(super) async fn download(
     let (sender, receiver) = mpsc::unbounded_channel();
     let reporter = tokio::spawn(report_progress(receiver, opts.status_newlines));
 
-    let stored_before: u64 = states.iter().map(|state| state.fragments).sum();
     let mut tasks = Vec::new();
     for ((data_type, itag), state) in streams.iter().copied().zip(states) {
         let adopt_renamed = plan.owns_temp_dir(&prepared.video_id);
@@ -374,8 +361,10 @@ pub(super) async fn download(
         video_frags: frags.video,
         keep_for_retry: retry_until,
         keep_other_streams: prepared.kept_other_stream,
-        recovered_nothing: prepared.merged_before
-            && [frags.audio, frags.video].iter().flatten().sum::<u64>() <= stored_before,
+        // Against what the earlier merges held, not the state files, which
+        // may be behind the databases.
+        recovered_nothing: merged_fragments
+            .is_some_and(|merged| [frags.audio, frags.video].iter().flatten().sum::<u64>() <= merged),
         saved: false,
         pending_exports,
         interrupt: Some(&interrupt),

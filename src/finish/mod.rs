@@ -72,7 +72,8 @@ async fn decide(action: Action, question: &str) -> Option<bool> {
 }
 
 impl Finish<'_> {
-    async fn export_pending(&mut self) -> bool {
+    /// Returns the exported `.ts` files, `None` if an export failed.
+    async fn export_pending(&mut self) -> Option<Vec<PathBuf>> {
         let mut exported: Vec<PathBuf> = Vec::new();
         for pending in mem::take(&mut self.pending_exports) {
             let out = pending.out().to_path_buf();
@@ -83,11 +84,11 @@ impl Finish<'_> {
                 for path in exported {
                     try_delete(&path);
                 }
-                return false;
+                return None;
             }
             exported.push(out);
         }
-        true
+        Some(exported)
     }
 
     async fn move_all(&self, items: &[&Option<Moved>]) -> bool {
@@ -122,6 +123,17 @@ impl Finish<'_> {
         }
     }
 
+    /// Where unmerged files were left. Without state files a later run
+    /// can't resume them.
+    fn files_left(&self) -> String {
+        let dir = self.plan.temp_dir.display();
+        if self.opts.disable_save_state {
+            format!("Files were left in {dir} (no state was saved, so they can't be resumed).")
+        } else {
+            format!("Files were left in {dir} to resume later.")
+        }
+    }
+
     /// `--disable-save-state` can't be combined with `--recover-private`, so
     /// a later run can always find kept data through the state files.
     fn retry_until(&self) -> Option<u64> {
@@ -140,8 +152,9 @@ impl Finish<'_> {
             format!(" (before about {}, when the download URLs expire)", local_time(until))
         };
         log_warn!(
-            "Some fragments are still missing. The downloaded data was kept in {} so they can be retried: run the same command again{until}.",
-            self.plan.temp_dir.display()
+            "Some fragments are still missing. The downloaded data was kept in {} so they can be retried: run the same command again with https://www.youtube.com/watch?v={}{until}.",
+            self.plan.temp_dir.display(),
+            self.video_id
         );
         log_warn!("Delete that folder if you don't want to retry.");
     }
@@ -199,10 +212,7 @@ impl Finish<'_> {
     pub fn on_storage_error(&mut self, had_data: bool) -> i32 {
         self.pending_exports.clear();
         if had_data {
-            log_error!(
-                "Not merging because a download's data couldn't be stored. The files were left in {} to resume later.",
-                self.plan.temp_dir.display()
-            );
+            log_error!("Not merging because a download's data couldn't be stored. {}", self.files_left());
         } else {
             log_error!("Nothing was downloaded because a download's storage couldn't be opened.");
             self.remove_temp_dir(false);
@@ -218,7 +228,7 @@ impl Finish<'_> {
             return 143;
         }
         self.pending_exports.clear();
-        log_warn!("Termination signal received. Files were left in {} to resume later.", self.plan.temp_dir.display());
+        log_warn!("Termination signal received. {}", self.files_left());
         143
     }
 
@@ -240,10 +250,7 @@ impl Finish<'_> {
 
     fn keep_for_resume(&mut self) -> i32 {
         self.pending_exports.clear();
-        log_warn!(
-            "No answer could be read because stdin is closed. Files were left in {} to resume later.",
-            self.plan.temp_dir.display()
-        );
+        log_warn!("No answer could be read because stdin is closed. {}", self.files_left());
         2
     }
 
@@ -287,11 +294,8 @@ impl Finish<'_> {
         };
 
         if save_files {
-            if !self.export_pending().await {
-                log_error!(
-                    "Not deleting temporary files because exporting failed. The files were left in {} to resume later.",
-                    self.plan.temp_dir.display()
-                );
+            if self.export_pending().await.is_none() {
+                log_error!("Not deleting temporary files because exporting failed. {}", self.files_left());
                 return Some(1);
             }
             let mux_file = Some(self.mux_file.clone());

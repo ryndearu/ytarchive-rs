@@ -59,25 +59,13 @@ fn prepared_from_kept_honors_stream_filters() {
     mark_merged(&stream_dir.join("out.f299.sqlite"), 2).unwrap();
 
     let cases = [
-        ("both", false, false, None, true, true, Some(299), "1080p60", false, false),
-        ("video_only", true, false, None, false, true, Some(299), "1080p60", true, false),
-        ("audio_only", false, true, None, true, false, None, "audio_only", true, true),
-        ("audio quality", false, false, Some("audio_only"), true, false, None, "audio_only", true, true),
-        ("audio or best", false, false, Some("audio/best"), true, true, Some(299), "1080p60", false, false),
+        ("both", false, false, None, true, true, Some(299), "1080p60", false),
+        ("video_only", true, false, None, false, true, Some(299), "1080p60", true),
+        ("audio_only", false, true, None, true, false, None, "audio_only", true),
+        ("audio quality", false, false, Some("audio_only"), true, false, None, "audio_only", true),
+        ("audio or best", false, false, Some("audio/best"), true, true, Some(299), "1080p60", false),
     ];
-    for (
-        name,
-        video_only,
-        audio_only,
-        quality,
-        want_audio,
-        want_video,
-        want_itag,
-        want_label,
-        want_other,
-        want_merged,
-    ) in cases
-    {
+    for (name, video_only, audio_only, quality, want_audio, want_video, want_itag, want_label, want_other) in cases {
         let options = Options {
             recover_private: true,
             temp_dir: Some(dir.clone()),
@@ -92,14 +80,13 @@ fn prepared_from_kept_honors_stream_filters() {
         assert_eq!(prepared.sel.video_itag, want_itag, "{name}");
         assert_eq!(prepared.sel.label, want_label, "{name}");
         assert_eq!(prepared.kept_other_stream, want_other, "{name}");
-        assert_eq!(prepared.merged_before, want_merged, "{name}");
     }
 
-    // The same check while the stream can still be looked up.
     let state: DownloadState = serde_json::from_slice(&state_bytes).unwrap();
     let states = [state.clone(), state];
-    assert!(merged_before(&states[..1], &[140]), "audio merged");
-    assert!(!merged_before(&states, &[140, 299]), "video merged with fewer fragments");
+    assert_eq!(merged_before(&states[..1], &[140], "vid1"), Some(3), "audio merged");
+    assert_eq!(merged_before(&states, &[140, 299], "vid1"), None, "video merged with fewer fragments");
+    assert_eq!(merged_before(&states[..1], &[140], "other"), None, "another video's database");
 
     fs::remove_file(dir.join("vid1.f299.state")).unwrap();
     let audio_only =

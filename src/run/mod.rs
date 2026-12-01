@@ -3,6 +3,7 @@
 //! handle an interrupt).
 
 mod download;
+mod start;
 
 use std::collections::HashSet;
 use std::process::ExitCode;

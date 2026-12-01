@@ -220,9 +220,15 @@ pub fn ensure_dir(dir: PathBuf, mode: u32, what: &str) -> PathBuf {
         Err(error) => {
             log_warn!("Error creating {what} directory {}: {error}", dir.display());
             log_warn!("Using the current working directory instead");
-            PathBuf::from(".")
+            fallback_dir()
         }
     }
+}
+
+/// The current directory, absolute: state files store the temp dir, and a
+/// later run may start elsewhere.
+pub fn fallback_dir() -> PathBuf {
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
 /// `{temp-dir option or cwd}/{video_id}.f{itag}.state`

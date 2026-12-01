@@ -46,9 +46,6 @@ pub struct Prepared {
     /// Rebuilt from a kept download because the stream can no longer be
     /// looked up; missing fragments go straight to recovery.
     pub unavailable: bool,
-    /// Every kept stream to retry was already merged with all the fragments
-    /// its state file counts, so recovering nothing leaves a complete output.
-    pub merged_before: bool,
     /// Another stream's kept database remains in the temp dir (excluded by
     /// `--no-audio`/`--no-video`), so cleanup must not delete that folder.
     pub kept_other_stream: bool,
@@ -90,7 +87,6 @@ pub async fn prepare(
             metadata,
             thumbnail_url: String::new(),
             unavailable: false,
-            merged_before: false,
             kept_other_stream: false,
         }));
     }
@@ -113,7 +109,6 @@ pub async fn prepare(
         metadata: extractor.metadata.clone(),
         thumbnail_url: extractor.thumbnail.clone(),
         unavailable: false,
-        merged_before: false,
         kept_other_stream: false,
         extractor: Some(extractor),
     }))
@@ -193,18 +188,26 @@ fn state_itags(dir: &Path, video_id: &str) -> Vec<u32> {
     itags
 }
 
-/// A kept download retried while its stream can still be looked up: every
-/// stream (`states` in `itags` order) was merged by an earlier run with all
-/// the fragments its state counts.
-pub fn merged_before(states: &[DownloadState], itags: &[u32]) -> bool {
-    !states.is_empty()
-        && states.iter().zip(itags).all(|(state, &itag)| {
-            state.fragments > 0
-                && state.temp_dir.is_dir()
-                && read_kept(&state.temp_dir, itag)
-                    .and_then(|kept_stream| kept_stream.merged)
-                    .is_some_and(|merged| merged >= state.fragments)
-        })
+/// A retried kept download of `video_id`: every stream (`states` in `itags`
+/// order) was merged by an earlier run with at least the fragments its state
+/// counts. Returns how many fragments those merges had in total, which
+/// recovering nothing more leaves complete.
+pub fn merged_before(states: &[DownloadState], itags: &[u32], video_id: &str) -> Option<u64> {
+    if states.is_empty() {
+        return None;
+    }
+    let mut total = 0;
+    for (state, &itag) in states.iter().zip(itags) {
+        if state.fragments == 0 || !state.temp_dir.is_dir() {
+            return None;
+        }
+        let merged = read_kept(&state.temp_dir, itag)
+            .filter(|kept_stream| kept_stream.info.video_id == video_id)?
+            .merged
+            .filter(|merged| *merged >= state.fragments)?;
+        total += merged;
+    }
+    Some(total)
 }
 
 /// Rebuilds what `download` needs from a download of `video_id` that was
@@ -216,7 +219,6 @@ pub fn prepared_from_kept(opts: &Options, video_id: &str) -> Option<Prepared> {
     let dir = opts.temp_dir.clone().unwrap_or_default();
     let mut kept: Vec<(u32, KeptStream)> = Vec::new();
     let mut temp_dir = PathBuf::new();
-    let mut unmerged: Vec<u32> = Vec::new();
     for itag in state_itags(&dir, video_id) {
         let path = state_file(opts, video_id, itag);
         let state = match read_state(&path) {
@@ -231,9 +233,6 @@ pub fn prepared_from_kept(opts: &Options, video_id: &str) -> Option<Prepared> {
             continue;
         }
         if let Some(kept_stream) = read_kept(&state.temp_dir, itag).filter(|found| found.info.video_id == video_id) {
-            if kept_stream.merged.is_none_or(|merged| merged < state.fragments) {
-                unmerged.push(itag);
-            }
             temp_dir = state.temp_dir;
             kept.push((itag, kept_stream));
         }
@@ -266,8 +265,6 @@ pub fn prepared_from_kept(opts: &Options, video_id: &str) -> Option<Prepared> {
     let video_itag = video_url.as_ref().and(kept_video.as_ref().map(|(itag, _)| *itag));
     let kept_other_stream =
         kept.iter().any(|(itag, _)| !((*itag == AUDIO_ITAG && audio_url.is_some()) || Some(*itag) == video_itag));
-    let merged_before =
-        !unmerged.iter().any(|itag| (*itag == AUDIO_ITAG && audio_url.is_some()) || Some(*itag) == video_itag);
     log_general!(
         "The stream can no longer be looked up; retrying the missing fragments of the download kept in {}",
         temp_dir.display()
@@ -292,7 +289,6 @@ pub fn prepared_from_kept(opts: &Options, video_id: &str) -> Option<Prepared> {
         metadata: info.metadata,
         thumbnail_url: info.thumbnail_url,
         unavailable: true,
-        merged_before,
         kept_other_stream,
     })
 }
