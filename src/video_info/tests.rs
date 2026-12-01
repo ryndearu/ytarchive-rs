@@ -163,6 +163,7 @@ fn classifies_transient_ytdlp_errors() {
         ("Unable to connect to proxy: ProxyError", true),
         ("IncompleteRead(1024 bytes read)", true),
         ("HTTP Error 503: Service Unavailable", true),
+        ("no JSON in yt-dlp output", true),
         ("Private video. Sign in if you've been granted access", false),
         ("Video unavailable", false),
     ];

@@ -72,27 +72,43 @@ pub async fn run(opts: &Options, url: &str, ignore_no_formats: bool, cancel: &Ca
         }
     };
 
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let line = stderr_error_line(&stderr);
-        return Err(Error::Ytdlp(format!("{}: {line}", out.status)));
-    }
-    // A missing JS runtime or rejected cookies only warn here, yet leave
-    // formats out.
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // A missing JS runtime or rejected cookies only warn, yet leave formats
+    // out, or explain a failure.
     if log::enabled(LogLevel::Debug) {
-        for line in String::from_utf8_lossy(&out.stderr).lines().map(str::trim).filter(|line| !line.is_empty()) {
+        for line in stderr.lines().map(str::trim).filter(|line| !line.is_empty()) {
             log_debug!("yt-dlp: {}", redact_urls(line));
         }
+    }
+    if !out.status.success() {
+        let line = stderr_error_line(&stderr);
+        return Err(Error::Ytdlp(format!("{}: {line}", out.status)));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Drops the query strings of URLs in yt-dlp's messages (signatures, your IP).
 fn redact_urls(line: &str) -> String {
-    line.split(' ')
-        .map(|word| if word.contains("://") { redact_url_for_log(word) } else { word.to_string() })
-        .collect::<Vec<_>>()
-        .join(" ")
+    line.split(' ').map(redact_word).collect::<Vec<_>>().join(" ")
+}
+
+/// A URL in a word may be quoted, bracketed, or follow `key=`; only the URL
+/// itself is redacted.
+fn redact_word(word: &str) -> String {
+    let Some(separator) = word.find("://") else {
+        return word.to_string();
+    };
+    let before = word.get(..separator).unwrap_or("");
+    let start = before
+        .char_indices()
+        .rev()
+        .find(|(_, ch)| !(ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.')))
+        .map_or(0, |(at, ch)| at + ch.len_utf8());
+    let rest = word.get(start..).unwrap_or("");
+    let url = rest.trim_end_matches(['\'', '"', ')', ']', '>', ',', ';', '.']);
+    let prefix = word.get(..start).unwrap_or("");
+    let suffix = rest.get(url.len()..).unwrap_or("");
+    format!("{prefix}{}{suffix}", redact_url_for_log(url))
 }
 
 /// Whether `error` came from failing to spawn the yt-dlp binary itself
@@ -125,18 +141,20 @@ pub fn is_permanent_error(error: &Error) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
-/// Runs yt-dlp up to `attempts` times, 2s apart. Stops early on cancel,
-/// spawn errors, or errors a retry can't fix.
+/// Runs yt-dlp up to `attempts` times, 2s apart, until its output parses.
+/// Stops early on cancel, spawn errors, or errors a retry can't fix.
 pub async fn run_with_retry(
     opts: &Options,
     url: &str,
     ignore_no_formats: bool,
     attempts: u32,
     cancel: &CancellationToken,
-) -> Result<String> {
+) -> Result<YtdlpRawInfo> {
     let mut last_err = Error::Ytdlp("not run".into());
     for attempt in 1..=attempts {
-        match run(opts, url, ignore_no_formats, cancel).await {
+        // Empty or cut-off output on exit 0 happens too.
+        let parsed = run(opts, url, ignore_no_formats, cancel).await.and_then(|out| parse_output(&out));
+        match parsed {
             Ok(out) => return Ok(out),
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             Err(error) if is_start_error(&error) || is_permanent_error(&error) => return Err(error),
@@ -300,8 +318,8 @@ pub fn seq_boundary(head: u64, post_live: bool) -> Option<u64> {
     if post_live { (head > 1).then(|| head - 1) } else { Some(head) }
 }
 
-async fn finish_extraction(http: &Http, out: &str, cancel: &CancellationToken) -> Result<YtdlpExtraction> {
-    let (mut info, probe_urls) = to_extraction(parse_output(out)?);
+async fn finish_extraction(http: &Http, raw: YtdlpRawInfo, cancel: &CancellationToken) -> Result<YtdlpExtraction> {
+    let (mut info, probe_urls) = to_extraction(raw);
     if !probe_urls.is_empty() {
         let post_live = info.live_status == LiveStatus::PostLive;
         info.last_sq = probe_x_head_seqnum_candidates(http, &probe_urls, cancel)
@@ -322,8 +340,8 @@ pub async fn extract(
     ignore_no_formats: bool,
     cancel: &CancellationToken,
 ) -> Result<YtdlpExtraction> {
-    let out = run_with_retry(opts, url, ignore_no_formats, DEFAULT_ATTEMPTS, cancel).await?;
-    finish_extraction(http, &out, cancel).await
+    let raw = run_with_retry(opts, url, ignore_no_formats, DEFAULT_ATTEMPTS, cancel).await?;
+    finish_extraction(http, raw, cancel).await
 }
 
 /// Extraction without the `X-Head-Seqnum` HEAD probe, for background URL
@@ -334,8 +352,8 @@ pub async fn extract_urls(
     ignore_no_formats: bool,
     cancel: &CancellationToken,
 ) -> Result<YtdlpExtraction> {
-    let out = run_with_retry(opts, url, ignore_no_formats, DEFAULT_ATTEMPTS, cancel).await?;
-    let (info, _) = to_extraction(parse_output(&out)?);
+    let raw = run_with_retry(opts, url, ignore_no_formats, DEFAULT_ATTEMPTS, cancel).await?;
+    let (info, _) = to_extraction(raw);
     if !info.urls.is_empty() {
         log_debug!("Loaded {} adaptive format URLs from yt-dlp", info.urls.len());
     }
@@ -351,8 +369,8 @@ pub async fn extract_once(
     ignore_no_formats: bool,
     cancel: &CancellationToken,
 ) -> Result<YtdlpExtraction> {
-    let out = run(opts, url, ignore_no_formats, cancel).await?;
-    finish_extraction(http, &out, cancel).await
+    let raw = parse_output(&run(opts, url, ignore_no_formats, cancel).await?)?;
+    finish_extraction(http, raw, cancel).await
 }
 
 #[cfg(test)]

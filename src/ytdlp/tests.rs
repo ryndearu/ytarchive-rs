@@ -139,8 +139,25 @@ async fn head_probe_falls_back_across_adaptive_formats() {
         ]}}"#
     );
     let http = Http::new(&Options::default(), Default::default()).unwrap();
-    let info = finish_extraction(&http, &stdout, &CancellationToken::new()).await.unwrap();
+    let info = finish_extraction(&http, parse_output(&stdout).unwrap(), &CancellationToken::new()).await.unwrap();
     assert_eq!(info.last_sq, Some(42));
+}
+
+#[test]
+fn redacts_delimited_urls_in_messages() {
+    let cases = [
+        ("quoted", "proxy 'http://user:pass@proxy:8080/x?sig=1' failed", "proxy 'http://proxy:8080/x' failed"),
+        (
+            "key",
+            "url=https://r1.googlevideo.com/videoplayback?ip=1.2.3.4,",
+            "url=https://r1.googlevideo.com/videoplayback,",
+        ),
+        ("watch", "(https://www.youtube.com/watch?v=abc&si=x)", "(https://www.youtube.com/watch?v=abc)"),
+        ("plain", "no url here", "no url here"),
+    ];
+    for (name, line, want) in cases {
+        assert_eq!(redact_urls(line), want, "{name}");
+    }
 }
 
 #[tokio::test]

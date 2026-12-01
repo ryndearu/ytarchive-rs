@@ -43,6 +43,8 @@ pub(super) fn is_transient_error(error: &Error) -> bool {
                 "incomplete read",
                 "http error 5",
                 "http error 429",
+                // Empty or cut-off output, still there after retries.
+                "no json in yt-dlp output",
             ]
             .iter()
             .any(|needle| lower.contains(needle))

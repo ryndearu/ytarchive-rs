@@ -77,6 +77,8 @@ fn redacts_urls_and_sensitive_ytdlp_args() {
         redact_url_for_log("https://www.youtube.com/watch?v=abc123&si=tracking"),
         "https://www.youtube.com/watch?v=abc123"
     );
+    // Url can't parse a port that isn't a number.
+    assert_eq!(redact_url_for_log("http://user:pass@proxy:port/x?sig=1"), "http://proxy:port/x");
     let args: Vec<String> = [
         "--proxy",
         "user:pass@proxy.local:1080",
