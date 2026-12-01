@@ -2,6 +2,9 @@
 //! concatenated fragments that repeat `sidx` (and, since 6.1, `ftyp`), so
 //! those are stripped before writing.
 
+use std::convert::Infallible;
+use std::io::{self, Write};
+
 /// Offset and length of each top-level box, in file order.
 pub fn atoms(data: &[u8]) -> Vec<(&str, usize, usize)> {
     let mut out = Vec::new();
@@ -21,30 +24,51 @@ pub fn atoms(data: &[u8]) -> Vec<(&str, usize, usize)> {
     out
 }
 
-/// Returns `data` without the named top-level boxes.
-pub fn remove_atoms(data: &[u8], names: &[&str]) -> Vec<u8> {
-    let found = atoms(data);
-    let mut out = Vec::with_capacity(data.len());
+/// Passes `data` to `write` in parts, without the named top-level boxes.
+fn write_without<E>(data: &[u8], names: &[&str], mut write: impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
     let mut pos = 0;
-    for (name, ofs, len) in found {
+    for (name, ofs, len) in atoms(data) {
         if names.contains(&name) {
-            out.extend_from_slice(data.get(pos..ofs).unwrap_or_default());
+            write(data.get(pos..ofs).unwrap_or_default())?;
             pos = ofs + len;
         }
     }
-    out.extend_from_slice(data.get(pos..).unwrap_or_default());
+    write(data.get(pos..).unwrap_or_default())
+}
+
+/// Returns `data` without the named top-level boxes.
+pub fn remove_atoms(data: &[u8], names: &[&str]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let Ok(()) = write_without(data, names, |part| {
+        out.extend_from_slice(part);
+        Ok::<_, Infallible>(())
+    });
     out
 }
 
 /// Boxes to strip from a fragment: `sidx` always, `ftyp` except on the
-/// first fragment written.
-pub fn strip_for_concat(data: &[u8], mime_type: &str, first: bool) -> Option<Vec<u8>> {
+/// first fragment written. `None` if it isn't MP4.
+fn concat_strip(mime_type: &str, first: bool) -> Option<&'static [&'static str]> {
     // A blank MIME type is assumed to be MP4.
     if !(mime_type.ends_with("/mp4") || mime_type.is_empty()) {
         return None;
     }
-    let names: &[&str] = if first { &["sidx"] } else { &["sidx", "ftyp"] };
-    Some(remove_atoms(data, names))
+    Some(if first { &["sidx"] } else { &["sidx", "ftyp"] })
+}
+
+pub fn strip_for_concat(data: &[u8], mime_type: &str, first: bool) -> Option<Vec<u8>> {
+    concat_strip(mime_type, first).map(|names| remove_atoms(data, names))
+}
+
+/// Writes what `strip_for_concat` would return, without copying the
+/// fragment first. Returns the bytes written.
+pub fn write_for_concat(out: &mut impl Write, data: &[u8], mime_type: &str, first: bool) -> io::Result<u64> {
+    let mut written = 0;
+    write_without(data, concat_strip(mime_type, first).unwrap_or_default(), |part| {
+        written += part.len() as u64;
+        out.write_all(part)
+    })?;
+    Ok(written)
 }
 
 #[cfg(test)]

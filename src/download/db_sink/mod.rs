@@ -15,7 +15,7 @@ use tokio::task::spawn_blocking;
 use super::sink::{Event, fragment_bytes, remove_frag_file};
 use crate::error::{Error, Result};
 use crate::log_debug;
-use crate::mp4_atoms::strip_for_concat;
+use crate::mp4_atoms::write_for_concat;
 use crate::session::Session;
 use crate::types::{DataType, Fragment, FragmentUrl, SavedDownload};
 use crate::util::{apply_mode, lock, remove_file_with_retry};
@@ -230,12 +230,11 @@ impl DbSink {
         let mut rows = stmt.query([])?;
         let (mut count, mut bytes) = (0u64, 0u64);
         while let Some(row) = rows.next()? {
-            let mime: String = row.get(0)?;
-            let raw: Vec<u8> = row.get(1)?;
-            let data = strip_for_concat(&raw, &mime, count == 0).unwrap_or(raw);
-            file.write_all(&data)?;
+            // Borrowed from SQLite's row buffer: no copy per fragment.
+            let mime = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+            let raw = row.get_ref(1)?.as_blob().map_err(rusqlite::Error::from)?;
+            bytes += write_for_concat(&mut file, raw, mime, count == 0)?;
             count += 1;
-            bytes += data.len() as u64;
         }
         file.flush()?;
         Ok((count, bytes))

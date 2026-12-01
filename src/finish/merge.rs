@@ -10,6 +10,7 @@ use super::Finish;
 use crate::download::{db_path, mark_merged};
 use crate::interrupt::Interrupt;
 use crate::mux::{self, MuxCommand, MuxExit};
+use crate::output::remove_stream_files;
 use crate::util::{apply_mode, try_delete, write_atomic, write_file_with_mode};
 use crate::{log_debug, log_error, log_general, log_warn};
 
@@ -68,6 +69,10 @@ impl Finish<'_> {
         self.saved = moves_ok;
         if self.retry_until().is_none() && moves_ok {
             self.delete_state_files();
+            // Nothing reads the databases again, so they don't hold disk
+            // space next to the exported data and ffmpeg's output.
+            let ts: Vec<&Path> = self.audio_ts.iter().chain(&self.video_ts).map(|moved| moved.temp.as_path()).collect();
+            remove_stream_files(&ts, &["sqlite", "sqlite-wal", "sqlite-shm"], &[]);
         }
         // A retry run reuses it: the thumbnail URL often 404s once the stream
         // is private. That includes the run for another kept stream. A
