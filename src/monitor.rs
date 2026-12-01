@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::http::Http;
 use crate::input_url::{InputUrl, parse_input_url};
 use crate::interrupt::Interrupt;
-use crate::prompt::get_user_input;
+use crate::prompt::read_answer;
 use crate::run::{exit_code, run};
 use crate::types::{DEFAULT_MONITOR_SECS, Options};
 use crate::{log_debug, log_error, log_general, log_warn};
@@ -61,7 +61,17 @@ fn remaining_wait(elapsed: Duration, interval: Duration) -> Option<Duration> {
 pub async fn start(opts: Arc<Options>, http: Http, interrupt: Arc<Interrupt>) -> ExitCode {
     let raw_url = match &opts.url {
         Some(url) => url.clone(),
-        None => get_user_input("Enter a youtube livestream URL: ").await,
+        None => match read_answer("Enter a youtube livestream URL: ").await {
+            Some(url) if !url.is_empty() => url,
+            answer => {
+                // Closed stdin leaves the cursor after the prompt.
+                if answer.is_none() {
+                    println!();
+                }
+                log_error!("No URL was given.");
+                return ExitCode::FAILURE;
+            }
+        },
     };
     let input = match parse_input_url(&raw_url) {
         Ok(input) => input,

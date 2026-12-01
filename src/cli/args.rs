@@ -118,15 +118,18 @@ where
     let cmd = Cli::command();
     let mut long_takes_value = HashMap::new();
     let mut short_takes_value = HashSet::new();
+    let mut short_flags = HashSet::new();
     for arg in cmd.get_arguments() {
         let takes = arg.get_action().takes_values();
         if let Some(line) = arg.get_long() {
             long_takes_value.insert(line.to_string(), takes);
         }
-        if let Some(character) = arg.get_short()
-            && takes
-        {
-            short_takes_value.insert(character);
+        if let Some(character) = arg.get_short() {
+            if takes {
+                short_takes_value.insert(character);
+            } else {
+                short_flags.insert(character.to_string());
+            }
         }
     }
 
@@ -167,6 +170,15 @@ where
                 Some(long) => {
                     let suffix = rest.strip_prefix(name).unwrap_or("");
                     (Some(format!("--{long}{suffix}")), Some(long.to_string()))
+                }
+                // Go's `-w=true` / `-k=false` for one-letter boolean flags.
+                None if short_flags.contains(name) => {
+                    match rest.split_once('=').and_then(|(_, value)| go_bool(value)) {
+                        Some(true) => out.push(OsString::from(format!("-{name}"))),
+                        Some(false) => {}
+                        None => out.push(arg),
+                    }
+                    continue;
                 }
                 None => (None, None),
             }
