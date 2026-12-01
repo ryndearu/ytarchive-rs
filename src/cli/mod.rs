@@ -82,14 +82,14 @@ pub struct Cli {
     /// Seconds between stream status checks while waiting (min 15; with --monitor-channel, under 30 means 60) [default: the scheduled start time; 60 with --monitor-channel].
     #[arg(short = 'r', long, value_name = "SECS", help_heading = WAITING)]
     pub retry_stream: Option<u64>,
-    /// Wait this long after the stream starts before capturing [default: none].
+    /// Wait this long after the stream starts before capturing (min 1s) [default: none].
     #[arg(long, value_name = "DURATION", help_heading = WAITING)]
     pub start_delay: Option<String>,
 
     /// Start from a point in the stream: duration (-30m), time string, or 'now' [default: the start of the stream].
     #[arg(long, value_name = "WHEN", allow_hyphen_values = true, help_heading = DOWNLOAD)]
     pub live_from: Option<String>,
-    /// Capture this much of the stream, then finish [default: until the stream ends].
+    /// Capture this much of the stream, then finish (min 1s) [default: until the stream ends].
     #[arg(long, value_name = "DURATION", help_heading = DOWNLOAD)]
     pub capture_duration: Option<String>,
     /// Download threads per stream type.

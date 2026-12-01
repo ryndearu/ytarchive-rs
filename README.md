@@ -99,11 +99,11 @@ Flag names match Go ytarchive, and Go-style single-dash long flags (`-threads 4`
     -w, --wait                    Wait for a scheduled stream to start [default: ask]
     -n, --no-wait                 Do not wait for a scheduled stream to start
     -r, --retry-stream <SECS>     Seconds between stream status checks while waiting (min 15; with --monitor-channel, under 30 means 60) [default: the scheduled start time; 60 with --monitor-channel]
-        --start-delay <DURATION>  Wait this long after the stream starts before capturing [default: none]
+        --start-delay <DURATION>  Wait this long after the stream starts before capturing (min 1s) [default: none]
 
 ### Download Options:
         --live-from <WHEN>             Start from a point in the stream: duration (-30m), time string, or 'now' [default: the start of the stream]
-        --capture-duration <DURATION>  Capture this much of the stream, then finish [default: until the stream ends]
+        --capture-duration <DURATION>  Capture this much of the stream, then finish (min 1s) [default: until the stream ends]
         --threads <N>                  Download threads per stream type [default: 1]
         --retry-frags <ATTEMPTS>       Attempts per fragment before refreshing URLs / giving up (0 = unlimited) [default: 10]
         --no-frag-files                Keep out-of-order fragments in memory instead of temp files
