@@ -65,12 +65,12 @@ pub fn complete_codec_order(preferred: &[VideoCodec]) -> Vec<VideoCodec> {
     out
 }
 
-/// Parses a slash-delimited codec list (`vp9/h264`); `best`/`any`/empty
-/// mean the default order.
+/// Parses a slash-delimited codec list (`vp9/h264`); `best`/`any` mean the
+/// default order. `None` for an empty list, like an empty quality.
 pub fn parse_codec_list(text: &str) -> Option<Vec<VideoCodec>> {
     let parts: Vec<&str> = text.split('/').map(str::trim).filter(|part| !part.is_empty()).collect();
     if parts.is_empty() {
-        return Some(BEST_CODEC_ORDER.to_vec());
+        return None;
     }
     let mut preferred = Vec::new();
     for part in parts {

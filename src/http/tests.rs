@@ -36,6 +36,34 @@ async fn non_success_status_is_error_without_query() {
     }
 }
 
+/// An empty or HTML response isn't saved as the thumbnail.
+#[tokio::test]
+async fn thumbnail_must_be_an_image() {
+    let addr = test_http::serve(|request| {
+        let body: &[u8] = match test_http::path(&request) {
+            "/jpg" => b"\xFF\xD8\xFF\xE0rest",
+            "/webp" => b"RIFF\x10\0\0\0WEBPVP8 ",
+            "/html" => b"<html>login</html>",
+            _ => b"",
+        };
+        let response = test_http::response("200 OK", "", body);
+        async move { Some(response) }
+    })
+    .await;
+    let http = Http::new(&Options::default(), CookieSet::default()).unwrap();
+    let dir = std::env::temp_dir().join(format!("ytarchive-rs-thumbnail-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (path, image) in [("/jpg", true), ("/webp", true), ("/html", false), ("/empty", false)] {
+        let file = dir.join(path.trim_start_matches('/'));
+        let result = http
+            .download_image_cancellable(&format!("http://{addr}{path}"), &file, 0o644, &CancellationToken::new())
+            .await;
+        assert_eq!(result.is_ok(), image, "{path}");
+        assert_eq!(file.exists(), image, "{path}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn default_consent_cookie_only_without_consent_or_sign_in() {
     let cases = [

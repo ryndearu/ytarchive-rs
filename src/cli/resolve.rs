@@ -10,7 +10,7 @@ use super::args::split_ytdlp_opts;
 use crate::duration::parse_duration_or_time;
 use crate::error::{Error, Result};
 use crate::formats::{parse_quality_selection, quality_list_string, selectable_qualities};
-use crate::input_url::parse_gvideo_url;
+use crate::input_url::{InputUrl, parse_gvideo_url, parse_input_url};
 use crate::live_from::validate_live_from;
 use crate::types::{
     Action, DEFAULT_MONITOR_SECS, DEFAULT_POLL_SECS, DataType, IpVersion, LogLevel, MINIMUM_MONITOR_SECS, Options,
@@ -131,9 +131,13 @@ impl Cli {
             metadata_overrides.push((key.to_lowercase(), value.trim().to_string()));
         }
 
+        // A video URL is downloaded once (with a warning), without the
+        // monitoring defaults.
+        let monitors = self.monitor_channel
+            && url.as_deref().is_some_and(|raw| matches!(parse_input_url(raw), Ok(InputUrl::Channel { .. })));
         let mut retry_stream =
             self.retry_stream.filter(|seconds| *seconds > 0).map(|seconds| seconds.max(DEFAULT_POLL_SECS));
-        if self.monitor_channel && retry_stream.is_none_or(|seconds| seconds < MINIMUM_MONITOR_SECS) {
+        if monitors && retry_stream.is_none_or(|seconds| seconds < MINIMUM_MONITOR_SECS) {
             retry_stream = Some(DEFAULT_MONITOR_SECS);
         }
 
@@ -148,9 +152,12 @@ impl Cli {
             .map(|text| parse_duration_or_time("--capture-duration", text))
             .transpose()?;
         // Shorter captures round down to 0 fragments and fail only after
-        // extraction.
-        if capture_duration.is_some_and(|duration| duration < Duration::from_secs(1)) {
-            return Err(Error::InvalidArg("--capture-duration must be at least 1 second".into()));
+        // extraction. A zero delay would start at the live edge, dropping
+        // what already aired; Go ignored it.
+        for (flag, duration) in [("--capture-duration", capture_duration), ("--start-delay", start_delay)] {
+            if duration.is_some_and(|duration| duration < Duration::from_secs(1)) {
+                return Err(Error::InvalidArg(format!("{flag} must be at least 1 second")));
+            }
         }
 
         let log_level = if self.trace {
@@ -170,7 +177,7 @@ impl Cli {
         };
 
         // Monitoring is unattended, so merge unless explicitly told not to.
-        let merge = self.merge || (self.monitor_channel && !self.no_merge);
+        let merge = self.merge || (monitors && !self.no_merge);
         let codecs = self.codec_order();
 
         let options = Options {

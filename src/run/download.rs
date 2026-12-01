@@ -86,16 +86,6 @@ pub(super) async fn download(
             return 1;
         }
     };
-    let final_dir = ensure_dir(dir, opts.dir_mode, "final file");
-    if let Some(temp_dir) = &opts.temp_dir {
-        let resolved = ensure_dir(temp_dir.clone(), opts.dir_mode, "temporary");
-        if resolved != *temp_dir {
-            let mut updated = (*opts).clone();
-            updated.temp_dir = Some(resolved);
-            opts = Arc::new(updated);
-        }
-    }
-
     let mut streams = select_streams(&prepared.sel);
     if streams.is_empty() {
         log_error!("Neither audio nor video downloads were started.");
@@ -104,9 +94,6 @@ pub(super) async fn download(
     let itags: Vec<u32> = streams.iter().map(|stream| stream.1).collect();
     let (mut states, mut prev_temp) = load_states(&opts, &prepared.video_id, &itags);
     let mut resuming = states.iter().any(|state| state.fragments > 0);
-    if opts.recover_private && resuming && !prepared.merged_before {
-        prepared.merged_before = merged_before(&states, &itags);
-    }
 
     // --live-from and --start-delay are ignored when resuming.
     let mut start_sq = None;
@@ -175,6 +162,26 @@ pub(super) async fn download(
             }
         }
     }
+    // Created only now, so a failed --live-from or a cancelled --start-delay
+    // leaves no empty folders behind.
+    let final_dir = ensure_dir(dir, opts.dir_mode, "final file");
+    if let Some(temp_dir) = &opts.temp_dir {
+        let resolved = ensure_dir(temp_dir.clone(), opts.dir_mode, "temporary");
+        if resolved != *temp_dir {
+            let mut updated = (*opts).clone();
+            updated.temp_dir = Some(resolved);
+            opts = Arc::new(updated);
+            // An earlier run that fell back the same way left its state here.
+            let itags: Vec<u32> = streams.iter().map(|stream| stream.1).collect();
+            (states, prev_temp) = load_states(&opts, &prepared.video_id, &itags);
+            resuming = states.iter().any(|state| state.fragments > 0);
+        }
+    }
+    if opts.recover_private && resuming && !prepared.merged_before {
+        let itags: Vec<u32> = streams.iter().map(|stream| stream.1).collect();
+        prepared.merged_before = merged_before(&states, &itags);
+    }
+
     // A stream with nothing stored yet starts where the resumed one did;
     // from the stream's beginning the two would cover different parts.
     if resuming {
@@ -197,7 +204,7 @@ pub(super) async fn download(
             log_debug!("Reusing the thumbnail kept in {}", plan.temp_dir.display());
             Ok(())
         } else {
-            http.download_to_file_cancellable(&prepared.thumbnail_url, &temp, opts.file_mode, &cancel).await
+            http.download_image_cancellable(&prepared.thumbnail_url, &temp, opts.file_mode, &cancel).await
         };
         match fetched {
             Ok(()) => thumbnail = Some(Moved { temp, dest: plan.final_path(".jpg") }),

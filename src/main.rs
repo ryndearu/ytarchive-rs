@@ -68,6 +68,13 @@ async fn main() -> ExitCode {
         log_error!("{error}");
         return ExitCode::FAILURE;
     }
+    // A name that comes out empty or too long whatever the stream (`-o ""`,
+    // `%(description)s`, which is blanked) would fail only after a wait.
+    let sample: types::FormatInfo = known_keys.keys().map(|key| (key.clone(), "x".to_string())).collect();
+    if let Err(error) = output::final_location(&options, &sample) {
+        log_error!("{error}");
+        return ExitCode::FAILURE;
+    }
     for (key, value) in &options.metadata_overrides {
         if let Err(error) = util::format_python_map(value, &known_keys) {
             log_warn!("--metadata {key}: {error}; value will be kept literally");

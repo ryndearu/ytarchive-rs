@@ -114,6 +114,9 @@ fn codec_selection() {
     assert_eq!(codecs(&["y", "--codec", "best", "u"]), Some(vec![Av1, Vp9, H264]));
     // Go's flags still work: flagged first, av1 > vp9 > h264.
     assert_eq!(codecs(&["y", "--h264", "--vp9", "u"]), Some(vec![Vp9, H264, Av1]));
+    for empty in ["", "///"] {
+        assert!(Cli::try_parse_from(os_args(&["y", "--codec", empty, "u"])).is_err(), "{empty:?}");
+    }
     assert!(Cli::try_parse_from(os_args(&["y", "--codec", "hevc", "u"])).is_err());
     assert!(Cli::try_parse_from(os_args(&["y", "--codec", "hevc/best", "u"])).is_err());
     assert!(Cli::try_parse_from(os_args(&["y", "--codec", "best/hevc", "u"])).is_err());
@@ -133,11 +136,16 @@ fn windows_filenames_flags() {
 fn retry_stream_clamping() {
     let options = opts(&["y", "-r", "5", "u"]).unwrap();
     assert_eq!(options.retry_stream, Some(Duration::from_secs(15)));
-    let options = opts(&["y", "--monitor-channel", "-r", "20", "u", "best"]).unwrap();
+    let channel = "https://www.youtube.com/@chan";
+    let options = opts(&["y", "--monitor-channel", "-r", "20", channel, "best"]).unwrap();
     assert_eq!(options.retry_stream, Some(Duration::from_secs(60)));
     assert_eq!(options.merge_on_cancel, Action::Do);
-    let options = opts(&["y", "--monitor-channel", "--no-merge", "u", "best"]).unwrap();
+    let options = opts(&["y", "--monitor-channel", "--no-merge", channel, "best"]).unwrap();
     assert_eq!(options.merge_on_cancel, Action::DoNot);
+    // A video URL is downloaded once, without the monitoring defaults.
+    let options = opts(&["y", "--monitor-channel", "-r", "20", "https://youtu.be/abcdefghijk", "best"]).unwrap();
+    assert_eq!(options.retry_stream, Some(Duration::from_secs(20)));
+    assert_eq!(options.merge_on_cancel, Action::Ask);
 }
 
 #[test]
@@ -150,6 +158,7 @@ fn validation_errors() {
     assert!(opts(&["y", "--ytdlp-info", "--members-only", "u"]).is_err());
     assert!(opts(&["y", "--capture-duration", "nope", "u"]).is_err());
     assert!(opts(&["y", "--capture-duration", "0s", "u"]).is_err());
+    assert!(opts(&["y", "--start-delay", "0s", "u"]).is_err());
     assert!(opts(&["y", "--live-from", "garbage", "u"]).is_err());
     assert!(opts(&["y", "--live-from", "-8d", "u"]).is_err());
     assert!(opts(&["y", "--ytdlp-opts", "--cookies \"unclosed", "u"]).is_err());

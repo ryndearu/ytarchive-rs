@@ -1,5 +1,6 @@
 //! Shared HTTP client: proxy, forced IP version, timeouts, and cookies.
 
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::sync::Arc;
@@ -94,9 +95,11 @@ impl Http {
         }
     }
 
-    /// Downloads `url` to `path` with the given mode (used for thumbnails),
-    /// stopping immediately if `cancel` triggers.
-    pub async fn download_to_file_cancellable(
+    /// Downloads the image at `url` to `path` with the given mode, stopping
+    /// immediately if `cancel` triggers. An empty body or an HTML page (a
+    /// captive portal) is an error, as ffmpeg would fail on it after the
+    /// whole recording.
+    pub async fn download_image_cancellable(
         &self,
         url: &str,
         path: &Path,
@@ -104,9 +107,21 @@ impl Http {
         cancel: &CancellationToken,
     ) -> Result<()> {
         let data = self.get_bytes_cancellable(url, cancel).await?;
+        if !is_image(&data) {
+            return Err(Error::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("the response ({} bytes) is not a JPEG, PNG, or WebP image", data.len()),
+            )));
+        }
         log_debug!("Writing {} bytes to {}", data.len(), path.display());
         write_file_with_mode(path, &data, mode).await
     }
+}
+
+fn is_image(data: &[u8]) -> bool {
+    data.starts_with(&[0xFF, 0xD8, 0xFF])
+        || data.starts_with(b"\x89PNG")
+        || (data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP".as_slice()))
 }
 
 /// Without a consent answer, EU/EEA requests are redirected to
