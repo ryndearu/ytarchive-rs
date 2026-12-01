@@ -113,8 +113,9 @@ pub async fn fetch_newest_live_stream(
     Ok(newest_live_stream(&data, members, skip_ids))
 }
 
-/// HTML for the stream's watch page. For channel URLs, a live item on the
-/// /streams tab is preferred; members-only mode never falls back to /live.
+/// HTML for the stream's watch page, and whether it is one (`false` for a
+/// channel's /live page). For channel URLs, a live item on the /streams tab
+/// is preferred; members-only mode never falls back to /live.
 pub async fn get_video_html(
     http: &Http,
     page_url: &str,
@@ -122,12 +123,12 @@ pub async fn get_video_html(
     members: MembersFilter,
     skip_ids: &HashSet<String>,
     cancel: &CancellationToken,
-) -> Result<String> {
+) -> Result<(String, bool)> {
     let members_only = members == MembersFilter::Only;
     if is_channel {
         match fetch_newest_live_stream(http, page_url, members, skip_ids, cancel).await {
             Ok(Some(stream_url)) => match http.get_bytes_cancellable(&stream_url, cancel).await {
-                Ok(page) => return Ok(String::from_utf8_lossy(&page).into_owned()),
+                Ok(page) => return Ok((String::from_utf8_lossy(&page).into_owned(), true)),
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
                 Err(error) if members_only => {
                     log_debug!("Failed to retrieve {stream_url}: {error}");
@@ -148,7 +149,7 @@ pub async fn get_video_html(
         return Err(Error::NoMembersStream);
     }
     match http.get_bytes_cancellable(page_url, cancel).await {
-        Ok(page) => Ok(String::from_utf8_lossy(&page).into_owned()),
+        Ok(page) => Ok((String::from_utf8_lossy(&page).into_owned(), !is_channel)),
         Err(error) => {
             if !matches!(error, Error::Cancelled) {
                 log_debug!("Failed to retrieve {page_url}: {error}");
@@ -245,7 +246,7 @@ mod tests {
     #[ignore]
     async fn live_watch_page() {
         let http = Http::new(&Default::default(), Default::default()).unwrap();
-        let html = get_video_html(
+        let (html, _) = get_video_html(
             &http,
             "https://www.youtube.com/@LofiGirl/live",
             true,

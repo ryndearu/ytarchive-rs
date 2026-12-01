@@ -94,6 +94,7 @@ impl Extractor {
             } else {
                 MembersFilter::Exclude
             };
+            let mut watch_page = false;
             let (parsed, transient) = match get_video_html(
                 &self.http,
                 &self.page_url,
@@ -104,7 +105,8 @@ impl Extractor {
             )
             .await
             {
-                Ok(html_page) => {
+                Ok((html_page, is_watch_page)) => {
+                    watch_page = is_watch_page;
                     let page_id = if self.is_channel { video_id_from_watch_page(&html_page) } else { None };
                     match parse_player_response(&html_page) {
                         Ok(player_response) => {
@@ -325,7 +327,8 @@ impl Extractor {
                 },
                 PLAYABLE_OK => {
                     // The /live page's player response is incomplete; reload
-                    // via the resolved watch URL.
+                    // via the resolved watch URL. One found on /streams
+                    // already came from it.
                     if self.is_channel {
                         if self.video_id.is_empty() {
                             self.video_id = details.video_id.clone();
@@ -333,7 +336,9 @@ impl Extractor {
                         self.page_url = self.watch_url(&self.video_id);
                         self.members_only = false;
                         self.is_channel = false;
-                        continue;
+                        if !watch_page {
+                            continue;
+                        }
                     }
 
                     // An ended stream is downloadable as long as its live
