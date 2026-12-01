@@ -92,7 +92,7 @@ Flag names match Go ytarchive, and Go-style single-dash long flags (`-threads 4`
 ### General Options:
     -h, --help             Print this help text and exit
     -V, --version          Print the version and exit
-        --monitor-channel  Continually monitor a channel URL for new streams (requires URL and QUALITY)
+        --monitor-channel  Continually monitor a channel URL for new streams (requires URL, and QUALITY unless --no-video)
         --members-only     Only download members-only streams (channel URLs; requires cookies)
 
 ### Waiting Options:
@@ -229,7 +229,7 @@ By default, a stream that goes private mid-recording ends the download. With `--
 
 - The URLs it already has usually keep working until they expire, about 6 hours after issue. Every missing fragment is retried with every URL used, in rounds 5 minutes apart, until all are recovered, the URLs expire, or an hour passes with nothing recovered. Ctrl-C stops it as usual. This is best effort: YouTube often refuses the URLs right away once a stream is private.
 - It turns on `--sqlite`, since recovered fragments arrive out of order. Fragments go to `{name}.f{itag}.sqlite` in the temporary folder and export in order at the end, so the download needs about as much extra space as the stream while it runs.
-- Fragments still missing at the end: the file is merged anyway and the missing sequence numbers are listed. If the URLs haven't expired, the temporary folder (the database also holds the stream info and URLs) and `.state` files are kept, and ytarchive says until when they're usable.
+- Fragments still missing at the end: the file is merged anyway and the missing sequence numbers are listed, as ranges (`500-1939`). If the URLs haven't expired, the temporary folder (the database also holds the stream info and URLs) and `.state` files are kept, and ytarchive says until when they're usable.
 - To retry, rerun the command with `--recover-private` and the video's URL (not the channel's). It needs the state files, so the two can't be combined with `--disable-save-state`. If the stream can still be looked up, the download resumes with fresh URLs; otherwise it uses the info and URLs saved in the database. The new file gets a `-1` suffix. A retry that recovers nothing makes no new file and exits 1; the temporary folder is removed once the URLs have expired. Delete the temporary folder to stop retrying.
 - A download always resumes in the storage it started with. Adding `--recover-private` when resuming a non-`--sqlite` download keeps its `.ts` data, but that download continues without recovery.
 

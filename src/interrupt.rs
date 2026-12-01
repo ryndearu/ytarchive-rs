@@ -15,8 +15,9 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::signal::windows::{CtrlBreak, CtrlC, ctrl_break, ctrl_c};
 use tokio_util::sync::CancellationToken;
 
+use crate::types::LogLevel;
 use crate::util::sleep_wall_clock;
-use crate::{log_warn, platform, ytdlp_cookies};
+use crate::{log, log_warn, platform, ytdlp_cookies};
 
 /// True while waiting on an interactive stdin prompt, so an interrupt exits
 /// immediately without a competing signal listener.
@@ -97,16 +98,21 @@ impl Interrupt {
             async move {
                 let Ok(mut signals) = Signals::new() else { return };
                 while let Some(code) = signals.recv().await {
+                    let quiet = log::level() <= LogLevel::Quiet;
                     let already_interrupted =
                         interrupt.signal.compare_exchange(0, code, Ordering::SeqCst, Ordering::SeqCst).is_err();
                     if PROMPTING.load(Ordering::SeqCst) || already_interrupted {
                         let exit_code = if already_interrupted || code == 143 { code } else { 1 };
-                        eprintln!("\nExiting...");
+                        if !quiet {
+                            eprintln!("\nExiting...");
+                        }
                         platform::restore();
                         ytdlp_cookies::remove();
                         process::exit(exit_code);
                     }
-                    eprintln!();
+                    if !quiet {
+                        eprintln!();
+                    }
                     if code == 143 {
                         log_warn!("Termination signal received, Stopping download...");
                     } else {

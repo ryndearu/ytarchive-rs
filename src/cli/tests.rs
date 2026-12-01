@@ -143,6 +143,8 @@ fn retry_stream_clamping() {
 #[test]
 fn validation_errors() {
     assert!(opts(&["y", "--monitor-channel", "u"]).is_err());
+    assert!(opts(&["y", "--monitor-channel", "--no-video", "u"]).is_ok());
+    assert!(opts(&["y", "-n", "-r", "60", "u"]).is_err());
     assert!(opts(&["y", "--start-delay", "1m", "--live-from", "now", "u"]).is_err());
     assert!(opts(&["y", "--metadata", "novalue", "u"]).is_err());
     assert!(opts(&["y", "--ytdlp-info", "--members-only", "u"]).is_err());

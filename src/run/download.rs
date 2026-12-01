@@ -45,6 +45,22 @@ fn live_from_start(opts: &Options, prepared: &Prepared) -> Result<Option<u64>, (
     }
 }
 
+/// Sorted sequences as `1, 5-9, 12`, so a long gap stays one short line.
+fn sequence_ranges(sorted: &[u64]) -> String {
+    let mut ranges: Vec<(u64, u64)> = Vec::new();
+    for &seq in sorted {
+        match ranges.last_mut() {
+            Some((_, end)) if *end + 1 == seq => *end = seq,
+            _ => ranges.push((seq, seq)),
+        }
+    }
+    let parts: Vec<String> = ranges
+        .iter()
+        .map(|&(start, end)| if start == end { start.to_string() } else { format!("{start}-{end}") })
+        .collect();
+    parts.join(", ")
+}
+
 fn select_streams(sel: &FormatSelection) -> Vec<(DataType, u32)> {
     [
         sel.audio_url.as_ref().map(|_| (DataType::Audio, AUDIO_ITAG)),
@@ -294,10 +310,10 @@ pub(super) async fn download(
             Ok(Ok(out)) => {
                 if !out.skipped.is_empty() {
                     log_warn!(
-                        "{}: {} fragment(s) could not be downloaded and are missing: {:?}",
+                        "{}: {} fragment(s) could not be downloaded and are missing: {}",
                         data_type.as_str(),
                         out.skipped.len(),
-                        out.skipped
+                        sequence_ranges(&out.skipped)
                     );
                 }
                 *frags.get_mut(*data_type) = Some(out.state.fragments);

@@ -83,6 +83,9 @@ fn redacts_urls_and_sensitive_ytdlp_args() {
         "--proxy=socks5h://u:pw@127.0.0.1:9050",
         "--password",
         "topsecret",
+        "--client-certificate-password",
+        "certsecret",
+        "--client-certificate-password=certsecret",
         "--extractor-args",
         "youtube:po_token=web.gvs+SECRET_A,web.player+SECRET_B;player_client=web",
     ]
@@ -98,6 +101,9 @@ fn redacts_urls_and_sensitive_ytdlp_args() {
             "--proxy=socks5h://127.0.0.1:9050",
             "--password",
             "<redacted>",
+            "--client-certificate-password",
+            "<redacted>",
+            "--client-certificate-password=<redacted>",
             "--extractor-args",
             "youtube:po_token=<redacted>;player_client=web",
         ]

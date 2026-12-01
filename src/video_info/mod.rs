@@ -17,7 +17,7 @@ use crate::error::Error;
 use crate::formats::{self, UrlMap};
 use crate::http::Http;
 use crate::input_url::InputUrl;
-use crate::prompt::get_user_input;
+use crate::prompt::{self, get_user_input};
 use crate::stream_meta::{apply_metadata, default_metadata, format_info_from_player_response, local_timestamp};
 use crate::types::{
     Action, DEFAULT_POLL_SECS, DEFAULT_TARGET_DURATION_SECS, FormatInfo, FormatSelection, MetaInfo, Options,
@@ -312,9 +312,9 @@ impl Extractor {
 
     /// Asks whether to wait for the scheduled time, poll, or give up.
     async fn ask_wait_for_stream(&mut self) -> bool {
-        log_general!(
+        prompt::explain(
             "This stream is likely a future scheduled livestream.\n\
-             Would you like to wait for the scheduled start time, poll until it starts, or not wait?"
+             Would you like to wait for the scheduled start time, poll until it starts, or not wait?",
         );
         let answer = get_user_input("1) wait  2) poll  3) no (default 3): ").await;
         match parse_wait_choice(&answer) {

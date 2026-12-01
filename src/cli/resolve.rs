@@ -48,10 +48,14 @@ impl Cli {
 
     /// Validates flag combinations and resolves them into `Options`.
     pub fn into_options(self) -> Result<Options> {
-        if self.monitor_channel && (self.url.is_none() || self.quality.is_none()) {
+        // --no-video downloads audio whatever the quality says.
+        if self.monitor_channel && (self.url.is_none() || (self.quality.is_none() && !self.no_video)) {
             return Err(Error::InvalidArg(
                 "you must specify a channel AND quality when choosing to monitor a channel".into(),
             ));
+        }
+        if self.no_wait && self.retry_stream.is_some_and(|seconds| seconds > 0) {
+            return Err(Error::InvalidArg("--no-wait and --retry-stream cannot be combined".into()));
         }
         if self.start_delay.is_some() && self.live_from.is_some() {
             return Err(Error::InvalidArg("you cannot use both --start-delay and --live-from at the same time".into()));

@@ -240,13 +240,14 @@ pub fn redact_proxy_args(args: &[String]) -> Vec<String> {
             out.push(format!("--proxy={}", redact_proxy_str(raw)));
         } else if let Some(raw) = arg.strip_prefix("--geo-verification-proxy=") {
             out.push(format!("--geo-verification-proxy={}", redact_proxy_str(raw)));
-        } else if matches!(arg.as_str(), "--password" | "-p" | "--ap-password") {
+        } else if matches!(arg.as_str(), "--password" | "-p" | "--ap-password" | "--client-certificate-password") {
             expect = Expect::Secret;
             out.push(arg.clone());
-        } else if arg.starts_with("--password=") {
-            out.push("--password=<redacted>".into());
-        } else if arg.starts_with("--ap-password=") {
-            out.push("--ap-password=<redacted>".into());
+        } else if let Some((flag, _)) = arg
+            .split_once('=')
+            .filter(|(flag, _)| matches!(*flag, "--password" | "--ap-password" | "--client-certificate-password"))
+        {
+            out.push(format!("{flag}=<redacted>"));
         } else if arg.starts_with("-p") && arg.len() > 2 {
             out.push("-p<redacted>".into());
         } else if arg == "--extractor-args" {

@@ -8,6 +8,13 @@ use tokio::task::spawn_blocking;
 use crate::interrupt::enter_prompt;
 use crate::log_debug;
 
+/// Context for a prompt. It goes to stdout with the prompt, so `--quiet` or
+/// redirected stderr doesn't leave the question without it.
+pub fn explain(text: &str) {
+    crate::log::finish_inline();
+    println!("{text}");
+}
+
 /// Prints `prompt` and reads one trimmed line from stdin, or `None` when
 /// stdin is closed or unreadable.
 pub async fn read_answer(prompt: &str) -> Option<String> {

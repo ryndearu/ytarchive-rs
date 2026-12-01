@@ -22,7 +22,7 @@ use crate::formats::parse_quality_selection;
 use crate::http::Http;
 use crate::input_url::{InputUrl, parse_gvideo_url};
 use crate::output::state_file;
-use crate::prompt::get_user_input;
+use crate::prompt::{self, get_user_input};
 use crate::types::{
     AUDIO_ITAG, DEFAULT_TARGET_DURATION_SECS, DataType, FormatInfo, FormatSelection, FragmentUrl, MetaInfo, Options,
     new_format_info,
@@ -118,7 +118,7 @@ async fn prompt_url(data_type: DataType) -> Option<(FragmentUrl, u32)> {
         }
         match parse_gvideo_url(&raw, data_type) {
             Ok(video) => return Some(video),
-            Err(error) => log_general!("{error}"),
+            Err(error) => prompt::explain(&error.to_string()),
         }
     }
 }

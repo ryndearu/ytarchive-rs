@@ -66,7 +66,7 @@ pub struct Cli {
     /// Print the version and exit.
     #[arg(short = 'V', long, action = ArgAction::Version, help_heading = GENERAL)]
     pub version: Option<bool>,
-    /// Continually monitor a channel URL for new streams (requires URL and QUALITY).
+    /// Continually monitor a channel URL for new streams (requires URL, and QUALITY unless --no-video).
     #[arg(long, help_heading = GENERAL)]
     pub monitor_channel: bool,
     /// Only download members-only streams (channel URLs; requires cookies).
