@@ -1,8 +1,9 @@
 //! Building and running the ffmpeg command that muxes the downloaded
 //! audio/video into the final file.
 
+use std::env;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
@@ -196,6 +197,12 @@ pub fn command_line(program: &str, args: &[String]) -> String {
 /// Contents of `.ffmpeg.txt`: the main mux command, plus the separate audio
 /// command on a second line when `--separate-audio` is active.
 pub fn mux_file_contents(program: &str, mux: &MuxCommand, audio_mux: Option<&MuxCommand>) -> String {
+    // A shell finds a bare name only on PATH, not next to ytarchive.
+    let exe_dir = env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let beside_exe = resolve_program(program)
+        .filter(|path| Path::new(program).components().count() == 1 && path.parent() == exe_dir.as_deref());
+    let resolved = beside_exe.map(|path| path.to_string_lossy().into_owned());
+    let program = resolved.as_deref().unwrap_or(program);
     match audio_mux {
         Some(audio) => format!("{}\n{}", command_line(program, &mux.args), command_line(program, &audio.args)),
         None => command_line(program, &mux.args),
@@ -208,9 +215,19 @@ pub fn program_exists(program: &str) -> bool {
     resolve_program(program).is_some()
 }
 
+/// Killed by a signal (e.g. out of memory): 128 + its number, like a shell,
+/// so it isn't mistaken for -1 (ffmpeg couldn't start).
+fn exit_code(status: ExitStatus) -> i32 {
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return 128 + signal;
+    }
+    status.code().unwrap_or(1)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MuxExit {
-    /// Process exited with this code (-1 if killed externally or failed to start).
+    /// Process exited with this code (-1 if it failed to start).
     Code(i32),
     /// Cancelled by an interrupt/termination signal while muxing.
     Cancelled,
@@ -252,7 +269,7 @@ pub async fn execute(program: &str, args: &[String], cancel: &CancellationToken)
         }
         status = child.wait() => match status {
             Ok(status) if !status.success() && cancelled_soon(cancel).await => MuxExit::Cancelled,
-            Ok(status) => MuxExit::Code(status.code().unwrap_or(-1)),
+            Ok(status) => MuxExit::Code(exit_code(status)),
             Err(error) => {
                 log_error!("{error}");
                 MuxExit::Code(-1)

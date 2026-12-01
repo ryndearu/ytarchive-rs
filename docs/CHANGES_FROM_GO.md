@@ -81,7 +81,7 @@ Based on [dreammu/ytarchive](https://github.com/dreammu/ytarchive) at `010de44` 
 - `--save` on cancel also moves `.ffmpeg.txt` to the output folder. Go deleted it with the temp folder. During `--recover-private` recovery, the database stays for a retry while fragments are missing and the URLs still work. A cancelled mux logs where `.ffmpeg.txt` is. When Ctrl-C reaches ffmpeg or yt-dlp and it exits before ytarchive sees the signal, that still counts as a cancel, not a failed mux or extraction.
 - Failures applying `--file-permissions` or `--directory-permissions` (exFAT, FAT32, SMB) are logged at debug level, and written files are kept. Go's `os.WriteFile` never failed on a separate chmod, so the port matches that for filesystems that reject permissions.
 - **On Windows, a rename or delete that fails while antivirus or an indexer holds the file is retried** (up to 3 times, with short waits) before a state save, storage rename, move, or cleanup fails. That includes a lock violation, a folder that still holds a file being deleted, and removing partial files and the repaired cookies copy. Go's `os.Rename` failed at once.
-- A move copies the file only when it crosses drives. Go copied on any rename error, so a file held open was duplicated next to itself. A new Ctrl-C or `SIGTERM` stops such a copy and removes the partial file.
+- A move copies the file only when it crosses drives. Go copied on any rename error, so a file held open was duplicated next to itself. A new Ctrl-C or `SIGTERM` stops such a copy and removes the partial file. The copy gets `--file-permissions`, not the source's mode, which reads as 0755 or 0777 on FAT32, exFAT, or SMB.
 - Before a stream starts, `upload_date` and the date parts come from the publish date (Go left them empty).
 - `publish_date` is always `YYYYMMDD`. Go kept the raw value, which can include a time and offset.
 - The `.ffmpeg.txt` command uses the platform's quoting. Go always used POSIX quoting. Newlines in metadata values become spaces, so each command stays on one line. Go wrote them as they were, splitting the command across lines.
@@ -92,6 +92,7 @@ Based on [dreammu/ytarchive](https://github.com/dreammu/ytarchive) at `010de44` 
 - Without a TTY, there are no ANSI escapes or `\r` rewrites. Under `--quiet`, `--newline`, or non-TTY stderr, there are no trailing inline newlines. `NO_COLOR` is respected. On Windows, ANSI support is turned on before the first message, so startup errors aren't printed as raw escape codes, and colors are off on a console that can't show them.
 - ffmpeg inherits stdout and stderr (silenced under `--quiet`) instead of being read through lossy UTF-8 chunks.
 - A second Ctrl-C exits at once, like Go's `signal.Reset`.
+- When ffmpeg is killed by a signal (out of memory), the code reported and returned is 128 plus the signal, and `--separate-audio` still runs. Go reported -1, as for an ffmpeg that couldn't start.
 - Ctrl-C before any fragment is stored skips the merge, save, and resume prompts and exits 2. Go asked them anyway, and with `--merge` it ran ffmpeg on the empty files and exited 1.
 - On Linux and macOS, `SIGTERM` stops the download without prompts, keeps the temp folder and state files, and exits 143. On Windows, closing the console window does the same, within the few seconds Windows allows. Go was killed at once. Before any fragment is stored, it removes them like Ctrl-C does. A second signal exits at once. Signals during ffmpeg muxing cancel it, remove partial output, keep the `.ts` files, and exit 143 (`SIGTERM`) or 2 (Ctrl-C). So does a signal after the download ended but before muxing: before the files move, everything is left for resuming (a `.ts` just exported from SQLite is deleted, as the database stays); after, the `.ts` files are kept unmuxed and ffmpeg isn't started. Prompts share the main signal listener.
 - A download with 0 fragments exits 1 without running ffmpeg, and removes its empty temp folder unless `--recover-private` kept it.
@@ -106,7 +107,7 @@ Windows, Linux, and macOS, each as x64 and arm64. Go supported Linux and Windows
 - **Windows console** (port of `util_windows.go`): keeps the system awake, enables ANSI colors, and turns off QuickEdit (restored on exit), through safe wrapper crates (no `unsafe`).
 - **`--windows-filenames`, `--no-windows-filenames`, `--no-path-limit`**: new (see [File names](../README.md#file-names)). Go always replaced `<>:"/\|?*`, only in the file name, and didn't keep paths within MAX_PATH.
 - **`.ffmpeg.txt` quoting** follows the platform. Go always used POSIX quoting.
-- **`ffmpeg` and `yt-dlp` next to the executable** are found besides `PATH`, on every OS. Go also looked in the current directory.
+- **`ffmpeg` and `yt-dlp` next to the executable** are found besides `PATH`, on every OS. `.ffmpeg.txt` names such an `ffmpeg` by its full path, since a shell searches only `PATH`. Go also looked in the current directory.
 
 ## Go bugs fixed
 

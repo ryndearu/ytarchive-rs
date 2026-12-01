@@ -292,11 +292,12 @@ pub fn resolve_program(program: &str) -> Option<PathBuf> {
     exe_dir.into_iter().chain(path_dirs).find_map(|dir| find_executable(dir.join(program)))
 }
 
-/// Copies `src` to `dst` without failing when setting Unix permissions is
-/// rejected (e.g. exFAT, FAT32, or SMB mounts).
+/// Copies `src` to `dst` with `mode`, without failing when setting Unix
+/// permissions is rejected (e.g. exFAT, FAT32, or SMB mounts). Not the
+/// source's mode: on such a mount it reads as 0755 or 0777.
 /// Stops with `Interrupted` once `cancel` fires: a copy to another drive can
 /// take minutes.
-fn copy_file_data(src: &Path, dst: &Path, cancel: &CancellationToken) -> io::Result<()> {
+fn copy_file_data(src: &Path, dst: &Path, mode: u32, cancel: &CancellationToken) -> io::Result<()> {
     let mut reader = fs::File::open(src)?;
     let mut writer = fs::File::create(dst)?;
     let mut buffer = vec![0; 1 << 20];
@@ -312,17 +313,13 @@ fn copy_file_data(src: &Path, dst: &Path, cancel: &CancellationToken) -> io::Res
         };
         writer.write_all(buffer.get(..read).unwrap_or_default())?;
     }
-    #[cfg(unix)]
-    if let Ok(metadata) = reader.metadata() {
-        use std::os::unix::fs::PermissionsExt;
-        apply_mode(dst, metadata.permissions().mode() & 0o7777);
-    }
+    apply_mode(dst, mode);
     Ok(())
 }
 
-/// Moves `src` to `dst`, copying across filesystems if rename fails.
-/// A missing `src` is not an error (nothing to move).
-pub fn try_move(src: &Path, dst: &Path, cancel: &CancellationToken) -> io::Result<()> {
+/// Moves `src` to `dst`, copying across filesystems (with `mode`) if rename
+/// fails. A missing `src` is not an error (nothing to move).
+pub fn try_move(src: &Path, dst: &Path, mode: u32, cancel: &CancellationToken) -> io::Result<()> {
     if !src.exists() {
         return Ok(());
     }
@@ -342,7 +339,7 @@ pub fn try_move(src: &Path, dst: &Path, cancel: &CancellationToken) -> io::Resul
             return Err(error);
         }
     }
-    if let Err(error) = copy_file_data(src, dst, cancel) {
+    if let Err(error) = copy_file_data(src, dst, mode, cancel) {
         if let Err(remove_err) = remove_file_with_retry(dst)
             && remove_err.kind() != io::ErrorKind::NotFound
         {

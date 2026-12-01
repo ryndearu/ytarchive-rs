@@ -104,10 +104,11 @@ impl Finish<'_> {
                 return false;
             }
             // A move to another filesystem copies the whole file.
+            let mode = self.opts.file_mode;
             let result = spawn_blocking({
                 let moved = moved.clone();
                 let cancel = cancel.clone();
-                move || try_move(&moved.temp, &moved.dest, &cancel)
+                move || try_move(&moved.temp, &moved.dest, mode, &cancel)
             })
             .await;
             ok &= matches!(result, Ok(Ok(())));

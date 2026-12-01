@@ -162,7 +162,9 @@ pub fn final_location(opts: &Options, format_info: &FormatInfo) -> Result<(PathB
 fn output_dir(opts: &Options, full: &str, style: NameStyle) -> PathBuf {
     let mut dir = Path::new(full).parent().map(Path::to_path_buf).unwrap_or_default();
     // Relative templates must stay relative (a value can't make them absolute).
-    if !Path::new(&opts.output_format).is_absolute() {
+    // `has_root`: on Windows, `/videos` is on the current drive's root but
+    // isn't `is_absolute`.
+    if !Path::new(&opts.output_format).has_root() {
         dir = dir.components().filter(|component| !matches!(component, Component::RootDir)).collect();
     }
     // With --windows-filenames, folder names from the template (e.g.

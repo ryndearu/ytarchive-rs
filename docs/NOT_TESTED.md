@@ -12,4 +12,5 @@
 - **Windows rename and delete retries** while antivirus holds a `.state`, storage, or temp file, or keeps a deleted one in a folder being removed.
 - **Closing the Windows console** stopping the download like `SIGTERM`.
 - **The default consent cookie from an EU/EEA address.**
+- **A Windows `-o` starting with `\` or `/`** landing on the current drive's root.
 - **A Windows console without ANSI support** (colors should turn off).
