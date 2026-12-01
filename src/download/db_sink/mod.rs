@@ -18,7 +18,7 @@ use crate::log_debug;
 use crate::mp4_atoms::strip_for_concat;
 use crate::session::Session;
 use crate::types::{DataType, Fragment, FragmentUrl, SavedDownload};
-use crate::util::{apply_mode, lock};
+use crate::util::{apply_mode, lock, remove_file_with_retry};
 
 pub struct DbSink {
     /// Shared so database operations can run on a blocking thread.
@@ -214,7 +214,7 @@ impl DbSink {
     pub fn export(&self, out: &Path, mode: u32) -> Result<(u64, u64)> {
         let res = self.write_export(out, mode);
         if res.is_err()
-            && let Err(error) = fs::remove_file(out)
+            && let Err(error) = remove_file_with_retry(out)
             && error.kind() != io::ErrorKind::NotFound
         {
             log_debug!("Could not delete the partial export {}: {error}", out.display());

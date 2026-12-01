@@ -20,7 +20,7 @@ use std::process;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::util::lock;
+use crate::util::{lock, remove_file_with_retry};
 use crate::{log_debug, log_warn};
 
 const HEADER: &str = "# Netscape HTTP Cookie File";
@@ -310,7 +310,7 @@ pub fn remove() {
 }
 
 fn delete(path: &Path) {
-    if let Err(error) = fs::remove_file(path)
+    if let Err(error) = remove_file_with_retry(path)
         && error.kind() != ErrorKind::NotFound
     {
         log_warn!("Could not delete the repaired cookies copy {}: {error}", path.display());

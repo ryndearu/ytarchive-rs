@@ -154,7 +154,7 @@ pub async fn write_file_with_mode(path: &Path, data: &[u8], mode: u32) -> Result
     }
     .await;
     if res.is_err()
-        && let Err(error) = tokio::fs::remove_file(path).await
+        && let Err(error) = remove_file_with_retry_async(path.to_path_buf()).await
         && error.kind() != io::ErrorKind::NotFound
     {
         crate::log_debug!("Could not delete the partial file {}: {error}", path.display());
@@ -164,7 +164,8 @@ pub async fn write_file_with_mode(path: &Path, data: &[u8], mode: u32) -> Result
 
 /// Runs a file operation, retrying briefly on Windows when antivirus or an
 /// indexer holds a transient lock on the state, storage, or temp file
-/// (access-denied 5 or sharing-violation 32).
+/// (access-denied 5, sharing-violation 32, lock-violation 33), or a deleted
+/// file it holds still keeps a folder from being removed (not-empty 145).
 #[cfg(windows)]
 pub fn with_lock_retry(mut operation: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     let mut delay = Duration::from_millis(10);
@@ -172,7 +173,8 @@ pub fn with_lock_retry(mut operation: impl FnMut() -> io::Result<()>) -> io::Res
         match operation() {
             Ok(()) => return Ok(()),
             Err(error)
-                if error.kind() == io::ErrorKind::PermissionDenied || matches!(error.raw_os_error(), Some(5 | 32)) =>
+                if error.kind() == io::ErrorKind::PermissionDenied
+                    || matches!(error.raw_os_error(), Some(5 | 32 | 33 | 145)) =>
             {
                 std::thread::sleep(delay);
                 delay *= 2;
@@ -196,6 +198,10 @@ pub fn remove_file_with_retry(path: &Path) -> io::Result<()> {
     with_lock_retry(|| fs::remove_file(path))
 }
 
+pub async fn remove_file_with_retry_async(path: PathBuf) -> io::Result<()> {
+    spawn_blocking(move || remove_file_with_retry(&path)).await.unwrap_or_else(|error| Err(io::Error::other(error)))
+}
+
 pub async fn rename_with_retry_async(from: PathBuf, to: PathBuf) -> io::Result<()> {
     spawn_blocking(move || rename_with_retry(&from, &to)).await.unwrap_or_else(|error| Err(io::Error::other(error)))
 }
@@ -212,7 +218,7 @@ pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
         rename_with_retry(&temp_path, path)
     });
     if res.is_err()
-        && let Err(error) = fs::remove_file(&temp_path)
+        && let Err(error) = remove_file_with_retry(&temp_path)
         && error.kind() != io::ErrorKind::NotFound
     {
         crate::log_debug!("Could not delete the partial file {}: {error}", temp_path.display());
@@ -321,7 +327,7 @@ pub fn try_move(src: &Path, dst: &Path, cancel: &CancellationToken) -> io::Resul
         }
     }
     if let Err(error) = copy_file_data(src, dst, cancel) {
-        if let Err(remove_err) = fs::remove_file(dst)
+        if let Err(remove_err) = remove_file_with_retry(dst)
             && remove_err.kind() != io::ErrorKind::NotFound
         {
             crate::log_debug!("Could not delete the partial file {}: {remove_err}", dst.display());

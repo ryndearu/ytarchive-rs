@@ -21,7 +21,7 @@ use crate::error::Result;
 #[cfg(test)]
 use crate::types::FragData;
 use crate::types::{DownloadState, Fragment};
-use crate::util::rename_with_retry_async;
+use crate::util::{remove_file_with_retry_async, rename_with_retry_async};
 use crate::{log_debug, log_info, log_warn};
 
 /// What happened to fragments handed to a sink.
@@ -117,7 +117,7 @@ async fn rename_db_sidecars(from: &Path, to: &Path, name: &str) -> io::Result<()
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 // Remove any stale sidecar from an earlier file so SQLite
                 // never replays an unrelated WAL onto the moved DB.
-                if let Err(remove_error) = tokio::fs::remove_file(&dest_sidecar).await
+                if let Err(remove_error) = remove_file_with_retry_async(dest_sidecar.clone()).await
                     && remove_error.kind() != io::ErrorKind::NotFound
                 {
                     log_debug!("{name}: Could not delete stale {}: {remove_error}", dest_sidecar.display());
