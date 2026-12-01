@@ -20,6 +20,9 @@ use crate::types::{ProgressInfo, StorageMode};
 use crate::util::lock;
 use crate::{log_debug, log_error, log_trace, log_warn};
 
+/// Fragments the workers may have finished before storage takes them.
+const CHANNEL_FLOOR: usize = 8;
+
 /// Where a fresh download starts: `--live-from`/`--start-delay`, else the
 /// beginning (or as far back as YouTube still serves).
 fn fresh_start(params: &StreamParams, target_duration: u32) -> u64 {
@@ -161,7 +164,8 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
     // to recovery (with SQLite); the workers would only use up their tries.
     let straight_to_recovery = recovering && session.is_unavailable();
     let threads = if straight_to_recovery { 0 } else { session.opts.threads.max(1) };
-    let (sender, mut receiver) = mpsc::channel::<Msg>(threads.max(1) * 2);
+    // The floor lets a single worker keep fetching through a storage stall.
+    let (sender, mut receiver) = mpsc::channel::<Msg>((threads * 2).max(CHANNEL_FLOOR));
     // SQLite stores fragments as they arrive, and a single worker downloads in
     // order, so neither needs temp files for out-of-order buffering.
     let frag_prefix = (session.opts.frag_files && threads > 1 && !sink.is_db()).then(|| params.frag_prefix.clone());

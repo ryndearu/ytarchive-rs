@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::task::JoinSet;
 
 use super::db_sink::DbSink;
-use super::fragment::{content_type, fragment_request, header_u64};
+use super::fragment::{content_type, drain, fragment_request, header_u64};
 use super::sink::Event;
 use crate::error::Result;
 use crate::http::without_query;
@@ -104,6 +104,7 @@ async fn fetch(
             Ok(response) if response.status().is_success() => response,
             Ok(response) => {
                 log_debug!("Recovery of fragment {seq}: HTTP {}", response.status());
+                drain(&session, response).await;
                 continue;
             }
             Err(error) => {

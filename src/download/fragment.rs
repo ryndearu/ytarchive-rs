@@ -23,6 +23,32 @@ const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 /// least `STUCK_BEHIND` of them since it was first tried.
 const STUCK_ROUNDS: u32 = 4;
 const STUCK_BEHIND: u64 = 30;
+/// Error bodies up to this size are read before the response is dropped: an
+/// unread body closes an HTTP/1.1 connection (HTTP/2 only resets the stream).
+const DRAIN_LIMIT: usize = 8 * 1024;
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Reads a small error body so its HTTP/1.1 connection can be reused.
+pub(super) async fn drain(session: &Session, mut response: reqwest::Response) {
+    if response.content_length().is_some_and(|length| length > DRAIN_LIMIT as u64) {
+        return;
+    }
+    let read = async {
+        let mut total = 0;
+        while let Ok(Some(chunk)) = response.chunk().await {
+            total += chunk.len();
+            if total > DRAIN_LIMIT {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = session.cancel.cancelled() => {}
+        _ = tokio::time::sleep(DRAIN_TIMEOUT) => {}
+        () = read => {}
+    }
+}
 
 /// Whether a live fragment whose tries just ran out is stuck: it keeps
 /// failing while the rest of the stream downloads. A connection or server
@@ -323,7 +349,11 @@ pub(super) async fn download_fragment(
         if let Some(error) = fetch_error {
             state.max_seq = state.max_seq.max(progress().max_seq);
             let end_of_stream = match error {
-                FetchError::Http(resp) => handle_http_error(session, state, &resp),
+                FetchError::Http(resp) => {
+                    let end_of_stream = handle_http_error(session, state, &resp);
+                    drain(session, resp).await;
+                    end_of_stream
+                }
                 FetchError::Transport(error) => {
                     handle_download_error(state, &without_query(error));
                     false
