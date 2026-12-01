@@ -40,13 +40,16 @@ fn newer_head_lifts_a_stale_stop() {
     }
 }
 
-/// Past the stop or the head of an ended stream, workers wait while a
-/// fragment that may bring a newer head is in flight, then finish.
+/// Past the stop, the head of an ended stream, or the --capture-duration
+/// end, workers wait while a fragment that may bring a newer head is in
+/// flight, then finish.
 #[test]
 fn ended_waits_for_fragments_in_flight() {
-    for (name, stop_from) in [("stop", Some(101)), ("head", None)] {
-        let mut dispatch = dispatch(101, 101);
+    let cases = [("stop", 101, Some(101), None), ("head", 101, None, None), ("capture end", 200, None, Some(101))];
+    for (name, max_seq, stop_from, end_seq) in cases {
+        let mut dispatch = dispatch(101, max_seq);
         dispatch.stop_from = stop_from;
+        dispatch.end_seq = end_seq;
         dispatch.in_flight = 1;
         assert!(matches!(dispatch.take(false), Take::Wait), "{name}");
         dispatch.complete(true, None);

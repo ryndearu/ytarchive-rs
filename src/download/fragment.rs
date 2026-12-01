@@ -74,7 +74,9 @@ pub fn continue_fragment_download(
     }
     let max = session.opts.frag_max_tries;
     if max == 0 {
-        if session.is_live() && !session.is_unavailable() {
+        // Once a capture has handed out its last fragment, unlimited retries
+        // would wait for the stream to end; the stuck check below decides.
+        if session.is_live() && !session.is_unavailable() && !progress.capture_done {
             return RetryDecision::Retry;
         }
         if state.tries == 0 || !state.tries.is_multiple_of(DEFAULT_FRAG_MAX_TRIES) {

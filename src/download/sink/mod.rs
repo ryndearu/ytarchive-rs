@@ -51,12 +51,14 @@ impl Opened {
     /// Moves a resumed start up to `earliest`, the oldest fragment YouTube
     /// still serves; older ones would 404 forever while the stream is live.
     /// A `.ts` download counts the range as skipped. Returns the first
-    /// skipped sequence not already stored, `None` if nothing was lost.
-    pub fn skip_before(&mut self, earliest: u64) -> Option<u64> {
+    /// skipped sequence not already stored and how many weren't stored,
+    /// `None` if nothing was lost.
+    pub fn skip_before(&mut self, earliest: u64) -> Option<(u64, u64)> {
         if self.cur >= earliest {
             return None;
         }
-        let first_lost = (self.cur..earliest).find(|sequence| !self.skip.contains(sequence));
+        let mut lost = (self.cur..earliest).filter(|sequence| !self.skip.contains(sequence));
+        let first_lost = lost.next().map(|first| (first, 1 + lost.count() as u64));
         if let Sink::Ts(sink) = &mut self.sink {
             self.state.skipped += earliest - self.cur;
             sink.skip_to(earliest);

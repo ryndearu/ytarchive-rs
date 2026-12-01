@@ -148,11 +148,17 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
     // A kept download's saved URLs may still reach older fragments.
     if !session.is_unavailable()
         && let Some(last) = params.last_sq
-        && let Some(from) = opened.skip_before(seekable_start_sq(last, target))
+        && let Some((from, lost)) = opened.skip_before(seekable_start_sq(last, target))
     {
+        let to = opened.cur - 1;
+        // A database may hold most of the range already.
+        let skipping = if lost == to - from + 1 {
+            format!("sequences {from}-{to}")
+        } else {
+            format!("{lost} missing sequences in {from}-{to}")
+        };
         log_warn!(
-            "{name}: YT only retains the livestream 7 days past for seeking, skipping sequences {from}-{} (latest is {last})",
-            opened.cur - 1
+            "{name}: YT only retains the livestream 7 days past for seeking, skipping {skipping} (latest is {last})"
         );
     }
     let mut sink = opened.sink;
@@ -315,6 +321,11 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
             && !session.is_stopping()
             && let Some(head_seq) = head
         {
+            // A gap given up on while live (a --capture-duration tail) existed
+            // even if the head seen lags behind it. Moving the head past it
+            // makes recovery, and a later run reading the saved head, count
+            // it as missing.
+            let head_seq = skipped.iter().map(|gap| gap.saturating_add(3)).fold(head_seq, u64::max);
             let mut span = Span { start: span_start, head: head_seq, end: end_seq };
             let mut stored = match database.stored_async().await {
                 Ok(stored) => Some(stored),
@@ -343,13 +354,7 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
             }
             head = Some(span.head);
             if let Some(stored) = stored {
-                // Gaps the workers gave up on stay missing even when the
-                // head lags behind them (a --capture-duration tail).
-                let mut missing = span.missing(&stored, still_live(&session));
-                missing.extend(skipped.iter().filter(|gap| !stored.contains(gap)));
-                missing.sort_unstable();
-                missing.dedup();
-                skipped = missing;
+                skipped = span.missing(&stored, still_live(&session));
             }
         }
         if let Err(error) = save_end_async(&session, data_type, database, head).await {
@@ -374,6 +379,9 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
         Err(error) => {
             // The run won't merge, so the other stream can stop too.
             session.stop();
+            if params.state.fragments == 0 && !matches!(error, Error::OpenStorage(_)) {
+                return Err(Error::OpenStorage(Box::new(error)));
+            }
             return Err(error);
         }
     };

@@ -13,7 +13,7 @@ async fn resumed_start_skips_expired_fragments() {
     let state = DownloadState { start_frag: 0, fragments: 3, size: 3, ..Default::default() };
     let mut opened = open(false, &data_file, state, || 0, 0o644, false, "audio").await.unwrap();
     assert_eq!(opened.cur, 3);
-    assert_eq!(opened.skip_before(10), Some(3));
+    assert_eq!(opened.skip_before(10), Some((3, 7)));
     assert_eq!((opened.cur, opened.state.skipped), (10, 7));
     assert_eq!(opened.skip_before(5), None);
     let Sink::Ts(sink) = &mut opened.sink else { panic!("expected a .ts sink") };
@@ -32,7 +32,7 @@ async fn resumed_database_skips_only_unstored_fragments() {
     let skip = HashSet::from([0, 1, 2, 4]);
     let mut opened = Opened { sink: Sink::Db(database, data_file), cur: 0, skip, state: DownloadState::default() };
     assert_eq!(opened.skip_before(3), None, "all stored");
-    assert_eq!(opened.skip_before(6), Some(3), "3 and 5 lost");
+    assert_eq!(opened.skip_before(6), Some((3, 2)), "3 and 5 lost");
     assert_eq!((opened.cur, opened.state.skipped), (6, 0));
     drop(opened);
     fs::remove_dir_all(&dir).unwrap();

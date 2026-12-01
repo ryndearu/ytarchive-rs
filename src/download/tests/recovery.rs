@@ -86,6 +86,38 @@ async fn recovery_gives_up_and_a_later_run_retries() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A capture's last fragment, given up on while live, sits next to the head
+/// it saw. A later run still counts it as missing and fetches it, instead of
+/// finding nothing to do and deleting the kept download.
+#[tokio::test]
+async fn a_later_run_retries_a_capture_tail() {
+    let dir = temp_dir("recover-tail");
+    let capture = |stream_params: &mut StreamParams| {
+        stream_params.capture_duration = Some(Duration::from_secs(60));
+        stream_params.retry_sleep = Duration::from_millis(1);
+    };
+    let url = serve(60, vec![59]).await;
+    let (mut stream_params, _rx) = params(&dir, 60, DownloadState::default());
+    stream_params.start_sq = Some(0);
+    capture(&mut stream_params);
+    let out = download_stream(session_for(recovery_opts(1), &url, true), stream_params).await.unwrap();
+    assert_eq!(out.skipped, [59]);
+    assert_eq!(out.retry_until, Some(u64::MAX));
+    drop(out);
+
+    let session = session_for(recovery_opts(1), &serve(60, vec![]).await, false);
+    session.set_unavailable();
+    let state = load_state(&dir.join("out.f140.state")).unwrap();
+    let (mut stream_params, _rx) = params(&dir, 60, state);
+    stream_params.last_sq = None;
+    capture(&mut stream_params);
+    let out = download_stream(session, stream_params).await.unwrap();
+    assert!(out.skipped.is_empty(), "{:?}", out.skipped);
+    out.pending_export.unwrap().export().await.unwrap();
+    assert_output(&dir.join("out.f140.ts"), 0..60);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 #[tokio::test]
 async fn recovery_skips_fragments_stored_in_earlier_round() {
     let dir = temp_dir("recover-stored-set");

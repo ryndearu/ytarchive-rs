@@ -10,7 +10,7 @@ use tokio::time::{sleep, timeout};
 
 use super::super::fragment::{RetryDecision, continue_fragment_download, retry_delay};
 use super::*;
-use crate::types::{FragThreadState, StreamProgress};
+use crate::types::{DEFAULT_FRAG_MAX_TRIES, FragThreadState, StreamProgress};
 
 #[tokio::test]
 async fn a_stream_that_ends_mid_download_is_finished() {
@@ -106,6 +106,25 @@ async fn a_live_fragment_is_given_up_only_while_the_rest_downloads() {
     assert_eq!(continue_fragment_download(&session, &mut state, moved(80)), RetryDecision::GiveUp);
     // Only this fragment is dropped; the stream goes on.
     assert!(!session.is_finished(DataType::Audio));
+}
+
+/// `--retry-frags 0` retries a live fragment forever, but not once a capture
+/// has handed out its last fragment: then it's given up after the rounds.
+#[test]
+fn unlimited_retries_end_with_the_capture() {
+    let session = Session::for_test(Options { frag_max_tries: 0, ..opts(1, false) }, None, true);
+    let mut state = FragThreadState::new("audio1", DataType::Audio, Duration::from_millis(10));
+    state.reset_for(59, Some(100), 4);
+    let capture_done = StreamProgress { capture_done: true, held: true, ..Default::default() };
+    let mut decisions = Vec::new();
+    for _ in 0..4 {
+        state.tries = DEFAULT_FRAG_MAX_TRIES;
+        decisions.push(continue_fragment_download(&session, &mut state, capture_done));
+    }
+    assert_eq!(decisions.last(), Some(&RetryDecision::GiveUp), "{decisions:?}");
+    state.tries = DEFAULT_FRAG_MAX_TRIES;
+    let still_capturing = StreamProgress { held: true, ..Default::default() };
+    assert_eq!(continue_fragment_download(&session, &mut state, still_capturing), RetryDecision::Retry);
 }
 
 #[test]
