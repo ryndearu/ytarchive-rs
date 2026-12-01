@@ -59,7 +59,9 @@ fn is_channel_offline_error(error: &Error) -> bool {
         return false;
     };
     let lower = message.to_ascii_lowercase();
-    ["not currently live", "not live", "no live", "live event will begin"].iter().any(|needle| lower.contains(needle))
+    ["not currently live", "not live", "no live", "live event will begin", "this live event has ended"]
+        .iter()
+        .any(|needle| lower.contains(needle))
 }
 
 impl Extractor {
@@ -76,6 +78,18 @@ impl Extractor {
     }
 
     /// Ended stream without a live download: a running download just finishes.
+    /// For output that may be fine next time: mid-download the current URLs
+    /// stay in use, since one bad answer doesn't mean the stream is gone.
+    fn keep_urls_or_fail<T>(&mut self, message: &str) -> Option<T> {
+        if self.in_progress {
+            log_warn!("{message}; continuing with current URLs");
+            self.transient_failure = true;
+        } else {
+            log_error!("{message}");
+        }
+        None
+    }
+
     fn finish_live<T>(&mut self, message: &str) -> Option<T> {
         if self.in_progress {
             log_debug!("{message}");
@@ -143,15 +157,9 @@ impl Extractor {
             let extracted = self.run_ytdlp_extraction(probe_head, waiting_on_channel).await;
             let info = match extracted {
                 Ok(info) => info,
-                // Unparsable output is retried; yt-dlp itself failing (after its
-                // own retries) means the stream is gone, as in Go.
+                // `run_with_retry` already retried unparsable output.
                 Err(Error::Json(error)) => {
-                    let msg = format!("Failed to parse yt-dlp JSON: {error}");
-                    match self.retry_or_fail(&mut retries, &msg).await {
-                        Step::Retry => continue,
-                        Step::Fail => return self.fail_info(&msg),
-                        Step::Cancelled => return None,
-                    }
+                    return self.keep_urls_or_fail(&format!("Failed to parse yt-dlp JSON: {error}"));
                 }
                 Err(error) => {
                     if self.cancel.is_cancelled() {
@@ -180,6 +188,9 @@ impl Extractor {
                             return None;
                         }
                         continue;
+                    }
+                    if ytdlp::is_ended_error(&error) {
+                        return self.finish_live(ENDED_MESSAGE);
                     }
                     if is_transient_error(&error) {
                         log_warn!("Temporary yt-dlp extraction failure: {error}");
@@ -284,7 +295,7 @@ impl Extractor {
                 }
                 match self.retry_or_fail(&mut retries, "No fragmented download URLs found").await {
                     Step::Retry => continue,
-                    Step::Fail => return self.fail_info("No fragmented download URLs found"),
+                    Step::Fail => return self.keep_urls_or_fail("No fragmented download URLs found"),
                     Step::Cancelled => return None,
                 }
             }

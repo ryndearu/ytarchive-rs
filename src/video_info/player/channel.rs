@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::log_unplayable;
 use crate::types::player_response::{PLAYABLE_ERROR, PLAYABLE_OFFLINE, PLAYABLE_OK, PLAYABLE_UNPLAYABLE};
-use crate::types::{DEFAULT_POLL_SECS, PlayerResponse};
+use crate::types::{DEFAULT_POLL_SECS, FormatSelection, PlayerResponse};
 use crate::util::sleep_wall_clock;
 use crate::video_info::Extractor;
 use crate::{log, log_debug, log_error, log_general, log_warn};
@@ -36,6 +36,30 @@ impl Extractor {
             self.members_only = self.opts.members_only;
             self.video_id.clear();
         }
+    }
+
+    /// Seconds between checks while waiting on a channel (`-r`) for a stream;
+    /// `None` otherwise.
+    pub(in crate::video_info) fn channel_wait_secs(&self) -> Option<u64> {
+        if self.in_progress {
+            return None;
+        }
+        self.channel_url.as_ref().and(self.retry_secs)
+    }
+
+    /// Passes over the stream `/live` showed and checks the channel again.
+    pub(in crate::video_info) async fn skip_channel_stream(
+        &mut self,
+        secs: u64,
+        probe_head: bool,
+    ) -> Option<FormatSelection> {
+        self.channel_skip_ids.insert(self.video_id.clone());
+        self.reset_to_channel();
+        if !sleep_wall_clock(&self.cancel, Duration::from_secs(secs)).await {
+            return None;
+        }
+        // A skipped stream stays skipped, so this recurses once per stream at most.
+        Box::pin(self.get_video_info_player_response(probe_head)).await
     }
 
     /// Waits one poll interval on an idle channel, asking for quality ahead on

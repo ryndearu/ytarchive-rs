@@ -138,8 +138,15 @@ pub(super) async fn download(
                         if interrupt.is_set() {
                             return interrupt.cancel_code();
                         }
-                        log_error!("Got an error when re-grabbing video info after the delay period elapsed. Exiting.");
-                        return 1;
+                        // The URLs from before the delay usually work for hours.
+                        if extractor.transient_failure {
+                            log_warn!("Couldn't re-grab video info after the delay; continuing with the earlier URLs.");
+                        } else {
+                            log_error!(
+                                "Got an error when re-grabbing video info after the delay period elapsed. Exiting."
+                            );
+                            return 1;
+                        }
                     }
                 }
             }

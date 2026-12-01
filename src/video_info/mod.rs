@@ -14,18 +14,17 @@ use std::time::{Duration, Instant, SystemTime};
 
 use tokio_util::sync::CancellationToken;
 
-use self::wait::{WaitChoice, parse_poll_secs, parse_wait_choice, sleep_until_unix};
+use self::wait::sleep_until_unix;
 use crate::error::Error;
 use crate::formats::{self, UrlMap};
 use crate::http::Http;
 use crate::input_url::InputUrl;
-use crate::prompt::{self, get_user_input};
 use crate::stream_meta::{apply_metadata, default_metadata, format_info_from_player_response, local_timestamp};
 use crate::types::{
     Action, DEFAULT_POLL_SECS, DEFAULT_TARGET_DURATION_SECS, FormatInfo, FormatSelection, LiveStatus, MetaInfo,
     Options, VideoCodec, new_format_info,
 };
-use crate::util::{clock_now, elapsed_at_least, sleep_wall_clock};
+use crate::util::{clock_now, elapsed_at_least};
 use crate::{log_debug, log_error, log_general, log_warn, ytdlp};
 
 /// Minimum time between two extractions; little changes faster than this.
@@ -256,7 +255,23 @@ impl Extractor {
                 self.transient_failure = ytdlp_mode::is_transient_error(&error);
                 // The watch page can still say playable (cached) after yt-dlp
                 // already sees the stream private or removed.
-                if self.in_progress && ytdlp::is_permanent_error(&error) {
+                if let Some(secs) = self.channel_wait_secs()
+                    && ytdlp::is_permanent_error(&error)
+                {
+                    log_general!(
+                        "The stream on the channel ({}) can't be downloaded ({error}); continuing to check the channel.",
+                        self.video_id
+                    );
+                    return self.skip_channel_stream(secs, probe_head).await;
+                }
+                if ytdlp::is_ended_error(&error) {
+                    if self.in_progress {
+                        log_debug!("yt-dlp says the stream ended: {error}");
+                        self.live = false;
+                    } else {
+                        log_general!("{ENDED_MESSAGE}");
+                    }
+                } else if self.in_progress && ytdlp::is_permanent_error(&error) {
                     log_warn!("yt-dlp says the stream can no longer be downloaded: {error}");
                     self.live = false;
                     self.unavailable = true;
@@ -276,7 +291,8 @@ impl Extractor {
         }
         // A cached watch page can still say live after yt-dlp sees the
         // stream ended.
-        let live_now = details.is_live_now && !matches!(info.live_status, LiveStatus::PostLive | LiveStatus::WasLive);
+        let live_now = details.is_live_now
+            && !matches!(info.live_status, LiveStatus::PostLive | LiveStatus::WasLive | LiveStatus::NotLive);
         if !live_now && details.is_live_now {
             log_debug!("The watch page says live, but yt-dlp says {:?}", info.live_status);
             if self.in_progress {
@@ -285,19 +301,12 @@ impl Extractor {
         }
         if !self.in_progress && !live_now && info.urls.is_empty() {
             // Waiting on a channel: /live still showed a stream that ended.
-            if let (Some(_), Some(secs)) = (&self.channel_url, self.retry_secs) {
+            if let Some(secs) = self.channel_wait_secs() {
                 log_general!(
                     "The stream on the channel ({}) has ended; continuing to check the channel.",
                     self.video_id
                 );
-                self.channel_skip_ids.insert(self.video_id.clone());
-                self.reset_to_channel();
-                if !sleep_wall_clock(&self.cancel, Duration::from_secs(secs)).await {
-                    return None;
-                }
-                // Each ended stream is skipped from now on, so this recurses
-                // once per stream at most.
-                return Box::pin(self.get_video_info_player_response(probe_head)).await;
+                return self.skip_channel_stream(secs, probe_head).await;
             }
             log_general!("{ENDED_MESSAGE}");
             return None;
@@ -306,7 +315,15 @@ impl Extractor {
             log_general!("Stream started at time {}", local_timestamp(&details.start_timestamp));
         }
 
-        let sel = self.select(&info.urls).await?;
+        let Some(sel) = self.select(&info.urls).await else {
+            if let Some(secs) = self.channel_wait_secs()
+                && !self.cancel.is_cancelled()
+            {
+                log_general!("Continuing to check the channel.");
+                return self.skip_channel_stream(secs, probe_head).await;
+            }
+            return None;
+        };
         if !self.in_progress {
             self.format_info = format_info_from_player_response(&player_response);
             self.metadata = apply_metadata(&default_metadata(&self.opts.metadata_overrides), &self.format_info);
@@ -351,50 +368,5 @@ impl Extractor {
                 None
             }
         }
-    }
-
-    /// Asks whether to wait for the scheduled time, poll, or give up.
-    async fn ask_wait_for_stream(&mut self) -> bool {
-        prompt::explain(
-            "This stream is likely a future scheduled livestream.\n\
-             Would you like to wait for the scheduled start time, poll until it starts, or not wait?",
-        );
-        let answer = get_user_input("1) wait  2) poll  3) no (default 3): ").await;
-        match parse_wait_choice(&answer) {
-            WaitChoice::Wait => {
-                self.wait = Action::Do;
-                true
-            }
-            WaitChoice::Poll => {
-                let secs =
-                    get_user_input(&format!("Input poll interval in seconds (minimum {DEFAULT_POLL_SECS}): ")).await;
-                self.retry_secs = Some(parse_poll_secs(&secs));
-                true
-            }
-            WaitChoice::No => false,
-        }
-    }
-
-    /// How long to wait before checking an upcoming stream again (yt-dlp
-    /// mode). `None` = don't wait.
-    async fn upcoming_wait_interval(&mut self, start_unix: Option<i64>) -> Option<Duration> {
-        if self.wait == Action::DoNot {
-            // As the watch-page path says it.
-            log_error!("Stream has not started, and you have opted not to wait.");
-            return None;
-        }
-        if let Some(seconds) = self.retry_secs {
-            return Some(Duration::from_secs(seconds));
-        }
-        if self.wait == Action::Ask {
-            if !self.ask_wait_for_stream().await {
-                return None;
-            }
-            if let Some(seconds) = self.retry_secs {
-                return Some(Duration::from_secs(seconds));
-            }
-        }
-        let until_start = start_unix.map(|time| time - chrono::Utc::now().timestamp()).filter(|seconds| *seconds > 0);
-        Some(Duration::from_secs(until_start.map_or(DEFAULT_POLL_SECS, |seconds| seconds as u64)))
     }
 }

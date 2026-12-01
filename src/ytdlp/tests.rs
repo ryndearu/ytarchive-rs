@@ -21,7 +21,7 @@ fn args() {
     };
     let args = build_args(&opts, "https://youtu.be/x", true);
     assert_eq!(
-        &args[..19],
+        &args[..20],
         [
             "--encoding",
             "utf-8",
@@ -33,6 +33,7 @@ fn args() {
             "--no-flat-playlist",
             "--no-wait-for-video",
             "--no-exec",
+            "--no-write-comments",
             "--no-cookies-from-browser",
             "--cookies",
             "c.txt",
@@ -47,7 +48,7 @@ fn args() {
     assert_eq!(&args[args.len() - 2..], ["--", "https://youtu.be/x"]);
     assert!(!build_args(&Options::default(), "u", false).contains(&"--ignore-no-formats-error".to_string()));
     let repaired = Options { ytdlp_cookies_file: Some("fixed.txt".into()), ..opts };
-    assert_eq!(&build_args(&repaired, "u", false)[11..13], ["--cookies", "fixed.txt"]);
+    assert_eq!(&build_args(&repaired, "u", false)[12..14], ["--cookies", "fixed.txt"]);
     let v4 = Options { ip_version: IpVersion::V4, ..Options::default() };
     assert!(build_args(&v4, "u", false).contains(&"--force-ipv4".to_string()));
     let v6 = Options { ip_version: IpVersion::V6, ..Options::default() };
@@ -187,7 +188,10 @@ fn permanent_errors() {
     ];
     for (message, permanent) in cases {
         assert_eq!(is_permanent_error(&Error::Ytdlp(message.into())), permanent, "{message}");
+        assert!(!is_ended_error(&Error::Ytdlp(message.into())), "{message}");
     }
+    let ended = Error::Ytdlp("ERROR: [youtube] x: This live event has ended.".into());
+    assert!(is_permanent_error(&ended) && is_ended_error(&ended), "an ended stream isn't retried, nor private");
 }
 
 /// Hits YouTube. Run with `cargo test -- --ignored live_extraction`.

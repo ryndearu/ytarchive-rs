@@ -90,6 +90,11 @@ impl Session {
         }
         let info = match info {
             Ok(info) => info,
+            Err(error) if ytdlp::is_ended_error(&error) => {
+                log_debug!("Scheduled URL refresh: the stream ended: {error}");
+                self.live.store(false, Ordering::Relaxed);
+                return true;
+            }
             Err(error) if ytdlp::is_permanent_error(&error) => {
                 log_warn!("Scheduled URL refresh: the stream can no longer be downloaded: {error}");
                 self.live.store(false, Ordering::Relaxed);

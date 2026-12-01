@@ -145,6 +145,11 @@ pub fn is_permanent_error(error: &Error) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
+/// A permanent error that means the stream ended, not that it went private.
+pub fn is_ended_error(error: &Error) -> bool {
+    matches!(error, Error::Ytdlp(message) if message.to_ascii_lowercase().contains("this live event has ended"))
+}
+
 /// Runs yt-dlp up to `attempts` times, 2s apart, until its output parses.
 /// Stops early on cancel, spawn errors, or errors a retry can't fix.
 pub async fn run_with_retry(

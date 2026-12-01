@@ -1,10 +1,13 @@
-//! Waiting for a scheduled stream: the wall-clock sleep and the prompt answers.
+//! Waiting for a scheduled stream: the wall-clock sleep and the prompts.
 
 use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use crate::types::DEFAULT_POLL_SECS;
+use super::Extractor;
+use crate::log_error;
+use crate::prompt::{self, get_user_input};
+use crate::types::{Action, DEFAULT_POLL_SECS};
 use crate::util::sleep_or_cancel;
 
 /// Sleeps until `unix` in chunks of at most 60 s, re-checking the wall clock
@@ -44,5 +47,52 @@ pub(super) fn parse_wait_choice(answer: &str) -> WaitChoice {
         WaitChoice::Poll
     } else {
         WaitChoice::No
+    }
+}
+
+impl Extractor {
+    /// Asks whether to wait for the scheduled time, poll, or give up.
+    pub(super) async fn ask_wait_for_stream(&mut self) -> bool {
+        prompt::explain(
+            "This stream is likely a future scheduled livestream.\n\
+             Would you like to wait for the scheduled start time, poll until it starts, or not wait?",
+        );
+        let answer = get_user_input("1) wait  2) poll  3) no (default 3): ").await;
+        match parse_wait_choice(&answer) {
+            WaitChoice::Wait => {
+                self.wait = Action::Do;
+                true
+            }
+            WaitChoice::Poll => {
+                let secs =
+                    get_user_input(&format!("Input poll interval in seconds (minimum {DEFAULT_POLL_SECS}): ")).await;
+                self.retry_secs = Some(parse_poll_secs(&secs));
+                true
+            }
+            WaitChoice::No => false,
+        }
+    }
+
+    /// How long to wait before checking an upcoming stream again (yt-dlp
+    /// mode). `None` = don't wait.
+    pub(super) async fn upcoming_wait_interval(&mut self, start_unix: Option<i64>) -> Option<Duration> {
+        if self.wait == Action::DoNot {
+            // As the watch-page path says it.
+            log_error!("Stream has not started, and you have opted not to wait.");
+            return None;
+        }
+        if let Some(seconds) = self.retry_secs {
+            return Some(Duration::from_secs(seconds));
+        }
+        if self.wait == Action::Ask {
+            if !self.ask_wait_for_stream().await {
+                return None;
+            }
+            if let Some(seconds) = self.retry_secs {
+                return Some(Duration::from_secs(seconds));
+            }
+        }
+        let until_start = start_unix.map(|time| time - chrono::Utc::now().timestamp()).filter(|seconds| *seconds > 0);
+        Some(Duration::from_secs(until_start.map_or(DEFAULT_POLL_SECS, |seconds| seconds as u64)))
     }
 }
