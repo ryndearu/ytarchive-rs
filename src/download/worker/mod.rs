@@ -60,12 +60,15 @@ impl Dispatch {
             log_debug!("Reached the maximum duration specified by --capture-duration.");
             return Take::Done;
         }
+        // A fragment still in flight can bring a newer head that lifts the
+        // stop or raises `max_seq`, so the other workers wait for it.
+        let ended = |dispatch: &Self| if dispatch.in_flight > 0 { Take::Wait } else { Take::Done };
         if self.stop_from.is_some_and(|stop| self.next >= stop) {
-            return Take::Done;
+            return ended(self);
         }
         if let Some(max) = self.max_seq {
             if !live && self.next >= max {
-                return Take::Done;
+                return ended(self);
             }
             if self.next > max + 1 && self.in_flight > 0 {
                 return Take::Wait;

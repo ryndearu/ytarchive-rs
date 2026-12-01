@@ -91,6 +91,11 @@ impl TsSink {
         Self { file, path: path.to_path_buf(), next_write, wrote_any, pending: BTreeMap::new(), waiting_bytes: 0 }
     }
 
+    /// Only before anything is pushed.
+    pub fn skip_to(&mut self, sequence: u64) {
+        self.next_write = sequence;
+    }
+
     /// Queues `frag` (`None` = given up) and writes everything now in order.
     pub async fn push(&mut self, seq: u64, frag: Option<Fragment>) -> io::Result<Vec<Event>> {
         self.waiting_bytes += memory_bytes(frag.as_ref());

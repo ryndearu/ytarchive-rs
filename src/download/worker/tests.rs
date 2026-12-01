@@ -27,3 +27,17 @@ fn newer_head_lifts_a_stale_stop() {
         assert_eq!(matches!(dispatch.take(false), Take::Seq(102, _)), want_stop.is_none(), "{name}");
     }
 }
+
+/// Past the stop or the head of an ended stream, workers wait while a
+/// fragment that may bring a newer head is in flight, then finish.
+#[test]
+fn ended_waits_for_fragments_in_flight() {
+    for (name, stop_from) in [("stop", Some(101)), ("head", None)] {
+        let mut dispatch = dispatch(101, 101);
+        dispatch.stop_from = stop_from;
+        dispatch.in_flight = 1;
+        assert!(matches!(dispatch.take(false), Take::Wait), "{name}");
+        dispatch.complete(true, None);
+        assert!(matches!(dispatch.take(false), Take::Done), "{name}");
+    }
+}

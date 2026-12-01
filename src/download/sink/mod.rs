@@ -47,6 +47,23 @@ pub struct Opened {
     pub state: DownloadState,
 }
 
+impl Opened {
+    /// Moves a resumed start up to `earliest`, the oldest fragment YouTube
+    /// still serves; older ones would 404 forever while the stream is live.
+    /// A `.ts` download counts the range as skipped. Returns whether it moved.
+    pub fn skip_before(&mut self, earliest: u64) -> bool {
+        if self.cur >= earliest {
+            return false;
+        }
+        if let Sink::Ts(sink) = &mut self.sink {
+            self.state.skipped += earliest - self.cur;
+            sink.skip_to(earliest);
+        }
+        self.cur = earliest;
+        true
+    }
+}
+
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(suffix);
@@ -368,3 +385,6 @@ impl Sink {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

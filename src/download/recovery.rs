@@ -53,9 +53,10 @@ impl Span {
 
     /// Not stored and really missing: the last two before the head of an
     /// ended stream were often never created (see `continue_fragment_download`),
-    /// so they're tried but not required.
-    pub fn missing(&self, stored: &HashSet<u64>) -> Vec<u64> {
-        self.unstored(stored).into_iter().filter(|&sequence| sequence + 2 < self.head).collect()
+    /// so they're tried but not required. While the stream is `live`, every
+    /// one before the head exists.
+    pub fn missing(&self, stored: &HashSet<u64>, live: bool) -> Vec<u64> {
+        self.unstored(stored).into_iter().filter(|&sequence| live || sequence + 2 < self.head).collect()
     }
 }
 
@@ -139,7 +140,7 @@ pub async fn recover(
     let threads = session.opts.threads.max(1);
     let (mut round, mut idle) = (0usize, 0u32);
     loop {
-        let missing = span.missing(stored);
+        let missing = span.missing(stored, false);
         if missing.is_empty() {
             if round > 0 {
                 log_info!("{name}: All missing fragments were recovered");
@@ -229,7 +230,8 @@ mod tests {
         let stored = HashSet::from([2, 3, 5]);
         assert_eq!(span.unstored(&stored), [4, 6, 7, 8, 9]);
         // 8 and 9 are within two of the head: tried, not required.
-        assert_eq!(span.missing(&stored), [4, 6, 7]);
+        assert_eq!(span.missing(&stored, false), [4, 6, 7]);
+        assert_eq!(span.missing(&stored, true), [4, 6, 7, 8, 9], "still live");
         let capped = Span { end: Some(6), ..span };
         assert_eq!(capped.unstored(&stored), [4]);
     }

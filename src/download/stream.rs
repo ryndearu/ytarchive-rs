@@ -110,6 +110,12 @@ fn report(params: &StreamParams, fragments: u64, bytes: u64, max_seq: Option<u64
     }
 }
 
+/// A fragment given up on now was created: the stream hasn't ended or gone
+/// private.
+fn still_live(session: &Session) -> bool {
+    session.is_live() && !session.is_unavailable()
+}
+
 /// Downloads one stream until it ends, is stopped, or fails to store data.
 pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) -> Result<StreamOutcome> {
     let data_type = params.data_type;
@@ -129,7 +135,7 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
         &name,
     )
     .await;
-    let opened = match opened {
+    let mut opened = match opened {
         Ok(opened) => opened,
         Err(error) => {
             log_error!("{name}: Error opening storage for {}: {error}", params.data_file.display());
@@ -137,6 +143,18 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
             return Err(Error::OpenStorage(Box::new(error)));
         }
     };
+    // A kept download's saved URLs may still reach older fragments.
+    if !session.is_unavailable()
+        && let Some(last) = params.last_sq
+    {
+        let from = opened.cur;
+        if opened.skip_before(seekable_start_sq(last, target)) {
+            log_warn!(
+                "{name}: YT only retains the livestream 7 days past for seeking, skipping sequences {from}-{} (latest is {last})",
+                opened.cur - 1
+            );
+        }
+    }
     let mut sink = opened.sink;
     let cur = opened.cur;
     params.state = opened.state;
@@ -257,9 +275,10 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
                     }
                     // Fragments near the head of an ended stream often never
                     // existed; only report real gaps (the same distance as
-                    // `behind_head` in `continue_fragment_download`).
+                    // `behind_head` in `continue_fragment_download`). A live
+                    // stream has them all, as a --capture-duration end shows.
                     let max = lock(&dispatch).max_seq;
-                    if !session.is_stopping() && max.is_none_or(|newest| gap + 2 < newest) {
+                    if !session.is_stopping() && (still_live(&session) || max.is_none_or(|newest| gap + 2 < newest)) {
                         log_warn!("{name}: Fragment {gap} could not be downloaded and was skipped");
                         skipped.push(gap);
                     }
@@ -322,7 +341,7 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
             }
             head = Some(span.head);
             if let Some(stored) = stored {
-                skipped = span.missing(&stored);
+                skipped = span.missing(&stored, still_live(&session));
             }
         }
         if let Err(error) = save_end_async(&session, data_type, database, head).await {
@@ -348,6 +367,8 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
         }
     };
     skipped.sort_unstable();
+    // Scheduled URL refreshes skip a stream that has ended.
+    session.set_finished(data_type);
     log_debug!("{name} thread closing");
     Ok(StreamOutcome { state: params.state, skipped, retry_until, pending_export })
 }
