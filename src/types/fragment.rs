@@ -1,5 +1,6 @@
 //! Fragment-level data passed between download workers and the writer.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -144,10 +145,14 @@ pub struct FragmentUrl {
 }
 
 impl FragmentUrl {
-    /// URL that takes the sequence as a trailing `&sq=N` query parameter.
-    /// Any existing `sq` parameter is removed.
+    /// URL that takes the sequence as a trailing `&sq=N` query parameter, or
+    /// as an `sq/N` pair at the end of the path for the older
+    /// `/videoplayback/key/value/...` form. Any existing `sq` is removed.
     pub fn with_sq_param(url: &str) -> Self {
         let base = strip_sq_param(url);
+        if let Some((path, query)) = split_path_style(&base) {
+            return Self { prefix: format!("{path}/sq/"), suffix: query };
+        }
         let sep = if base.contains('?') { '&' } else { '?' };
         Self { prefix: format!("{base}{sep}sq="), suffix: String::new() }
     }
@@ -167,13 +172,16 @@ impl FragmentUrl {
     }
 
     /// The URL without any sequence number (useful for HEAD probes).
-    pub fn base(&self) -> &str {
+    pub fn base(&self) -> Cow<'_, str> {
         let part = &self.prefix;
-        part.strip_suffix("&sq=").or_else(|| part.strip_suffix("?sq=")).unwrap_or(part)
+        if let Some(path) = part.strip_suffix("/sq/") {
+            return Cow::Owned(format!("{path}{}", self.suffix));
+        }
+        Cow::Borrowed(part.strip_suffix("&sq=").or_else(|| part.strip_suffix("?sq=")).unwrap_or(part))
     }
 
     pub fn host(&self) -> Option<String> {
-        Url::parse(self.base()).ok().and_then(|url| url.host_str().map(str::to_string))
+        Url::parse(&self.base()).ok().and_then(|url| url.host_str().map(str::to_string))
     }
 
     /// googlevideo URLs meant for fragmented download carry `noclen`
@@ -184,7 +192,7 @@ impl FragmentUrl {
 
     /// When the URL stops working (its `expire` parameter, Unix seconds).
     pub fn expires_at(&self) -> Option<u64> {
-        let url = Url::parse(self.base()).ok()?;
+        let url = Url::parse(&self.base()).ok()?;
         gvideo_param(&url, "expire")?.parse().ok()
     }
 
@@ -214,6 +222,23 @@ pub fn is_fragmented(url: &str) -> bool {
     url.to_ascii_lowercase().find("noclen").is_some_and(|index| index > 0)
 }
 
+/// Splits a `/videoplayback/key/value/...` URL into its path without any
+/// `sq` pair and its query (`?...` or empty). `None` for the query form.
+fn split_path_style(url: &str) -> Option<(String, String)> {
+    let (path, query) = url.split_once('?').map_or((url, String::new()), |(path, query)| (path, format!("?{query}")));
+    let (start, pairs) = path.split_once("/videoplayback/")?;
+    let mut kept = Vec::new();
+    let mut parts = pairs.split('/').filter(|part| !part.is_empty());
+    while let Some(key) = parts.next() {
+        let value = parts.next();
+        if key != "sq" {
+            kept.push(key);
+            kept.extend(value);
+        }
+    }
+    Some((format!("{start}/videoplayback/{}", kept.join("/")), query))
+}
+
 /// Removes every `sq=` query parameter, keeping the rest of the URL as-is.
 fn strip_sq_param(url: &str) -> String {
     let Some((base, query)) = url.split_once('?') else {
@@ -234,6 +259,17 @@ mod tests {
         assert_eq!(url.base(), "https://x.googlevideo.com/videoplayback?itag=140&noclen=1&a=%2F");
         assert_eq!(url.host().as_deref(), Some("x.googlevideo.com"));
         assert!(url.is_fragmented());
+
+        let path_style = "https://x.googlevideo.com/videoplayback/expire/1700000000/itag/299/sq/40/noclen/1?a=b&sq=3";
+        let url = FragmentUrl::with_sq_param(path_style);
+        assert_eq!(
+            url.for_seq(7),
+            "https://x.googlevideo.com/videoplayback/expire/1700000000/itag/299/noclen/1/sq/7?a=b",
+            "path style"
+        );
+        assert_eq!(url.base(), "https://x.googlevideo.com/videoplayback/expire/1700000000/itag/299/noclen/1?a=b");
+        assert_eq!(url.expires_at(), Some(1_700_000_000), "path style");
+        assert!(url.is_fragmented(), "path style");
     }
 
     #[test]

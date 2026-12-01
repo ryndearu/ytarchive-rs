@@ -179,17 +179,26 @@ mod tests {
 
     #[test]
     fn googlevideo_urls() {
-        let raw = "https://rr1---sn-x.googlevideo.com/videoplayback?id=abc.1&itag=299&noclen=1&sq=40&x=%2F";
-        match parse_input_url(raw).unwrap() {
-            InputUrl::GoogleVideo { id, itag, url } => {
-                assert_eq!(id, "abc");
-                assert_eq!(itag, 299);
-                assert_eq!(
-                    url.for_seq(1),
-                    "https://rr1---sn-x.googlevideo.com/videoplayback?id=abc.1&itag=299&noclen=1&x=%2F&sq=1"
-                );
+        let cases = [
+            (
+                "query",
+                "https://rr1---sn-x.googlevideo.com/videoplayback?id=abc.1&itag=299&noclen=1&sq=40&x=%2F",
+                "https://rr1---sn-x.googlevideo.com/videoplayback?id=abc.1&itag=299&noclen=1&x=%2F&sq=1",
+            ),
+            (
+                "path",
+                "https://rr1---sn-x.googlevideo.com/videoplayback/id/abc.1/itag/299/noclen/1/sq/40",
+                "https://rr1---sn-x.googlevideo.com/videoplayback/id/abc.1/itag/299/noclen/1/sq/1",
+            ),
+        ];
+        for (name, raw, first) in cases {
+            match parse_input_url(raw).unwrap() {
+                InputUrl::GoogleVideo { id, itag, url } => {
+                    assert_eq!((id.as_str(), itag), ("abc", 299), "{name}");
+                    assert_eq!(url.for_seq(1), first, "{name}");
+                }
+                other => panic!("{name}: {other:?}"),
             }
-            other => panic!("{other:?}"),
         }
     }
 

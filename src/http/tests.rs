@@ -86,13 +86,17 @@ fn default_consent_cookie_only_without_consent_or_sign_in() {
 async fn logged_request_errors_leave_out_the_signature_and_ip() {
     // Nothing listens once the listener is dropped, so the request fails.
     let port = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
-    let url = format!("http://127.0.0.1:{port}/videoplayback?ip=203.0.113.9&sig=SECRET&sq=5");
-    let error = reqwest::Client::new().get(&url).send().await.unwrap_err();
-    assert!(error.to_string().contains("SECRET"));
+    for (name, url) in [
+        ("query", format!("http://127.0.0.1:{port}/videoplayback?ip=203.0.113.9&sig=SECRET&sq=5")),
+        ("path", format!("http://127.0.0.1:{port}/videoplayback/ip/203.0.113.9/sig/SECRET/sq/5")),
+    ] {
+        let error = reqwest::Client::new().get(&url).send().await.unwrap_err();
+        assert!(error.to_string().contains("SECRET"), "{name}");
 
-    let logged = without_query(error).to_string();
-    assert!(logged.contains("/videoplayback"), "{logged}");
-    assert!(!logged.contains("SECRET") && !logged.contains("203.0.113.9"), "{logged}");
+        let logged = without_query(error).to_string();
+        assert!(logged.contains("/videoplayback"), "{name}: {logged}");
+        assert!(!logged.contains("SECRET") && !logged.contains("203.0.113.9"), "{name}: {logged}");
+    }
 }
 
 #[test]
@@ -101,6 +105,11 @@ fn redacts_urls_and_sensitive_ytdlp_args() {
         redact_url_for_log("https://rr1---sn-x.googlevideo.com/videoplayback?itag=140&ip=1.2.3.4&sig=SECRET"),
         "https://rr1---sn-x.googlevideo.com/videoplayback"
     );
+    assert_eq!(
+        redact_url_for_log("https://rr1---sn-x.googlevideo.com/videoplayback/ip/1.2.3.4/sig/SECRET"),
+        "https://rr1---sn-x.googlevideo.com/videoplayback"
+    );
+    assert_eq!(redact_query("https://x/videoplayback/ip/1.2.3.4?sig=1"), "https://x/videoplayback");
     assert_eq!(
         redact_url_for_log("https://www.youtube.com/watch?v=abc123&si=tracking"),
         "https://www.youtube.com/watch?v=abc123"

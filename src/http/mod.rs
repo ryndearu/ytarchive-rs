@@ -141,18 +141,28 @@ fn needs_default_consent(cookies: &CookieSet) -> bool {
     })
 }
 
-/// Drops the query string from a request error, which for googlevideo URLs
-/// holds the signature and the user's IP address.
 /// A status worth retrying later: a timeout, rate limit, or server error.
 pub fn is_transient_status(status: u16) -> bool {
     status == 408 || status == 429 || status >= 500
 }
 
+/// Drops the query string from a request error, which for googlevideo URLs
+/// holds the signature and the user's IP address (in the path, for the
+/// `/videoplayback/key/value/...` form).
 pub fn without_query(mut error: reqwest::Error) -> reqwest::Error {
     if let Some(url) = error.url_mut() {
         url.set_query(None);
+        let path = redact_videoplayback_path(url.path()).to_string();
+        url.set_path(&path);
     }
     error
+}
+
+/// Cuts a path after `/videoplayback`, where path-style googlevideo URLs keep
+/// their parameters.
+fn redact_videoplayback_path(path: &str) -> &str {
+    const MARKER: &str = "/videoplayback/";
+    path.find(MARKER).and_then(|at| path.get(..at + MARKER.len() - 1)).unwrap_or(path)
 }
 
 /// Clears embedded credentials from a proxy URL before logging it.
@@ -186,6 +196,8 @@ pub fn redact_url_for_log(raw: &str) -> String {
         }
     } else {
         url.set_query(None);
+        let path = redact_videoplayback_path(url.path()).to_string();
+        url.set_path(&path);
     }
     url.to_string()
 }
@@ -284,7 +296,7 @@ pub fn redact_proxy_args(args: &[String]) -> Vec<String> {
 
 /// Drops the query string, which for googlevideo URLs carries signatures and IPs.
 fn redact_query(url: &str) -> String {
-    url.split_once('?').map_or(url, |(base, _)| base).to_string()
+    redact_videoplayback_path(url.split_once('?').map_or(url, |(base, _)| base)).to_string()
 }
 
 /// For a URL `Url` can't parse: drops `user:pass@` by hand.
