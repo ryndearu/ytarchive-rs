@@ -132,6 +132,10 @@ pub fn is_permanent_error(error: &Error) -> bool {
     let lower = message.to_ascii_lowercase();
     [
         "private video",
+        "this video is private",
+        "requires payment to watch",
+        "blocked it in your country",
+        "on copyright grounds",
         "video unavailable",
         "available to this channel's members",
         "members-only content",

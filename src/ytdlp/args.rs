@@ -23,6 +23,7 @@ pub fn build_args(opts: &Options, url: &str, ignore_no_formats: bool) -> Vec<Str
         "--live-from-start".into(),
         "--no-download-archive".into(),
         "--no-match-filters".into(),
+        "--no-break-match-filters".into(),
         "--no-flat-playlist".into(),
         "--no-wait-for-video".into(),
         "--no-exec".into(),

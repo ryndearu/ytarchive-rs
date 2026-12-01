@@ -152,6 +152,10 @@ fn classifies_transient_ytdlp_errors() {
         ("IncompleteRead(1024 bytes read)", true),
         ("HTTP Error 503: Service Unavailable", true),
         ("no JSON in yt-dlp output", true),
+        ("Could not resolve host: www.youtube.com", true),
+        ("Max retries exceeded with url: /watch", true),
+        ("Sign in to confirm you're not a bot", true),
+        ("Sign in to confirm your age", false),
         ("Private video. Sign in if you've been granted access", false),
         ("Video unavailable", false),
     ];

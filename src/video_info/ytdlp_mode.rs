@@ -26,6 +26,13 @@ pub(super) fn is_transient_error(error: &Error) -> bool {
             [
                 "timed out",
                 "unable to download webpage",
+                "unable to download api page",
+                "could not resolve host",
+                "max retries exceeded",
+                "host is unreachable",
+                "broken pipe",
+                // A bot check passes after a while.
+                "not a bot",
                 "failed to resolve",
                 "temporary failure in name resolution",
                 "connection refused",

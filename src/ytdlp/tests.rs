@@ -21,7 +21,7 @@ fn args() {
     };
     let args = build_args(&opts, "https://youtu.be/x", true);
     assert_eq!(
-        &args[..20],
+        &args[..21],
         [
             "--encoding",
             "utf-8",
@@ -30,6 +30,7 @@ fn args() {
             "--live-from-start",
             "--no-download-archive",
             "--no-match-filters",
+            "--no-break-match-filters",
             "--no-flat-playlist",
             "--no-wait-for-video",
             "--no-exec",
@@ -48,7 +49,7 @@ fn args() {
     assert_eq!(&args[args.len() - 2..], ["--", "https://youtu.be/x"]);
     assert!(!build_args(&Options::default(), "u", false).contains(&"--ignore-no-formats-error".to_string()));
     let repaired = Options { ytdlp_cookies_file: Some("fixed.txt".into()), ..opts };
-    assert_eq!(&build_args(&repaired, "u", false)[12..14], ["--cookies", "fixed.txt"]);
+    assert_eq!(&build_args(&repaired, "u", false)[13..15], ["--cookies", "fixed.txt"]);
     let v4 = Options { ip_version: IpVersion::V4, ..Options::default() };
     assert!(build_args(&v4, "u", false).contains(&"--force-ipv4".to_string()));
     let v6 = Options { ip_version: IpVersion::V6, ..Options::default() };
@@ -183,6 +184,9 @@ fn permanent_errors() {
         ("ERROR: [youtube] x: The uploader has not made this video available in your country", true),
         ("ERROR: [youtube] x: Sign in to confirm your age. This video may be inappropriate for some users.", true),
         ("ERROR: [youtube] x: This video is no longer available due to a copyright claim by y", true),
+        ("ERROR: [youtube] x: This video is private", true),
+        ("ERROR: [youtube] x: This video requires payment to watch", true),
+        ("ERROR: [youtube] x: The uploader has blocked it in your country on copyright grounds", true),
         ("ERROR: [youtube] x: Unable to download webpage: timed out", false),
         ("ERROR: [youtube] x: HTTP Error 503: Service Unavailable", false),
     ];
