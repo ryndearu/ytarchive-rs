@@ -229,14 +229,18 @@ impl Extractor {
                 return Outcome::NotUsable;
             }
 
-            let (author, title) = (details.author.clone(), details.title.clone());
-            self.print_info(&author, &title);
-
+            // /live falls back to a stream /streams passed over. Reloading its
+            // watch page would only skip it again, and restart the countdown
+            // of a temporary skip.
+            let skipped = self.is_channel && skips.contains(&details.video_id);
+            if skipped {
+                log_debug!("/live shows {}, which is being skipped; checking the channel again", details.video_id);
+            }
             let status = player_response.playability_status.status.as_str();
             let streamability = &player_response.playability_status.live_streamability.live_streamability_renderer;
             let broadcast = &player_response.microformat.player_microformat_renderer.live_broadcast_details;
             let not_live = streamability.video_id.is_empty() && !details.is_live_content;
-            if wait_on_channel && self.report_channel_unusable(&player_response, not_live) {
+            if wait_on_channel && (skipped || self.report_channel_unusable(&player_response, not_live)) {
                 if !self
                     .reset_and_wait_on_channel(&mut wait_state.live_waited, &mut wait_state.retry_count, newlines)
                     .await
@@ -245,6 +249,8 @@ impl Extractor {
                 }
                 continue;
             }
+            let (author, title) = (details.author.clone(), details.title.clone());
+            self.print_info(&author, &title);
             if not_live {
                 if self.live {
                     self.live = false;
@@ -331,7 +337,13 @@ impl Extractor {
                     if wait_state.secs_late > 0 {
                         log::finish_inline();
                     }
-                    log_error!("Unknown playability status: {other}");
+                    // LOGIN_REQUIRED (a bot check), AGE_CHECK_REQUIRED, and the like.
+                    let reason = &player_response.playability_status.reason;
+                    if reason.is_empty() {
+                        log_error!("Unknown playability status: {other}");
+                    } else {
+                        log_error!("Playability status: {other}. Reason: {reason}");
+                    }
                     if self.in_progress {
                         self.live = false;
                         self.unavailable = true;

@@ -22,11 +22,11 @@ use crate::input_url::InputUrl;
 use crate::prompt::{self, get_user_input};
 use crate::stream_meta::{apply_metadata, default_metadata, format_info_from_player_response, local_timestamp};
 use crate::types::{
-    Action, DEFAULT_POLL_SECS, DEFAULT_TARGET_DURATION_SECS, FormatInfo, FormatSelection, MetaInfo, Options,
-    VideoCodec, new_format_info,
+    Action, DEFAULT_POLL_SECS, DEFAULT_TARGET_DURATION_SECS, FormatInfo, FormatSelection, LiveStatus, MetaInfo,
+    Options, VideoCodec, new_format_info,
 };
 use crate::util::{clock_now, elapsed_at_least};
-use crate::{log_error, log_general, log_warn, ytdlp};
+use crate::{log_debug, log_error, log_general, log_warn, ytdlp};
 
 /// Minimum time between two extractions; little changes faster than this.
 const MIN_UPDATE_INTERVAL: Duration = Duration::from_secs(DEFAULT_POLL_SECS);
@@ -266,7 +266,16 @@ impl Extractor {
         if info.target_duration > 0 {
             self.target_duration = info.target_duration;
         }
-        if !self.in_progress && !details.is_live_now && info.urls.is_empty() {
+        // A cached watch page can still say live after yt-dlp sees the
+        // stream ended.
+        let live_now = details.is_live_now && !matches!(info.live_status, LiveStatus::PostLive | LiveStatus::WasLive);
+        if !live_now && details.is_live_now {
+            log_debug!("The watch page says live, but yt-dlp says {:?}", info.live_status);
+            if self.in_progress {
+                self.live = false;
+            }
+        }
+        if !self.in_progress && !live_now && info.urls.is_empty() {
             log_general!("{ENDED_MESSAGE}");
             return None;
         }
@@ -281,7 +290,7 @@ impl Extractor {
             }
             self.in_progress = true;
         }
-        self.live = details.is_live_now;
+        self.live = live_now;
         Some(sel)
     }
 

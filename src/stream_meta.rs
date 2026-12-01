@@ -63,7 +63,11 @@ pub fn format_info_from_player_response(sample_response: &PlayerResponse) -> For
     // "2026-11-07T01:02:03+00:00" -> date 20261107, time 010203
     let start_digits = digits(start);
     let start_date = start_digits.get(..8).unwrap_or("").to_string();
-    set_date_parts(&mut format_info, &start_date);
+    let publish_date = digits(&pmfr.publish_date).get(..8).unwrap_or("").to_string();
+    // Without a start time (not started yet), the date comes from the
+    // publish date, as with yt-dlp's upload date.
+    let upload_date = if start_date.is_empty() { publish_date.clone() } else { start_date.clone() };
+    set_date_parts(&mut format_info, &upload_date);
     if let Some(time) = start_digits.get(8..14) {
         set_time_parts(&mut format_info, time);
     }
@@ -73,9 +77,9 @@ pub fn format_info_from_player_response(sample_response: &PlayerResponse) -> For
     format_info.insert("title".into(), details.title.trim().into());
     format_info.insert("channel_id".into(), details.channel_id.clone());
     format_info.insert("channel".into(), details.author.clone());
-    format_info.insert("upload_date".into(), start_date.clone());
+    format_info.insert("upload_date".into(), upload_date);
     format_info.insert("start_date".into(), start_date);
-    format_info.insert("publish_date".into(), digits(&pmfr.publish_date).get(..8).unwrap_or("").into());
+    format_info.insert("publish_date".into(), publish_date);
     format_info.insert("description".into(), details.short_description.trim().into());
     format_info
 }
@@ -104,9 +108,9 @@ pub fn format_info_from_ytdlp(info: &YtdlpExtraction, page_url: &str) -> FormatI
     // yt-dlp can leave upload_date null for a live stream; the watch-page
     // path uses the start date as well.
     let upload_date = if info.upload_date.is_empty() { start_date.clone() } else { info.upload_date.clone() };
-    format_info.insert("upload_date".into(), upload_date);
+    format_info.insert("upload_date".into(), upload_date.clone());
     format_info.insert("start_date".into(), start_date);
-    format_info.insert("publish_date".into(), info.upload_date.clone());
+    format_info.insert("publish_date".into(), upload_date);
     format_info.insert("description".into(), info.description.trim().into());
     format_info
 }
@@ -164,6 +168,13 @@ mod tests {
         let format_info = format_info_from_player_response(&PlayerResponse::default());
         assert_eq!(format_info["upload_date"], "");
         assert_eq!(format_info["start_time"], "");
+
+        // Not started: the publish date stands in.
+        let mut not_started = sample_response();
+        not_started.microformat.player_microformat_renderer.live_broadcast_details.start_timestamp.clear();
+        let format_info = format_info_from_player_response(&not_started);
+        assert_eq!((format_info["upload_date"].as_str(), format_info["start_date"].as_str()), ("20261106", ""));
+        assert_eq!(format_info["year"], "2026");
     }
 
     #[test]
@@ -184,7 +195,11 @@ mod tests {
 
         // No upload date: the start date stands in for it.
         let no_upload = YtdlpExtraction { upload_date: String::new(), ..info.clone() };
-        assert_eq!(format_info_from_ytdlp(&no_upload, "")["upload_date"], "20251107");
+        let format_info = format_info_from_ytdlp(&no_upload, "");
+        assert_eq!(
+            (format_info["upload_date"].as_str(), format_info["publish_date"].as_str()),
+            ("20251107", "20251107")
+        );
 
         // No start time: the date parts come from the upload date.
         let format_info = format_info_from_ytdlp(&YtdlpExtraction { start_unix: None, ..info }, "");

@@ -249,8 +249,6 @@ impl Extractor {
                 continue;
             }
 
-            self.print_info(&info.channel, &info.title);
-
             // /live can still show the stream that just ended; wait for the
             // next one instead.
             if waiting_on_channel
@@ -272,6 +270,7 @@ impl Extractor {
                 }
                 continue;
             }
+            self.print_info(&info.channel, &info.title);
 
             if info.urls.is_empty() {
                 match info.live_status {

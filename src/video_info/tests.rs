@@ -128,7 +128,8 @@ async fn channel_wait_returns_to_live_when_the_found_stream_is_unusable() {
         let paths = seen.lock().unwrap().clone();
         let count = |wanted: &str| paths.iter().filter(|path| *path == wanted).count();
         assert!(count("/@chan/live") > vid1_hits, "case {case}: {paths:?}");
-        assert_eq!(count("/watch?v=vid1"), vid1_hits, "case {case}: {paths:?}");
+        // A skipped stream /live still shows isn't reloaded.
+        assert_eq!(count("/watch?v=vid1"), 1, "case {case}: {paths:?}");
         if let Some(reason) = reported {
             assert_eq!(extractor.reported_unusable, HashSet::from([("vid1".into(), reason.into())]), "case {case}");
             // /streams then offers the next live stream instead; for a while

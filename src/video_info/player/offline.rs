@@ -77,9 +77,14 @@ impl Extractor {
         let Ok(scheduled) = scheduled else {
             log_warn!("Failed to get stream start time. Falling back to polling.");
             self.retry_secs = Some(DEFAULT_POLL_SECS);
+            // Already announced; later polls go through the branch above.
+            state.first_wait = false;
             if !sleep_wall_clock(&self.cancel, POLL).await {
                 return OfflineStep::Return(Outcome::NotUsable);
             }
+            state.live_waited += DEFAULT_POLL_SECS;
+            state.retry_count += 1;
+            log::retry_status(state.retry_count, state.live_waited, state.newlines);
             return OfflineStep::Continue;
         };
 
