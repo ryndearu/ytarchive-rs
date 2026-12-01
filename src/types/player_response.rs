@@ -199,7 +199,96 @@ pub struct RichItemRenderer {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RichItemContent {
+    /// The older layout; YouTube now sends `lockup_view_model` instead.
     pub video_renderer: VideoRenderer,
+    pub lockup_view_model: LockupViewModel,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LockupViewModel {
+    pub content_id: String,
+    pub content_image: LockupImage,
+    pub metadata: LockupMetadata,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LockupImage {
+    pub thumbnail_view_model: ThumbnailViewModel,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ThumbnailViewModel {
+    pub overlays: Vec<ThumbnailViewOverlay>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ThumbnailViewOverlay {
+    pub thumbnail_bottom_overlay_view_model: BottomOverlay,
+    pub thumbnail_overlay_badge_view_model: OverlayBadges,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct BottomOverlay {
+    pub badges: Vec<ThumbnailBadge>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OverlayBadges {
+    pub thumbnail_badges: Vec<ThumbnailBadge>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ThumbnailBadge {
+    pub thumbnail_badge_view_model: BadgeStyle,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LockupMetadata {
+    pub lockup_metadata_view_model: LockupMetadataViewModel,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct LockupMetadataViewModel {
+    pub metadata: LockupMetadataContent,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LockupMetadataContent {
+    pub content_metadata_view_model: ContentMetadataViewModel,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ContentMetadataViewModel {
+    pub metadata_rows: Vec<MetadataRow>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct MetadataRow {
+    pub badges: Vec<MetadataBadge>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MetadataBadge {
+    pub badge_view_model: BadgeStyle,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BadgeStyle {
+    pub badge_style: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

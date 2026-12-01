@@ -18,7 +18,7 @@ pub use options::{
     Action, BEST_CODEC_ORDER, IpVersion, LogLevel, Options, StorageMode, VideoCodec, complete_codec_order,
     parse_codec_list,
 };
-pub use player_response::{PlayerResponse, YtInitialData};
+pub use player_response::{PlayerResponse, RichItemContent, YtInitialData};
 
 pub const AUDIO_ITAG: u32 = 140;
 pub const DEFAULT_FILENAME_FORMAT: &str = "%(title)s-%(id)s";

@@ -53,6 +53,7 @@ Based on [dreammu/ytarchive](https://github.com/dreammu/ytarchive) at `010de44` 
 - Pages are requested with brotli as well as gzip, which about halves their transfer (Go: gzip only).
 - A failed fragment request's error body (up to 8 KiB) is read before retrying, so an HTTP/1.1 connection (some proxies) is reused instead of reopened. Go closed it.
 - With one thread, up to 8 downloaded fragments can wait for storage (Go: 2), so a slow disk write doesn't stop downloading.
+- The `/streams` tab is read in YouTube's current layout (`lockupViewModel`) as well as the old one. Go read only the old one, so it always fell back to `/live`.
 - A stream found on a channel's `/streams` tab is read from its watch page once. Go fetched that page a second time.
 - **Backoff on server trouble:** after a connection error, a 5xx, a 429, or a 408, the wait doubles per consecutive failure, up to 15 seconds or the fragment duration if longer. `Retry-After` is followed up to 60 seconds. Go always waited one fragment duration. 404s, empty responses, and 403s still wait one duration.
 - **Fragments that never download are skipped.** Go retried a live fragment for as long as the stream was live, holding back everything after it. The port gives up once its tries (`--retry-frags`) have run out 4 times while at least 30 other fragments downloaded. During an outage, and with `--retry-frags 0` (until a `--capture-duration` reaches its end), retries are unlimited.
