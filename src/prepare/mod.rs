@@ -73,6 +73,7 @@ pub async fn prepare(
         };
         let mut format_info = new_format_info();
         format_info.insert("id".into(), id.clone());
+        format_info.insert("url".into(), input.page_url());
         // No page to take defaults from: only what the user gave.
         let overrides: MetaInfo = opts.metadata_overrides.iter().cloned().collect();
         let metadata = apply_metadata(&overrides, &format_info);

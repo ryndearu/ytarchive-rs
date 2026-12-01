@@ -127,7 +127,7 @@ fn style(at: LogLevel, general: bool) -> (Option<&'static str>, &'static str) {
     }
 }
 
-/// Builds the line without the timestamp; split out for testing.
+/// Builds the line without the timestamp.
 fn format_line_styled(at: LogLevel, general: bool, msg: &str, color_on: bool, clear_line: bool) -> String {
     let clear = if clear_line { "\x1b[K" } else { "" };
     match style(at, general) {

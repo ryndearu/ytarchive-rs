@@ -99,6 +99,15 @@ pub(super) fn split_ytdlp_opts(input: &str) -> Result<Vec<String>> {
 const GO_SHORT_ALIASES: &[(&str, &str)] =
     &[("td", "temporary-dir"), ("dp", "directory-permissions"), ("fp", "file-permissions")];
 
+/// A boolean as Go's `strconv.ParseBool` reads it.
+fn go_bool(value: &str) -> Option<bool> {
+    match value {
+        "1" | "t" | "T" | "true" | "TRUE" | "True" => Some(true),
+        "0" | "f" | "F" | "false" | "FALSE" | "False" => Some(false),
+        _ => None,
+    }
+}
+
 /// Rewrites Go-style single-dash long options (`-threads 4`, `-td DIR`) to
 /// `--flag` so clap accepts them. Values following a value-taking flag are
 /// left untouched.
@@ -171,7 +180,19 @@ where
             (None, None)
         };
 
-        let final_arg = rewritten.unwrap_or_else(|| text.to_string());
+        let mut final_arg = rewritten.unwrap_or_else(|| text.to_string());
+        // Go's flag package takes `-mkv=true` and `-mkv=false`; clap takes
+        // neither, so the first becomes the bare flag and the second is dropped.
+        if let Some(name) = &name
+            && long_takes_value.get(name) == Some(&false)
+            && let Some((flag, value)) = final_arg.split_once('=')
+        {
+            match go_bool(value) {
+                Some(true) => final_arg = flag.to_string(),
+                Some(false) => continue,
+                None => {}
+            }
+        }
         if let Some(name) = name {
             let has_inline_value = final_arg.contains('=');
             if !has_inline_value && long_takes_value.get(&name).copied().unwrap_or(false) {

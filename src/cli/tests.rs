@@ -21,7 +21,7 @@ fn opts(args: &[&str]) -> Result<Options> {
 
 #[test]
 fn normalizes_go_style_flags() {
-    let cases: [(&str, &[&str], &[&str]); 3] = [
+    let cases: [(&str, &[&str], &[&str]); 4] = [
         (
             "go-style flags",
             &["y", "-threads", "4", "-td", "/tmp", "-dp=0700", "-w", "URL"],
@@ -34,6 +34,7 @@ fn normalizes_go_style_flags() {
             &["y", "--ytdlp-opts", "-verbose", "--live-from", "-30m", "-o", "-debug"],
         ),
         ("after --", &["y", "--", "-threads"], &["y", "--", "-threads"]),
+        ("go booleans", &["y", "-mkv=true", "-merge=false", "--wait=1", "URL"], &["y", "--mkv", "--wait", "URL"]),
     ];
     for (name, input, expected) in cases {
         assert_eq!(norm(input), expected, "{name}");

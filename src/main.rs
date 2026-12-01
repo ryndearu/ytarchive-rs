@@ -70,8 +70,15 @@ async fn main() -> ExitCode {
     }
     // A name that comes out empty or too long whatever the stream (`-o ""`,
     // `%(description)s`, which is blanked) would fail only after a wait.
-    let sample: types::FormatInfo = known_keys.keys().map(|key| (key.clone(), "x".to_string())).collect();
-    if let Err(error) = output::final_location(&options, &sample) {
+    let mut sample: types::FormatInfo = known_keys.keys().map(|key| (key.clone(), "x".to_string())).collect();
+    // A real video ID's length, for the `{id}__XXXX` temp dir's room.
+    sample.insert("id".into(), "x".repeat(11));
+    // Its warnings come again with the real values once the stream is known.
+    let level = log::level();
+    log::set_level(level.min(types::LogLevel::Error));
+    let checked = output::final_location(&options, &sample);
+    log::set_level(level);
+    if let Err(error) = checked {
         log_error!("{error}");
         return ExitCode::FAILURE;
     }
@@ -119,9 +126,12 @@ async fn main() -> ExitCode {
         Some(path) => match std::fs::read(&path) {
             Ok(data) => {
                 log_info!("Loaded cookie file {}", path.display());
-                match ytdlp_cookies::prepare(&path, &data) {
-                    Ok(copy) => options.ytdlp_cookies_file = copy,
-                    Err(error) => log_warn!("Couldn't write a repaired cookies file for yt-dlp: {error}"),
+                // yt-dlp never runs for a direct googlevideo download.
+                if !direct_download {
+                    match ytdlp_cookies::prepare(&path, &data) {
+                        Ok(copy) => options.ytdlp_cookies_file = copy,
+                        Err(error) => log_warn!("Couldn't write a repaired cookies file for yt-dlp: {error}"),
+                    }
                 }
                 let parsed = cookies::parse_netscape(&data);
                 if parsed.cookies.is_empty() {
