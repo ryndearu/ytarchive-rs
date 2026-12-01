@@ -354,8 +354,17 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
 
 /// Loads a saved state file, if present and valid.
 pub fn load_state(path: &Path) -> Option<DownloadState> {
-    let data = std::fs::read(path).ok()?;
-    let mut state: DownloadState = serde_json::from_slice(&data).ok()?;
+    read_state(path).ok().flatten()
+}
+
+/// Loads a saved state file. `Ok(None)` if there is none.
+pub fn read_state(path: &Path) -> Result<Option<DownloadState>> {
+    let data = match std::fs::read(path) {
+        Ok(data) => data,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let mut state: DownloadState = serde_json::from_slice(&data)?;
     state.file = path.to_path_buf();
-    Some(state)
+    Ok(Some(state))
 }

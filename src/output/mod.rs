@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use crate::download::load_state;
+use crate::download::read_state;
 use crate::error::{Error, Result};
 use crate::types::{DownloadState, FormatInfo, Options};
 use crate::util::filename::{MAX_FILENAME_LEN, SUFFIX_ROOM, format_filename_untruncated};
@@ -236,7 +236,12 @@ pub fn load_states(opts: &Options, video_id: &str, itags: &[u32]) -> (Vec<Downlo
                 return DownloadState::default();
             }
             let path = state_file(opts, video_id, itag);
-            let state = load_state(&path).unwrap_or_default();
+            let state = read_state(&path)
+                .unwrap_or_else(|error| {
+                    log_warn!("Could not read {} ({error}); starting the download over.", path.display());
+                    None
+                })
+                .unwrap_or_default();
             if prev_dir.is_none() && !state.temp_dir.as_os_str().is_empty() && state.temp_dir.is_dir() {
                 prev_dir = Some(state.temp_dir.clone());
             }

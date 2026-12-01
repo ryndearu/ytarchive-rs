@@ -94,7 +94,8 @@ async fn main() -> ExitCode {
         log_error!("{} not found. Install yt-dlp or give its location with --ytdlp-path", options.ytdlp_path);
         return ExitCode::FAILURE;
     }
-    if let Some(quality) = &options.quality {
+    // Direct URLs pick their own format, so the quality is never used.
+    if !direct_download && let Some(quality) = &options.quality {
         let known = formats::parse_quality_selection(quality);
         let unknown: Vec<&str> = quality
             .split('/')

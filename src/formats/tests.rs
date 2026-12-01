@@ -114,6 +114,13 @@ async fn codec_is_not_asked_for() {
     assert_eq!(selection.codec, Some(Vp9));
 }
 
+/// Would block on stdin if it prompted.
+#[tokio::test]
+async fn no_known_video_with_no_audio_fails_without_prompting() {
+    let offered = urls(&[140, 9999]);
+    assert!(matches!(select_interactive(&offered, Vec::new(), None, true).await, Err(Error::NoUrls(_))));
+}
+
 #[tokio::test]
 async fn unavailable_quality_falls_back_to_best() {
     let offered = urls(&[140, 136, 247]);

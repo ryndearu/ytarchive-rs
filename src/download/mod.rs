@@ -17,4 +17,4 @@ pub use recovery::local_time;
 pub use sink::PendingExport;
 #[cfg(test)]
 pub use stream::StreamOutcome;
-pub use stream::{MEMORY_LIMIT, StreamParams, download_stream, load_state};
+pub use stream::{MEMORY_LIMIT, StreamParams, download_stream, load_state, read_state};

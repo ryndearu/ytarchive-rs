@@ -149,6 +149,13 @@ fn state_paths_and_loading() {
     assert_eq!(states[0].file, path);
     assert_eq!(states[1].fragments, 0);
     assert_eq!(prev.as_deref(), Some(dir.as_path()));
+    assert!(read_state(&state_file(&options, "vid", 299)).unwrap().is_none());
+
+    // A corrupt state is an error to warn about, then a fresh start.
+    let corrupt = state_file(&options, "vid", 299);
+    fs::write(&corrupt, b"{\"StartFrag\": 5,").unwrap();
+    assert!(read_state(&corrupt).is_err());
+    assert_eq!(load_states(&options, "vid", &[299]).0[0].fragments, 0);
 
     let disabled = Options { disable_save_state: true, ..options };
     assert_eq!(load_states(&disabled, "vid", &[140]).0[0].fragments, 0);

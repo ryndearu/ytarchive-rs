@@ -221,6 +221,10 @@ pub async fn select_interactive(
         let mut offered = available_qualities(urls);
         if video_only {
             offered.retain(|quality| *quality != "audio_only");
+            // Nothing the prompt could offer would work.
+            if offered.is_empty() {
+                return Err(Error::NoUrls("video".into()));
+            }
         }
         selected = prompt_quality(&offered, false).await;
     }
