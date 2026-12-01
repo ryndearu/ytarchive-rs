@@ -12,7 +12,7 @@ mod worker;
 
 #[cfg(test)]
 pub use db_sink::DbSink;
-pub use db_sink::{KeptStream, read_kept};
+pub use db_sink::{KeptStream, db_path, mark_merged, read_kept};
 pub use recovery::local_time;
 pub use sink::PendingExport;
 #[cfg(test)]

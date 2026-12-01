@@ -1,8 +1,10 @@
 //! The normal end of a download: moving files into place and muxing.
 
+use tokio::task::spawn_blocking;
 use tokio_util::sync::CancellationToken;
 
 use super::Finish;
+use crate::download::{db_path, mark_merged};
 use crate::interrupt::Interrupt;
 use crate::mux::{self, MuxCommand, MuxExit};
 use crate::util::{apply_mode, try_delete, write_file_with_mode};
@@ -44,14 +46,20 @@ impl Finish<'_> {
         let mux_file = Some(self.mux_file.clone());
         let moves_ok =
             self.move_all(&[&self.audio_ts, &self.video_ts, &self.thumbnail, &self.description, &mux_file]).await;
+        self.saved = moves_ok;
         if self.retry_until().is_none() && moves_ok {
             self.delete_state_files();
-            self.saved = true;
+        }
+        if self.retry_until().is_some() && moves_ok {
+            self.mark_merged().await;
         }
         // A retry run reuses it: the thumbnail URL often 404s once the stream
-        // is private. That includes the run for another kept stream.
+        // is private. That includes the run for another kept stream. A
+        // thumbnail whose move failed is still in place, and its destination
+        // may be partial.
         if (self.retry_until().is_some() || self.keep_other_streams)
             && let Some(thumbnail) = &self.thumbnail
+            && !thumbnail.temp.exists()
             && let Err(error) = tokio::fs::copy(&thumbnail.dest, &thumbnail.temp).await
         {
             log_debug!("Could not keep the thumbnail for a retry: {error}");
@@ -175,5 +183,19 @@ impl Finish<'_> {
             log_general!("Final audio file: {}", audio_mux.output.display());
         }
         0
+    }
+
+    async fn mark_merged(&self) {
+        let streams = [(&self.audio_ts, self.audio_frags), (&self.video_ts, self.video_frags)];
+        for (moved, fragments) in streams {
+            let (Some(moved), Some(fragments)) = (moved, fragments) else {
+                continue;
+            };
+            let database = db_path(&moved.temp);
+            let result = spawn_blocking(move || mark_merged(&database, fragments)).await;
+            if !matches!(result, Ok(Ok(()))) {
+                log_debug!("Could not record the merge in {}", db_path(&moved.temp).display());
+            }
+        }
     }
 }

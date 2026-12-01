@@ -364,7 +364,7 @@ pub(super) async fn download(
         video_frags: frags.video,
         keep_for_retry: retry_until,
         keep_other_streams: prepared.kept_other_stream,
-        recovered_nothing: prepared.unavailable
+        recovered_nothing: prepared.merged_before
             && [frags.audio, frags.video].iter().flatten().sum::<u64>() <= stored_before,
         saved: false,
         pending_exports,
@@ -384,6 +384,8 @@ pub(super) async fn download(
     {
         return code;
     }
+    // A merge the user asked for runs even if nothing new was recovered.
+    fin.recovered_nothing &= !interrupt.is_set();
     let code = fin.finish().await;
     *data_saved = fin.saved;
     code

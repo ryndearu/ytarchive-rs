@@ -45,6 +45,9 @@ pub struct Prepared {
     /// Rebuilt from a kept download because the stream can no longer be
     /// looked up; missing fragments go straight to recovery.
     pub unavailable: bool,
+    /// Every kept stream to retry was already merged with all the fragments
+    /// its state file counts, so recovering nothing leaves a complete output.
+    pub merged_before: bool,
     /// Another stream's kept database remains in the temp dir (excluded by
     /// `--no-audio`/`--no-video`), so cleanup must not delete that folder.
     pub kept_other_stream: bool,
@@ -83,6 +86,7 @@ pub async fn prepare(
             metadata: MetaInfo::new(),
             thumbnail_url: String::new(),
             unavailable: false,
+            merged_before: false,
             kept_other_stream: false,
         }));
     }
@@ -105,6 +109,7 @@ pub async fn prepare(
         metadata: extractor.metadata.clone(),
         thumbnail_url: extractor.thumbnail.clone(),
         unavailable: false,
+        merged_before: false,
         kept_other_stream: false,
         extractor: Some(extractor),
     }))
@@ -193,6 +198,7 @@ pub fn prepared_from_kept(opts: &Options, video_id: &str) -> Option<Prepared> {
     let dir = opts.temp_dir.clone().unwrap_or_default();
     let mut kept: Vec<(u32, KeptStream)> = Vec::new();
     let mut temp_dir = PathBuf::new();
+    let mut unmerged: Vec<u32> = Vec::new();
     for itag in state_itags(&dir, video_id) {
         let Some(state) = load_state(&state_file(opts, video_id, itag)) else {
             continue;
@@ -201,6 +207,9 @@ pub fn prepared_from_kept(opts: &Options, video_id: &str) -> Option<Prepared> {
             continue;
         }
         if let Some(kept_stream) = read_kept(&state.temp_dir, itag).filter(|found| found.info.video_id == video_id) {
+            if kept_stream.merged.is_none_or(|merged| merged < state.fragments) {
+                unmerged.push(itag);
+            }
             temp_dir = state.temp_dir;
             kept.push((itag, kept_stream));
         }
@@ -233,6 +242,8 @@ pub fn prepared_from_kept(opts: &Options, video_id: &str) -> Option<Prepared> {
     let video_itag = video_url.as_ref().and(kept_video.as_ref().map(|(itag, _)| *itag));
     let kept_other_stream =
         kept.iter().any(|(itag, _)| !((*itag == AUDIO_ITAG && audio_url.is_some()) || Some(*itag) == video_itag));
+    let merged_before =
+        !unmerged.iter().any(|itag| (*itag == AUDIO_ITAG && audio_url.is_some()) || Some(*itag) == video_itag);
     log_general!(
         "The stream can no longer be looked up; retrying the missing fragments of the download kept in {}",
         temp_dir.display()
@@ -257,6 +268,7 @@ pub fn prepared_from_kept(opts: &Options, video_id: &str) -> Option<Prepared> {
         metadata: info.metadata,
         thumbnail_url: info.thumbnail_url,
         unavailable: true,
+        merged_before,
         kept_other_stream,
     })
 }
@@ -264,7 +276,7 @@ pub fn prepared_from_kept(opts: &Options, video_id: &str) -> Option<Prepared> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::download::DbSink;
+    use crate::download::{DbSink, mark_merged};
     use crate::types::{DownloadState, SavedDownload};
 
     #[test]
@@ -319,15 +331,29 @@ mod tests {
             db.save_urls(&[FragmentUrl::with_sq_param(&raw_url)]).unwrap();
             fs::write(dir.join(format!("vid1.f{itag}.state")), &state_bytes).unwrap();
         }
+        // Only the audio stream was merged with all 3 fragments.
+        mark_merged(&stream_dir.join("out.f140.sqlite"), 3).unwrap();
+        mark_merged(&stream_dir.join("out.f299.sqlite"), 2).unwrap();
 
         let cases = [
-            ("both", false, false, None, true, true, Some(299), "1080p60", false),
-            ("video_only", true, false, None, false, true, Some(299), "1080p60", true),
-            ("audio_only", false, true, None, true, false, None, "audio_only", true),
-            ("audio quality", false, false, Some("audio_only"), true, false, None, "audio_only", true),
-            ("audio or best", false, false, Some("audio/best"), true, true, Some(299), "1080p60", false),
+            ("both", false, false, None, true, true, Some(299), "1080p60", false, false),
+            ("video_only", true, false, None, false, true, Some(299), "1080p60", true, false),
+            ("audio_only", false, true, None, true, false, None, "audio_only", true, true),
+            ("audio quality", false, false, Some("audio_only"), true, false, None, "audio_only", true, true),
+            ("audio or best", false, false, Some("audio/best"), true, true, Some(299), "1080p60", false, false),
         ];
-        for (name, video_only, audio_only, quality, want_audio, want_video, want_itag, want_label, want_other) in cases
+        for (
+            name,
+            video_only,
+            audio_only,
+            quality,
+            want_audio,
+            want_video,
+            want_itag,
+            want_label,
+            want_other,
+            want_merged,
+        ) in cases
         {
             let options = Options {
                 recover_private: true,
@@ -343,6 +369,7 @@ mod tests {
             assert_eq!(prepared.sel.video_itag, want_itag, "{name}");
             assert_eq!(prepared.sel.label, want_label, "{name}");
             assert_eq!(prepared.kept_other_stream, want_other, "{name}");
+            assert_eq!(prepared.merged_before, want_merged, "{name}");
         }
 
         fs::remove_file(dir.join("vid1.f299.state")).unwrap();

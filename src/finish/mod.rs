@@ -49,8 +49,9 @@ pub struct Finish<'a> {
     /// A retry of a kept download stored no new fragment: its earlier
     /// output is already as complete, so nothing is exported or muxed.
     pub recovered_nothing: bool,
-    /// Set once the data is in the final folder and its state files are
-    /// gone, even if muxing then fails: running again would start over.
+    /// Set once the data is in the final folder, even if muxing then fails:
+    /// running again would start over, or (kept for a retry) only retry the
+    /// missing fragments.
     pub saved: bool,
     /// Deferred SQLite exports when interrupted so cancel prompts run first.
     pub pending_exports: Vec<PendingExport>,

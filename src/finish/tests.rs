@@ -2,6 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use super::*;
+use crate::download::DbSink;
 use crate::mux::{self, MuxInput};
 
 /// A finished audio download with a thumbnail in a temp folder, and its
@@ -269,19 +270,23 @@ async fn finish_skips_muxing_when_move_fails() {
     fs::remove_dir_all(&plan.final_dir).unwrap();
 }
 
-/// A failed mux after the data moved is still saved: the channel monitor
-/// must not download it again.
+/// A failed mux after the data moved is still saved, also when it was kept
+/// for retrying: the channel monitor must not download it again.
 #[tokio::test]
 async fn failed_mux_after_moving_counts_as_saved() {
-    let (plan, state_file) = downloaded("mux-fail-saved");
-    let opts = Options { ffmpeg_path: "nonexistent-ffmpeg-binary".into(), ..Default::default() };
-    let mut finish = finish_of(&opts, &plan, &state_file);
+    for keep_for_retry in [None, Some(u64::MAX)] {
+        let name = format!("mux-fail-saved-{}", keep_for_retry.is_some());
+        let (plan, state_file) = downloaded(&name);
+        let opts = Options { ffmpeg_path: "nonexistent-ffmpeg-binary".into(), ..Default::default() };
+        let mut finish = finish_of(&opts, &plan, &state_file);
+        finish.keep_for_retry = keep_for_retry;
 
-    assert_eq!(finish.finish().await, 1);
-    assert!(finish.saved);
-    assert_eq!(fs::read(plan.final_path(".f140.ts")).unwrap(), b"audio");
-    assert!(!state_file.exists());
-    fs::remove_dir_all(&plan.final_dir).unwrap();
+        assert_eq!(finish.finish().await, 1, "{name}");
+        assert!(finish.saved, "{name}");
+        assert_eq!(fs::read(plan.final_path(".f140.ts")).unwrap(), b"audio", "{name}");
+        assert_eq!(state_file.exists(), keep_for_retry.is_some(), "{name}: state kept only for a retry");
+        fs::remove_dir_all(&plan.final_dir).unwrap();
+    }
 }
 
 #[tokio::test]
@@ -365,10 +370,11 @@ async fn keeps_temp_dir_when_other_kept_stream_was_skipped() {
 }
 
 /// Kept for retrying missing fragments: a copy of the thumbnail stays in
-/// the temp folder for the next run.
+/// the temp folder for the next run, and the database records the merge.
 #[tokio::test]
 async fn kept_for_retry_keeps_a_thumbnail_copy() {
     let (plan, state_file) = downloaded("retry-thumbnail");
+    drop(DbSink::open(&plan.temp(".f140.sqlite"), 0o644).unwrap());
     let opts = Options { write_mux_file: true, write_thumbnail: true, ..Default::default() };
     let mut finish = finish_of(&opts, &plan, &state_file);
     finish.video_ts = None;
@@ -377,5 +383,8 @@ async fn kept_for_retry_keeps_a_thumbnail_copy() {
     assert_eq!(fs::read(plan.final_path(".jpg")).unwrap(), b"thumbnail");
     assert_eq!(fs::read(plan.temp(".jpg")).unwrap(), b"thumbnail");
     assert!(state_file.exists());
+    let database = DbSink::open(&plan.temp(".f140.sqlite"), 0o644).unwrap();
+    assert_eq!(database.meta("merged").unwrap().as_deref(), Some("1"));
+    drop(database);
     fs::remove_dir_all(&plan.final_dir).unwrap();
 }
