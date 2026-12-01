@@ -2,6 +2,7 @@
 //! `YTARCHIVE_VERSION`), else `v0.1.0+abc1234 (2026-11-07)`. The commit is
 //! SemVer build metadata (`+`), so the build still compares equal to its
 //! version; the date is the commit's, so rebuilds give the same string.
+//! Without git (a source archive), only `v0.1.0`.
 
 use std::env;
 use std::path::Path;
@@ -23,13 +24,14 @@ fn main() {
     }
     println!("cargo:rerun-if-env-changed=YTARCHIVE_VERSION");
 
-    let date = git(&["log", "-1", "--format=%cs"]).unwrap_or_else(|| "unknown date".into());
+    // A source archive has no git: just the version, like a release.
+    let date = git(&["log", "-1", "--format=%cs"]).map_or_else(String::new, |date| format!(" ({date})"));
     let full = match env::var("YTARCHIVE_VERSION").ok().filter(|tag| !tag.trim().is_empty()) {
-        Some(tag) => format!("{tag} ({date})"),
-        None => {
-            let commit = git(&["rev-parse", "--short=7", "HEAD"]).unwrap_or_else(|| "unknown".into());
-            format!("v{}+{commit} ({date})", env!("CARGO_PKG_VERSION"))
-        }
+        Some(tag) => format!("{tag}{date}"),
+        None => match git(&["rev-parse", "--short=7", "HEAD"]) {
+            Some(commit) => format!("v{}+{commit}{date}", env!("CARGO_PKG_VERSION")),
+            None => format!("v{}", env!("CARGO_PKG_VERSION")),
+        },
     };
     println!("cargo:rustc-env=YTARCHIVE_VERSION_STRING={full}");
 }
