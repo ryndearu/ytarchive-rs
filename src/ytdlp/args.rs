@@ -13,7 +13,8 @@ pub fn build_args(opts: &Options, url: &str, ignore_no_formats: bool) -> Vec<Str
     // config isn't ignored outright: it can hold --js-runtimes or PO tokens.
     // --wait-for-video there would hold an upcoming stream until the run
     // times out, and --exec pre_process commands and comment fetching run
-    // even with --simulate.
+    // even with --simulate, as do SponsorBlock queries and, with cookies,
+    // marking the stream watched.
     // `--color always` would hide the `ERROR:` prefix behind escape codes.
     let mut args = vec![
         "--encoding".to_string(),
@@ -28,6 +29,8 @@ pub fn build_args(opts: &Options, url: &str, ignore_no_formats: bool) -> Vec<Str
         "--no-wait-for-video".into(),
         "--no-exec".into(),
         "--no-write-comments".into(),
+        "--no-sponsorblock".into(),
+        "--no-mark-watched".into(),
     ];
     if let Some(path) = opts.ytdlp_cookies_file.as_ref().or(opts.cookies_file.as_ref()) {
         // Not mixed with --cookies-from-browser from a yt-dlp config.
