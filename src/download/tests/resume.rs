@@ -1,6 +1,7 @@
 //! Resuming `.ts` downloads from a state file.
 
 use std::fs;
+use std::sync::Mutex;
 
 use super::sqlite::sqlite_opts;
 use super::*;
@@ -148,4 +149,37 @@ async fn does_not_adopt_renamed_file_when_temp_dir_not_owned() {
     assert_eq!(fs::read(dir.join("other-video.f140.ts")).unwrap(), b"other video data");
     assert_eq!(out.state.fragments, 5);
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn adopts_storage_saved_under_an_earlier_name() {
+    for sqlite in [false, true] {
+        let options = || if sqlite { sqlite_opts(1) } else { opts(1, false) };
+        let dir = temp_dir(&format!("adopt-renamed-{sqlite}"));
+        let (mut stream_params, _rx) = params(&dir, 3, DownloadState::default());
+        stream_params.data_file = dir.join("old-title.f140.ts");
+        let first =
+            download_stream(session_for(options(), &serve(3, vec![]).await, false), stream_params).await.unwrap();
+        assert_eq!(first.state.fragments, 3, "sqlite {sqlite}");
+
+        // The title changed: the next run's files have another name.
+        let requested = Arc::new(Mutex::new(Vec::new()));
+        let on_request: OnRequest = Arc::new({
+            let requested = requested.clone();
+            move |sequence| requested.lock().unwrap().push(sequence)
+        });
+        let url = serve_observed(5, vec![], u64::MAX, None, Some(on_request)).await;
+        let (mut stream_params, _rx) = params(&dir, 5, first.state);
+        stream_params.data_file = dir.join("new-title.f140.ts");
+        let out = download_stream(session_for(options(), &url, false), stream_params).await.unwrap();
+        assert_eq!(*requested.lock().unwrap(), [3, 4], "sqlite {sqlite}: resumed");
+        assert_eq!(out.state.fragments, 5, "sqlite {sqlite}");
+        if let Some(pending) = out.pending_export {
+            pending.export().await.unwrap();
+        }
+        assert_output(&dir.join("new-title.f140.ts"), 0..5);
+        let extension = if sqlite { "sqlite" } else { "ts" };
+        assert!(!dir.join(format!("old-title.f140.{extension}")).exists(), "sqlite {sqlite}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

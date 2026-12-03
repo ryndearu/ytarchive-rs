@@ -30,8 +30,9 @@ impl Extractor {
     /// Restores channel `/live` polling after a resolved watch page turns out
     /// unavailable, offline, or not yet live.
     pub(in crate::video_info) fn reset_to_channel(&mut self) {
-        if let Some(live_url) = self.channel_url.clone() {
-            self.page_url = live_url;
+        if let Some(live_url) = &self.channel_url {
+            // Reuses the buffer: this runs on every poll.
+            self.page_url.clone_from(live_url);
             self.is_channel = true;
             self.members_only = self.opts.members_only;
             self.video_id.clear();

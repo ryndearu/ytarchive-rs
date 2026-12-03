@@ -5,6 +5,7 @@ mod ts;
 
 use std::collections::HashSet;
 use std::fmt;
+use std::fs;
 use std::io;
 use std::mem;
 use std::path::{Path, PathBuf};
@@ -14,14 +15,14 @@ use bytes::Bytes;
 use tokio::io::AsyncWriteExt;
 use tokio::task::spawn_blocking;
 
-pub use ts::{TsSink, fragment_bytes, remove_frag_file};
+pub use ts::{TsSink, fragment_bytes, remove_frag_file, remove_frag_files};
 
 use super::db_sink::{DbSink, MetaUpdate, db_path};
 use crate::error::Result;
 #[cfg(test)]
 use crate::types::FragData;
 use crate::types::{DownloadState, Fragment};
-use crate::util::{remove_file_with_retry_async, rename_with_retry_async};
+use crate::util::{remove_file_with_retry, rename_with_retry, rename_with_retry_async};
 use crate::{log_debug, log_info, log_warn};
 
 /// What happened to fragments handed to a sink.
@@ -57,8 +58,17 @@ impl Opened {
         if self.cur >= earliest {
             return None;
         }
-        let mut lost = (self.cur..earliest).filter(|sequence| !self.skip.contains(sequence));
-        let first_lost = lost.next().map(|first| (first, 1 + lost.count() as u64));
+        // Counted from the stored set, not the range: an old resume can be
+        // millions of fragments behind.
+        let range = self.cur..earliest;
+        let stored = self.skip.iter().filter(|sequence| range.contains(sequence)).count() as u64;
+        let lost = (earliest - self.cur) - stored;
+        let first_lost = (lost > 0).then(|| {
+            let first = range.clone().find(|sequence| !self.skip.contains(sequence)).unwrap_or(self.cur);
+            (first, lost)
+        });
+        // Nothing hands these out any more.
+        self.skip.retain(|&sequence| sequence >= earliest);
         if let Sink::Ts(sink) = &mut self.sink {
             self.state.skipped += earliest - self.cur;
             sink.skip_to(earliest);
@@ -81,42 +91,41 @@ fn itag_suffix(data_file: &Path) -> Option<String> {
     (!itag.is_empty() && itag.bytes().all(|byte| byte.is_ascii_digit())).then(|| format!(".f{itag}"))
 }
 
-/// Returns the sole file in `dir` whose name ends with `suffix`, or `None` if
-/// zero or multiple match.
-async fn find_unique_by_suffix(dir: &Path, suffix: &str) -> io::Result<Option<PathBuf>> {
-    let mut entries = match tokio::fs::read_dir(dir).await {
+/// For each of `suffixes`, the sole file in `dir` whose name ends with it;
+/// `None` if none or several match. One pass over the folder.
+fn find_unique_by_suffix(dir: &Path, suffixes: [&str; 2]) -> io::Result<[Option<PathBuf>; 2]> {
+    let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok([None, None]),
         Err(error) => return Err(error),
     };
-    let mut found = None;
-    while let Some(entry) = entries.next_entry().await? {
-        if !entry.file_name().to_string_lossy().ends_with(suffix) {
-            continue;
+    let mut found: [(usize, Option<PathBuf>); 2] = Default::default();
+    for entry in entries {
+        let entry = entry?;
+        let file_name = entry.file_name();
+        let file_name = file_name.to_string_lossy();
+        for (suffix, (count, path)) in suffixes.iter().zip(&mut found) {
+            if file_name.ends_with(suffix) && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                *count += 1;
+                *path = Some(entry.path());
+            }
         }
-        if !entry.file_type().await.is_ok_and(|kind| kind.is_file()) {
-            continue;
-        }
-        if found.is_some() {
-            return Ok(None);
-        }
-        found = Some(entry.path());
     }
-    Ok(found)
+    Ok(found.map(|(count, path)| path.filter(|_| count == 1)))
 }
 
 /// Renames SQLite `-wal` and `-shm` sidecars alongside a moved database,
 /// removing any stale destination sidecar when the source has none.
-async fn rename_db_sidecars(from: &Path, to: &Path, name: &str) -> io::Result<()> {
+fn rename_db_sidecars(from: &Path, to: &Path, name: &str) -> io::Result<()> {
     for suffix in ["-wal", "-shm"] {
         let sidecar_path = with_suffix(from, suffix);
         let dest_sidecar = with_suffix(to, suffix);
-        match rename_with_retry_async(sidecar_path.clone(), dest_sidecar.clone()).await {
+        match rename_with_retry(&sidecar_path, &dest_sidecar) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 // Remove any stale sidecar from an earlier file so SQLite
                 // never replays an unrelated WAL onto the moved DB.
-                if let Err(remove_error) = remove_file_with_retry_async(dest_sidecar.clone()).await
+                if let Err(remove_error) = remove_file_with_retry(&dest_sidecar)
                     && remove_error.kind() != io::ErrorKind::NotFound
                 {
                     log_debug!("{name}: Could not delete stale {}: {remove_error}", dest_sidecar.display());
@@ -135,13 +144,14 @@ async fn rename_db_sidecars(from: &Path, to: &Path, name: &str) -> io::Result<()
 /// template changed, renames the existing `*.f{itag}.sqlite` (plus sidecars)
 /// or `*.f{itag}.ts` to the new base name so resuming continues instead of
 /// starting over.
-async fn adopt_renamed_storage(data_file: &Path, database_path: &Path, name: &str) -> io::Result<()> {
+fn adopt_renamed_storage(data_file: &Path, database_path: &Path, name: &str) -> io::Result<()> {
     let (Some(dir), Some(itag)) = (data_file.parent(), itag_suffix(data_file)) else {
         return Ok(());
     };
-    if let Some(found) = find_unique_by_suffix(dir, &format!("{itag}.sqlite")).await? {
-        rename_with_retry_async(found.clone(), database_path.to_path_buf()).await?;
-        rename_db_sidecars(&found, database_path, name).await?;
+    let [database, data] = find_unique_by_suffix(dir, [&format!("{itag}.sqlite"), &format!("{itag}.ts")])?;
+    if let Some(found) = database {
+        rename_with_retry(&found, database_path)?;
+        rename_db_sidecars(&found, database_path, name)?;
         log_info!(
             "{name}: Found previous database {} under a different name; resuming as {}",
             found.display(),
@@ -149,8 +159,8 @@ async fn adopt_renamed_storage(data_file: &Path, database_path: &Path, name: &st
         );
         return Ok(());
     }
-    if let Some(found) = find_unique_by_suffix(dir, &format!("{itag}.ts")).await? {
-        rename_with_retry_async(found.clone(), data_file.to_path_buf()).await?;
+    if let Some(found) = data {
+        rename_with_retry(&found, data_file)?;
         log_info!(
             "{name}: Found previous data file {} under a different name; resuming as {}",
             found.display(),
@@ -158,6 +168,11 @@ async fn adopt_renamed_storage(data_file: &Path, database_path: &Path, name: &st
         );
     }
     Ok(())
+}
+
+/// Runs blocking file work off the async threads.
+async fn blocking(work: impl FnOnce() -> io::Result<()> + Send + 'static) -> io::Result<()> {
+    spawn_blocking(work).await.unwrap_or_else(|error| Err(io::Error::other(error)))
 }
 
 /// Opens storage for `data_file`, resuming if `state` says there is
@@ -176,7 +191,11 @@ pub async fn open(
 ) -> Result<Opened> {
     let database_path = db_path(data_file);
     if state.fragments > 0 && adopt_renamed && !database_path.exists() && !data_file.exists() {
-        adopt_renamed_storage(data_file, &database_path, name).await?;
+        blocking({
+            let (data_file, database_path, name) = (data_file.to_path_buf(), database_path.clone(), name.to_string());
+            move || adopt_renamed_storage(&data_file, &database_path, &name)
+        })
+        .await?;
     }
     // A download is resumed in the storage it was started with, whatever
     // the flags say now: a .ts download isn't replaced by an empty
@@ -254,7 +273,11 @@ pub(super) async fn keep_existing_db(database_path: &Path, name: &str) -> io::Re
     let Some(old_file) = keep_existing_data(database_path, name).await? else {
         return Ok(());
     };
-    rename_db_sidecars(database_path, &old_file, name).await
+    blocking({
+        let (database_path, name) = (database_path.to_path_buf(), name.to_string());
+        move || rename_db_sidecars(&database_path, &old_file, &name)
+    })
+    .await
 }
 
 /// A SQLite database ready to export to `.ts`, deferred until all streams finish.
@@ -347,9 +370,7 @@ impl Sink {
     /// Cleans up buffered fragment files on abort without exporting SQLite.
     pub async fn abort(self) {
         if let Sink::Ts(mut ts_sink) = self {
-            for fragment in mem::take(&mut ts_sink.pending).into_values().flatten() {
-                remove_frag_file(&fragment.data).await;
-            }
+            remove_frag_files(mem::take(&mut ts_sink.pending).into_values().flatten()).await;
             if let Err(error) = ts_sink.file.flush().await {
                 log_debug!("Could not flush {} after storage error: {error}", ts_sink.path.display());
             }

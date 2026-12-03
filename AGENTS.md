@@ -13,7 +13,7 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (a fork o
 
 - Windows, Linux, and macOS, each x64 and arm64. Every change must build and pass tests on all three.
 - File and folder names go through `util::sterilize_filename` with a `NameStyle`, and through `util::portable_file_name` when `--windows-filenames` is on. A suffix longer than `.f{itag}.frag{seq}.ts` needs a larger `SUFFIX_ROOM` (`output::final_location` keeps paths within MAX_PATH).
-- No Unix assumptions in code or tests: no hard-coded `/tmp` or `sh`, no unescaped paths in JSON. Gate platform code with `#[cfg(windows)]`/`#[cfg(unix)]` (see `src/platform.rs`, `util::set_mode`).
+- No Unix assumptions in code or tests: no hard-coded `/tmp` or `sh`, no unescaped paths in JSON. Gate platform code with `#[cfg(windows)]`/`#[cfg(unix)]` (see `src/platform.rs`, `util::files::set_mode`).
 - `rust-toolchain.toml` pins the Rust version; raise it in its own commit. When a dependency needs newer Rust, update `rust-version` in `Cargo.toml` and the oldest version in the README's "Building from source".
 - TLS is rustls with `ring` and the OS certificate store. No OpenSSL.
 - No custom allocator without measuring (mimalloc used 2–4× the memory).

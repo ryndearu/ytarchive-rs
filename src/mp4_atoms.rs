@@ -26,10 +26,15 @@ pub fn atoms(data: &[u8]) -> Vec<(&str, usize, usize)> {
 
 /// Passes `data` to `write` in parts, without the named top-level boxes.
 fn write_without<E>(data: &[u8], names: &[&str], mut write: impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
+    if names.is_empty() {
+        return write(data);
+    }
     let mut pos = 0;
     for (name, ofs, len) in atoms(data) {
         if names.contains(&name) {
-            write(data.get(pos..ofs).unwrap_or_default())?;
+            if ofs > pos {
+                write(data.get(pos..ofs).unwrap_or_default())?;
+            }
             pos = ofs + len;
         }
     }

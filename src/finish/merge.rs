@@ -1,7 +1,7 @@
 //! The normal end of a download: moving files into place and muxing.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tokio::task::spawn_blocking;
 use tokio_util::sync::CancellationToken;
@@ -71,8 +71,11 @@ impl Finish<'_> {
             self.delete_state_files();
             // Nothing reads the databases again, so they don't hold disk
             // space next to the exported data and ffmpeg's output.
-            let ts: Vec<&Path> = self.audio_ts.iter().chain(&self.video_ts).map(|moved| moved.temp.as_path()).collect();
-            remove_stream_files(&ts, &["sqlite", "sqlite-wal", "sqlite-shm"], &[]);
+            if !exported.is_empty() {
+                let ts: Vec<&Path> =
+                    self.audio_ts.iter().chain(&self.video_ts).map(|moved| moved.temp.as_path()).collect();
+                remove_stream_files(&ts, &["sqlite", "sqlite-wal", "sqlite-shm"], &[]);
+            }
         }
         // A retry run reuses it: the thumbnail URL often 404s once the stream
         // is private. That includes the run for another kept stream. A
@@ -259,17 +262,20 @@ impl Finish<'_> {
             return;
         }
         let streams = [(&self.audio_ts, self.audio_frags), (&self.video_ts, self.video_frags)];
-        for (moved, fragments) in streams {
-            let (Some(moved), Some(fragments)) = (moved, fragments) else {
-                continue;
-            };
-            let database = db_path(&moved.temp);
-            let error = match spawn_blocking(move || mark_merged(&database, fragments)).await {
-                Ok(Ok(())) => continue,
-                Ok(Err(error)) => error.to_string(),
-                Err(error) => error.to_string(),
-            };
-            log_debug!("Could not record the merge in {}: {error}", db_path(&moved.temp).display());
+        let databases: Vec<(PathBuf, u64)> = streams
+            .into_iter()
+            .filter_map(|(moved, fragments)| Some((db_path(&moved.as_ref()?.temp), fragments?)))
+            .collect();
+        let marked = spawn_blocking(move || {
+            for (database, fragments) in databases {
+                if let Err(error) = mark_merged(&database, fragments) {
+                    log_debug!("Could not record the merge in {}: {error}", database.display());
+                }
+            }
+        })
+        .await;
+        if let Err(error) = marked {
+            log_debug!("Could not record the merge: {error}");
         }
     }
 }

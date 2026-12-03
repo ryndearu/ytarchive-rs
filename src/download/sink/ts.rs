@@ -45,6 +45,33 @@ pub async fn fragment_bytes(data: &FragData) -> io::Result<Bytes> {
     }
 }
 
+/// `remove_frag_file` for many fragments, on one blocking thread.
+pub async fn remove_frag_files(fragments: impl IntoIterator<Item = Fragment>) {
+    let paths: Vec<PathBuf> = fragments
+        .into_iter()
+        .filter_map(|fragment| match fragment.data {
+            FragData::File(path) => Some(path),
+            FragData::Memory(_) => None,
+        })
+        .collect();
+    if paths.is_empty() {
+        return;
+    }
+    let removed = spawn_blocking(move || {
+        for path in paths {
+            if let Err(error) = remove_file_with_retry(&path)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                log_debug!("Could not delete the fragment file {}: {error}", path.display());
+            }
+        }
+    })
+    .await;
+    if let Err(error) = removed {
+        log_debug!("Could not delete fragment files: {error}");
+    }
+}
+
 pub async fn remove_frag_file(data: &FragData) {
     let FragData::File(path) = data else {
         return;
@@ -150,12 +177,10 @@ impl TsSink {
     /// Flushes; returns how many downloaded fragments never got written
     /// (stuck behind a gap when the download stopped).
     pub async fn finish(mut self) -> io::Result<usize> {
-        let mut leftover = 0;
-        for fragment in mem::take(&mut self.pending).into_values().flatten() {
-            remove_frag_file(&fragment.data).await;
-            leftover += 1;
-        }
+        let leftover: Vec<Fragment> = mem::take(&mut self.pending).into_values().flatten().collect();
+        let count = leftover.len();
+        remove_frag_files(leftover).await;
         self.file.flush().await?;
-        Ok(leftover)
+        Ok(count)
     }
 }

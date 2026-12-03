@@ -14,8 +14,21 @@ pub const SUFFIX_ROOM: usize = 24;
 /// suffix appended to the base name.
 pub const MAX_FILENAME_LEN: usize = 255 - SUFFIX_ROOM;
 
-const FORBIDDEN: [(char, char); 9] =
-    [('<', '＜'), ('>', '＞'), (':', '：'), ('"', '″'), ('/', '⧸'), ('\\', '⧹'), ('|', '｜'), ('?', '？'), ('*', '＊')];
+/// yt-dlp's full-width lookalike for a character Windows forbids.
+fn lookalike(character: char) -> Option<char> {
+    Some(match character {
+        '<' => '＜',
+        '>' => '＞',
+        ':' => '：',
+        '"' => '″',
+        '/' => '⧸',
+        '\\' => '⧹',
+        '|' => '｜',
+        '?' => '？',
+        '*' => '＊',
+        _ => return None,
+    })
+}
 
 /// How file and folder names are sanitized.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,14 +53,13 @@ fn minimal_forbidden(character: char) -> bool {
 pub fn sterilize_filename(text: &str, style: NameStyle) -> String {
     text.chars()
         .map(|character| {
-            let lookalike =
-                FORBIDDEN.iter().find(|(forbidden, _)| *forbidden == character).map(|(_, replacement)| *replacement);
+            let replacement = lookalike(character);
             let replace = if style.windows {
-                lookalike.is_some() || character.is_control()
+                replacement.is_some() || character.is_control()
             } else {
                 minimal_forbidden(character)
             };
-            match (replace, lookalike) {
+            match (replace, replacement) {
                 (false, _) => character,
                 (true, Some(look)) if style.lookalike => look,
                 (true, _) => '_',

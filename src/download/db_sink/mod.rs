@@ -194,10 +194,8 @@ impl DbSink {
                         save_urls_with(&tx, &meta.urls)?;
                     }
                     if let Some(head_seq) = meta.head {
-                        tx.execute(
-                            "INSERT OR REPLACE INTO meta (key, value) VALUES ('head', ?1)",
-                            params![head_seq.to_string()],
-                        )?;
+                        tx.prepare_cached("INSERT OR REPLACE INTO meta (key, value) VALUES ('head', ?1)")?
+                            .execute(params![head_seq.to_string()])?;
                     }
                 }
                 tx.commit()?;
@@ -350,9 +348,9 @@ pub fn read_kept(temp_dir: &Path, itag: u32) -> Option<KeptStream> {
     let path = fs::read_dir(temp_dir)
         .ok()?
         .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-        .map(|entry| entry.path())
-        .find(|path| path.file_name().is_some_and(|name| name.to_string_lossy().ends_with(&suffix)))?;
+        .filter(|entry| entry.file_name().to_str().is_some_and(|name| name.ends_with(&suffix)))
+        .find(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))?
+        .path();
     // Closed again on return, before the download reopens it (Windows
     // can't share it otherwise).
     let read_only = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)

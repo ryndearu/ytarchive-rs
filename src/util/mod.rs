@@ -3,21 +3,21 @@
 //! sizes and durations.
 
 pub mod filename;
+mod files;
 
 use std::env;
 use std::fs;
-use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
-use tokio::task::spawn_blocking;
 use tokio_util::sync::CancellationToken;
 
 pub use filename::{NameStyle, format_filename, format_python_map, portable_file_name, sterilize_filename};
-
-use crate::error::Result;
+pub use files::{
+    apply_mode, create_temp_dir, remove_file_with_retry, rename_with_retry, rename_with_retry_async, try_delete,
+    try_move, with_lock_retry, write_atomic, write_file_with_mode,
+};
 
 pub fn clock_now() -> (SystemTime, Instant) {
     (SystemTime::now(), Instant::now())
@@ -138,110 +138,6 @@ pub fn seconds_to_duration_and_time_str(seconds: u64) -> String {
     format!("{} ({})", seconds_to_duration_str(seconds), seconds_to_time_str(seconds))
 }
 
-/// Applies a unix permission mode. No-op on other platforms.
-fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (path, mode);
-        Ok(())
-    }
-}
-
-/// `set_mode` for a file or folder that is usable either way: a failure
-/// (e.g. a filesystem without permissions) is only logged.
-pub fn apply_mode(path: &Path, mode: u32) {
-    if let Err(error) = set_mode(path, mode) {
-        crate::log_debug!("Could not set the permissions of {}: {error}", path.display());
-    }
-}
-
-/// Writes `data` to `path` and sets its mode. Removes the file on failure so
-/// no partial file is left behind.
-pub async fn write_file_with_mode(path: &Path, data: &[u8], mode: u32) -> Result<()> {
-    let res = async {
-        tokio::fs::write(path, data).await?;
-        apply_mode(path, mode);
-        Ok(())
-    }
-    .await;
-    if res.is_err()
-        && let Err(error) = remove_file_with_retry_async(path.to_path_buf()).await
-        && error.kind() != io::ErrorKind::NotFound
-    {
-        crate::log_debug!("Could not delete the partial file {}: {error}", path.display());
-    }
-    res
-}
-
-/// Runs a file operation, retrying briefly on Windows when antivirus or an
-/// indexer holds a transient lock on the state, storage, or temp file
-/// (access-denied 5, sharing-violation 32, lock-violation 33), or a deleted
-/// file it holds still keeps a folder from being removed (not-empty 145).
-#[cfg(windows)]
-pub fn with_lock_retry(mut operation: impl FnMut() -> io::Result<()>) -> io::Result<()> {
-    let mut delay = Duration::from_millis(10);
-    for _ in 0..3 {
-        match operation() {
-            Ok(()) => return Ok(()),
-            Err(error)
-                if error.kind() == io::ErrorKind::PermissionDenied
-                    || matches!(error.raw_os_error(), Some(5 | 32 | 33 | 145)) =>
-            {
-                std::thread::sleep(delay);
-                delay *= 2;
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    operation()
-}
-
-#[cfg(not(windows))]
-pub fn with_lock_retry(mut operation: impl FnMut() -> io::Result<()>) -> io::Result<()> {
-    operation()
-}
-
-pub fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
-    with_lock_retry(|| fs::rename(from, to))
-}
-
-pub fn remove_file_with_retry(path: &Path) -> io::Result<()> {
-    with_lock_retry(|| fs::remove_file(path))
-}
-
-pub async fn remove_file_with_retry_async(path: PathBuf) -> io::Result<()> {
-    spawn_blocking(move || remove_file_with_retry(&path)).await.unwrap_or_else(|error| Err(io::Error::other(error)))
-}
-
-pub async fn rename_with_retry_async(from: PathBuf, to: PathBuf) -> io::Result<()> {
-    spawn_blocking(move || rename_with_retry(&from, &to)).await.unwrap_or_else(|error| Err(io::Error::other(error)))
-}
-
-/// Replaces `path` with `data` in one step (a temporary file renamed over
-/// it), so a crash mid-write leaves the old contents instead of a partial
-/// file.
-pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
-    let mut temp_name = path.as_os_str().to_os_string();
-    temp_name.push(".tmp");
-    let temp_path = PathBuf::from(temp_name);
-    let res = fs::write(&temp_path, data).and_then(|()| {
-        apply_mode(&temp_path, mode);
-        rename_with_retry(&temp_path, path)
-    });
-    if res.is_err()
-        && let Err(error) = remove_file_with_retry(&temp_path)
-        && error.kind() != io::ErrorKind::NotFound
-    {
-        crate::log_debug!("Could not delete the partial file {}: {error}", temp_path.display());
-    }
-    res
-}
-
 fn is_executable_file(path: &Path) -> bool {
     let Ok(metadata) = fs::metadata(path) else {
         return false;
@@ -290,96 +186,6 @@ pub fn resolve_program(program: &str) -> Option<PathBuf> {
     let exe_dir = env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
     let path_dirs = env::var_os("PATH").map(|paths| env::split_paths(&paths).collect::<Vec<_>>()).unwrap_or_default();
     exe_dir.into_iter().chain(path_dirs).find_map(|dir| find_executable(dir.join(program)))
-}
-
-/// Copies `src` to `dst` with `mode`, without failing when setting Unix
-/// permissions is rejected (e.g. exFAT, FAT32, or SMB mounts). Not the
-/// source's mode: on such a mount it reads as 0755 or 0777.
-/// Stops with `Interrupted` once `cancel` fires: a copy to another drive can
-/// take minutes.
-fn copy_file_data(src: &Path, dst: &Path, mode: u32, cancel: &CancellationToken) -> io::Result<()> {
-    let mut reader = fs::File::open(src)?;
-    let mut writer = fs::File::create(dst)?;
-    let mut buffer = vec![0; 1 << 20];
-    loop {
-        if cancel.is_cancelled() {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
-        }
-        let read = match reader.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(read) => read,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        };
-        writer.write_all(buffer.get(..read).unwrap_or_default())?;
-    }
-    apply_mode(dst, mode);
-    Ok(())
-}
-
-/// Moves `src` to `dst`, copying across filesystems (with `mode`) if rename
-/// fails. A missing `src` is not an error (nothing to move).
-pub fn try_move(src: &Path, dst: &Path, mode: u32, cancel: &CancellationToken) -> io::Result<()> {
-    if !src.exists() {
-        return Ok(());
-    }
-    if src == dst {
-        return Ok(());
-    }
-    crate::log_info!("Moving file {} to {}", src.display(), dst.display());
-    match rename_with_retry(src, dst) {
-        Ok(()) => return Ok(()),
-        // Any other failure would copy a file that stays where it is (e.g.
-        // one held by antivirus), leaving two of a multi-GB file.
-        Err(error) if matches!(error.kind(), io::ErrorKind::CrossesDevices | io::ErrorKind::Unsupported) => {
-            crate::log_debug!("Rename failed ({error}); copying {} instead", src.display());
-        }
-        Err(error) => {
-            crate::log_warn!("Error moving file {}: {error}", src.display());
-            return Err(error);
-        }
-    }
-    if let Err(error) = copy_file_data(src, dst, mode, cancel) {
-        if let Err(remove_err) = remove_file_with_retry(dst)
-            && remove_err.kind() != io::ErrorKind::NotFound
-        {
-            crate::log_debug!("Could not delete the partial file {}: {remove_err}", dst.display());
-        }
-        crate::log_warn!("Error moving file {}: {error}", src.display());
-        return Err(error);
-    }
-    remove_file_with_retry(src).inspect_err(|error| crate::log_warn!("Error moving file {}: {error}", src.display()))
-}
-
-/// Deletes `path` if it exists, logging (not returning) errors.
-pub fn try_delete(path: &Path) {
-    if !path.exists() {
-        return;
-    }
-    crate::log_info!("Deleting file {}", path.display());
-    if let Err(error) = remove_file_with_retry(path)
-        && error.kind() != io::ErrorKind::NotFound
-    {
-        crate::log_warn!("Error deleting file {}: {error}", path.display());
-    }
-}
-
-/// Creates a new uniquely named directory `{parent}/{prefix}{random}`.
-pub fn create_temp_dir(parent: &Path, prefix: &str, mode: u32) -> io::Result<PathBuf> {
-    let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |duration| duration.as_nanos())
-        ^ u128::from(process::id());
-    for attempt in 0..100u128 {
-        let dir = parent.join(format!("{prefix}{:x}", (seed.wrapping_add(attempt)) & 0xffff_ffff));
-        match fs::create_dir(&dir) {
-            Ok(()) => {
-                apply_mode(&dir, mode);
-                return Ok(dir);
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        }
-    }
-    Err(io::Error::other("could not create a unique temporary directory"))
 }
 
 #[cfg(test)]

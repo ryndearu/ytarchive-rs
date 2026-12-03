@@ -73,20 +73,37 @@ pub fn newest_live_stream(data: &YtInitialData, members: MembersFilter, skip_ids
         .iter()
         .take(MAX_STREAM_ITEM_CHECK)
         .filter_map(|content| stream_item(&content.rich_item_renderer.content))
-        .filter(|item| !skip_ids.contains(item.id))
-        .filter(|item| match members {
-            MembersFilter::Only => item.members,
-            MembersFilter::Exclude => !item.members,
+        .filter(|item| item.live && !skip_ids.contains(item.id))
+        .find(|item| match members {
+            MembersFilter::Only => item.members(),
+            MembersFilter::Exclude => !item.members(),
             MembersFilter::Any => true,
         })
-        .find(|item| item.live)
         .map(|item| format!("https://www.youtube.com/watch?v={}", item.id))
 }
 
 struct StreamItem<'a> {
     id: &'a str,
     live: bool,
-    members: bool,
+    content: &'a RichItemContent,
+}
+
+impl StreamItem<'_> {
+    fn members(&self) -> bool {
+        let metadata = &self.content.lockup_view_model.metadata.lockup_metadata_view_model.metadata;
+        metadata
+            .content_metadata_view_model
+            .metadata_rows
+            .iter()
+            .flat_map(|row| &row.badges)
+            .any(|badge| badge.badge_view_model.badge_style == "BADGE_MEMBERS_ONLY")
+            || self
+                .content
+                .video_renderer
+                .badges
+                .iter()
+                .any(|badge| badge.metadata_badge_renderer.style == "BADGE_STYLE_TYPE_MEMBERS_ONLY")
+    }
 }
 
 /// Reads either `/streams` layout; `None` for an item that isn't a video.
@@ -101,12 +118,7 @@ fn stream_item(content: &RichItemContent) -> Option<StreamItem<'_>> {
                 .chain(&overlay.thumbnail_overlay_badge_view_model.thumbnail_badges)
                 .any(|badge| badge.thumbnail_badge_view_model.badge_style == "THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE")
         });
-        let rows = &lockup.metadata.lockup_metadata_view_model.metadata.content_metadata_view_model.metadata_rows;
-        let members = rows
-            .iter()
-            .flat_map(|row| &row.badges)
-            .any(|badge| badge.badge_view_model.badge_style == "BADGE_MEMBERS_ONLY");
-        return Some(StreamItem { id: &lockup.content_id, live, members });
+        return Some(StreamItem { id: &lockup.content_id, live, content });
     }
     let video = &content.video_renderer;
     if video.video_id.is_empty() {
@@ -114,9 +126,7 @@ fn stream_item(content: &RichItemContent) -> Option<StreamItem<'_>> {
     }
     let live =
         video.thumbnail_overlays.iter().any(|overlay| overlay.thumbnail_overlay_time_status_renderer.style == "LIVE");
-    let members =
-        video.badges.iter().any(|badge| badge.metadata_badge_renderer.style == "BADGE_STYLE_TYPE_MEMBERS_ONLY");
-    Some(StreamItem { id: &video.video_id, live, members })
+    Some(StreamItem { id: &video.video_id, live, content })
 }
 
 /// Looks for a live stream on the /streams tab of a channel's /live URL.

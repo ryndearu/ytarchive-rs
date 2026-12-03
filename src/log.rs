@@ -174,28 +174,54 @@ pub fn retry_status(retries: u32, total_waited_secs: u64, newlines: bool) {
     }
 }
 
+// Checked before the arguments are evaluated, so disabled levels cost nothing.
+
 /// Shown at every level except quiet, without a label.
 #[macro_export]
 macro_rules! log_general {
-    ($($arg:tt)*) => { $crate::log::write($crate::types::LogLevel::Error, true, format_args!($($arg)*)) };
+    ($($arg:tt)*) => {
+        if $crate::log::enabled($crate::types::LogLevel::Error) {
+            $crate::log::write($crate::types::LogLevel::Error, true, format_args!($($arg)*))
+        }
+    };
 }
 #[macro_export]
 macro_rules! log_error {
-    ($($arg:tt)*) => { $crate::log::write($crate::types::LogLevel::Error, false, format_args!($($arg)*)) };
+    ($($arg:tt)*) => {
+        if $crate::log::enabled($crate::types::LogLevel::Error) {
+            $crate::log::write($crate::types::LogLevel::Error, false, format_args!($($arg)*))
+        }
+    };
 }
 #[macro_export]
 macro_rules! log_warn {
-    ($($arg:tt)*) => { $crate::log::write($crate::types::LogLevel::Warning, false, format_args!($($arg)*)) };
+    ($($arg:tt)*) => {
+        if $crate::log::enabled($crate::types::LogLevel::Warning) {
+            $crate::log::write($crate::types::LogLevel::Warning, false, format_args!($($arg)*))
+        }
+    };
 }
 #[macro_export]
 macro_rules! log_info {
-    ($($arg:tt)*) => { $crate::log::write($crate::types::LogLevel::Info, false, format_args!($($arg)*)) };
+    ($($arg:tt)*) => {
+        if $crate::log::enabled($crate::types::LogLevel::Info) {
+            $crate::log::write($crate::types::LogLevel::Info, false, format_args!($($arg)*))
+        }
+    };
 }
 #[macro_export]
 macro_rules! log_debug {
-    ($($arg:tt)*) => { $crate::log::write($crate::types::LogLevel::Debug, false, format_args!($($arg)*)) };
+    ($($arg:tt)*) => {
+        if $crate::log::enabled($crate::types::LogLevel::Debug) {
+            $crate::log::write($crate::types::LogLevel::Debug, false, format_args!($($arg)*))
+        }
+    };
 }
 #[macro_export]
 macro_rules! log_trace {
-    ($($arg:tt)*) => { $crate::log::write($crate::types::LogLevel::Trace, false, format_args!($($arg)*)) };
+    ($($arg:tt)*) => {
+        if $crate::log::enabled($crate::types::LogLevel::Trace) {
+            $crate::log::write($crate::types::LogLevel::Trace, false, format_args!($($arg)*))
+        }
+    };
 }

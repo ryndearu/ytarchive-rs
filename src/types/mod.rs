@@ -92,7 +92,7 @@ pub fn itags_for_label(label: &str) -> Option<VideoItag> {
 pub const YTDLP_INFO_PRINT_TEMPLATE: &str = r#"{"id":%(id|null)j,"title":%(fulltitle,title|null)j,"channel_id":%(channel_id,uploader_id|null)j,"channel":%(channel,uploader|null)j,"description":%(description|null)j,"thumbnail":%(thumbnail|null)j,"upload_date":%(upload_date|null)j,"release_timestamp":%(release_timestamp|null)j,"timestamp":%(timestamp|null)j,"live_status":%(live_status|null)j,"is_live":%(is_live|null)j,"formats":%(formats.:.{format_id,url,protocol,manifest_url,target_duration})j}"#;
 
 /// One format in yt-dlp's JSON output (from `YTDLP_INFO_PRINT_TEMPLATE`).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct YtdlpFormat {
     #[serde(default)]
     pub format_id: String,
@@ -113,7 +113,7 @@ impl YtdlpFormat {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct YtdlpRawInfo {
     pub id: Option<String>,
     pub title: Option<String>,

@@ -187,8 +187,8 @@ fn state_itags(dir: &Path, video_id: &str) -> Vec<u32> {
     let mut itags: Vec<u32> = entries
         .filter_map(Result::ok)
         .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            name.strip_prefix(&prefix)?.strip_suffix(".state")?.parse().ok()
+            let name = entry.file_name();
+            name.to_str()?.strip_prefix(&prefix)?.strip_suffix(".state")?.parse().ok()
         })
         .collect();
     itags.sort_unstable();

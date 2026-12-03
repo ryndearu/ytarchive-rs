@@ -142,6 +142,9 @@ impl FragThreadState {
 pub struct FragmentUrl {
     prefix: String,
     suffix: String,
+    /// Parsed once, as they're read for every fragment.
+    host: Option<String>,
+    expires_at: Option<u64>,
 }
 
 impl FragmentUrl {
@@ -151,10 +154,10 @@ impl FragmentUrl {
     pub fn with_sq_param(url: &str) -> Self {
         let base = strip_sq_param(url);
         if let Some((path, query)) = split_path_style(&base) {
-            return Self { prefix: format!("{path}/sq/"), suffix: query };
+            return Self::from_parts(format!("{path}/sq/"), query);
         }
         let sep = if base.contains('?') { '&' } else { '?' };
-        Self { prefix: format!("{base}{sep}sq="), suffix: String::new() }
+        Self::from_parts(format!("{base}{sep}sq="), String::new())
     }
 
     /// The text around the sequence number, for storing the URL.
@@ -164,7 +167,12 @@ impl FragmentUrl {
 
     /// Rebuilds a URL stored with `parts`.
     pub fn from_parts(prefix: String, suffix: String) -> Self {
-        Self { prefix, suffix }
+        let mut url = Self { prefix, suffix, host: None, expires_at: None };
+        if let Ok(parsed) = Url::parse(&url.base()) {
+            url.host = parsed.host_str().map(str::to_string);
+            url.expires_at = gvideo_param(&parsed, "expire").and_then(|value| value.parse().ok());
+        }
+        url
     }
 
     pub fn for_seq(&self, seq: u64) -> String {
@@ -180,8 +188,8 @@ impl FragmentUrl {
         Cow::Borrowed(part.strip_suffix("&sq=").or_else(|| part.strip_suffix("?sq=")).unwrap_or(part))
     }
 
-    pub fn host(&self) -> Option<String> {
-        Url::parse(&self.base()).ok().and_then(|url| url.host_str().map(str::to_string))
+    pub fn host(&self) -> Option<&str> {
+        self.host.as_deref()
     }
 
     /// googlevideo URLs meant for fragmented download carry `noclen`
@@ -192,8 +200,7 @@ impl FragmentUrl {
 
     /// When the URL stops working (its `expire` parameter, Unix seconds).
     pub fn expires_at(&self) -> Option<u64> {
-        let url = Url::parse(&self.base()).ok()?;
-        gvideo_param(&url, "expire")?.parse().ok()
+        self.expires_at
     }
 
     /// Whether the URL has expired by `now` (Unix seconds). URLs without
@@ -257,7 +264,7 @@ mod tests {
         let url = FragmentUrl::with_sq_param("https://x.googlevideo.com/videoplayback?itag=140&noclen=1&sq=55&a=%2F");
         assert_eq!(url.for_seq(7), "https://x.googlevideo.com/videoplayback?itag=140&noclen=1&a=%2F&sq=7");
         assert_eq!(url.base(), "https://x.googlevideo.com/videoplayback?itag=140&noclen=1&a=%2F");
-        assert_eq!(url.host().as_deref(), Some("x.googlevideo.com"));
+        assert_eq!(url.host(), Some("x.googlevideo.com"));
         assert!(url.is_fragmented());
 
         let path_style = "https://x.googlevideo.com/videoplayback/expire/1700000000/itag/299/sq/40/noclen/1?a=b&sq=3";

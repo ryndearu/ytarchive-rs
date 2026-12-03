@@ -95,6 +95,9 @@ pub async fn run(opts: &Options, url: &str, ignore_no_formats: bool, cancel: &Ca
 
 /// Drops the query strings of URLs in yt-dlp's messages (signatures, your IP).
 fn redact_urls(line: &str) -> String {
+    if !line.contains("://") {
+        return line.to_string();
+    }
     line.split(' ').map(redact_word).collect::<Vec<_>>().join(" ")
 }
 
