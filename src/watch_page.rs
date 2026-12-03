@@ -30,9 +30,8 @@ pub enum MembersFilter {
 /// Returns the JSON object assigned by `decl` inside a `<script>`.
 pub fn extract_json<'a>(html: &'a str, decl: &str) -> Option<&'a str> {
     let decl_at = html.find(decl)?;
-    let after_decl = html.get(decl_at + decl.len()..)?;
-    let script = after_decl.get(..after_decl.find("</script>").unwrap_or(after_decl.len()))?;
-    let trimmed = script.trim_start();
+    // The parser stops at the object's end, so the script's end needn't be found.
+    let trimmed = html.get(decl_at + decl.len()..)?.trim_start();
     if !trimmed.starts_with('{') {
         return None;
     }

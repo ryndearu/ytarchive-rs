@@ -259,16 +259,18 @@ fn cleanup_stale_cookie_files(dir: &Path, current: &Path, cutoff: SystemTime) {
         return;
     };
     for entry in entries.flatten() {
-        let entry_path = entry.path();
-        if entry_path == current || entry_path == current_lock {
-            continue;
-        }
-        let Some(name) = entry_path.file_name().and_then(|file| file.to_str()) else {
+        // The name first: the system temp folder can hold many other files.
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
             continue;
         };
         let is_cookie = name.starts_with("ytarchive-cookies-") && name.ends_with(".txt");
         let is_orphan_lock = name.starts_with("ytarchive-cookies-") && name.ends_with(".txt.lock");
         if !is_cookie && !is_orphan_lock {
+            continue;
+        }
+        let entry_path = entry.path();
+        if entry_path == current || entry_path == current_lock {
             continue;
         }
         let Ok(meta) = fs::symlink_metadata(&entry_path) else {

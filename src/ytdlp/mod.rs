@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
+use reqwest::Url;
 use reqwest::header::{ORIGIN, REFERER};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
@@ -90,7 +91,7 @@ pub async fn run(opts: &Options, url: &str, ignore_no_formats: bool, cancel: &Ca
         let line = stderr_error_line(&stderr);
         return Err(Error::Ytdlp(format!("{}: {line}", out.status)));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(String::from_utf8(out.stdout).unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
 }
 
 /// Drops the query strings of URLs in yt-dlp's messages (signatures, your IP).
@@ -298,7 +299,7 @@ pub async fn probe_x_head_seqnum_candidates(http: &Http, urls: &[String], cancel
     }
     for attempt in 1..=PROBE_ATTEMPTS {
         let url = urls.get((attempt as usize - 1) % urls.len())?;
-        let referer = FragmentUrl::with_sq_param(url).host().map(|host| format!("https://{host}/"));
+        let referer = Url::parse(url).ok().and_then(|parsed| Some(format!("https://{}/", parsed.host_str()?)));
         let mut req = http.client.head(url).header(ORIGIN, "https://www.youtube.com").timeout(PROBE_TIMEOUT);
         if let Some(value) = &referer {
             req = req.header(REFERER, value);

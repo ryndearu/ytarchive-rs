@@ -1,6 +1,7 @@
 //! Downloading one stream (audio or video): parallel fragment workers feeding
 //! a storage sink, with resumable state.
 
+use std::collections::HashSet;
 use std::io;
 use std::sync::{Arc, Mutex};
 
@@ -280,8 +281,10 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
         match database.stored_async().await {
             Ok(stored) => {
                 let newest = stored.iter().copied().max().unwrap_or(span_start);
-                let holes = (span_start..newest).filter(|sequence| !stored.contains(sequence));
-                let holes: Vec<u64> = holes.filter(|sequence| !skipped.contains(sequence)).collect();
+                let given_up: HashSet<u64> = skipped.iter().copied().collect();
+                let holes: Vec<u64> = (span_start..newest)
+                    .filter(|sequence| !stored.contains(sequence) && !given_up.contains(sequence))
+                    .collect();
                 if !holes.is_empty() {
                     log_warn!("{name}: {} fragment(s) were still downloading when stopped", holes.len());
                 }

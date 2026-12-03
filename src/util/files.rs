@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::task::spawn_blocking;
 use tokio_util::sync::CancellationToken;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 const COPY_CHUNK: u64 = 16 << 20;
 
@@ -58,12 +58,20 @@ pub fn apply_mode(path: &Path, mode: u32) {
 /// Writes `data` to `path` and sets its mode. Removes the file on failure so
 /// no partial file is left behind.
 pub async fn write_file_with_mode(path: &Path, data: &[u8], mode: u32) -> Result<()> {
-    let res = async {
-        tokio::fs::write(path, data).await?;
-        apply_mode(path, mode);
-        Ok(())
-    }
-    .await;
+    // One blocking task for the write and the mode (tokio::fs::write copies
+    // the data too, then the mode would block an async thread).
+    let res = spawn_blocking({
+        let (path, data) = (path.to_path_buf(), data.to_vec());
+        move || -> io::Result<()> {
+            let mut file = fs::File::create(&path)?;
+            file.write_all(&data)?;
+            apply_file_mode(&file, &path, mode);
+            Ok(())
+        }
+    })
+    .await
+    .unwrap_or_else(|error| Err(io::Error::other(error)))
+    .map_err(Error::from);
     if res.is_err()
         && let Err(error) = remove_file_with_retry_async(path.to_path_buf()).await
         && error.kind() != io::ErrorKind::NotFound

@@ -48,8 +48,11 @@ impl Span {
     /// Not stored yet. The head itself is excluded, as the downloader never
     /// fetches it once a stream has ended (same as Go).
     fn unstored(&self, stored: &HashSet<u64>) -> Vec<u64> {
-        let limit = self.end.map_or(self.head, |end| end.min(self.head));
-        (self.start..limit).filter(|sequence| !stored.contains(sequence)).collect()
+        (self.start..self.limit()).filter(|sequence| !stored.contains(sequence)).collect()
+    }
+
+    fn limit(&self) -> u64 {
+        self.end.map_or(self.head, |end| end.min(self.head))
     }
 
     /// Not stored and really missing: the last two before the head of an
@@ -57,7 +60,9 @@ impl Span {
     /// so they're tried but not required. While the stream is `live`, every
     /// one before the head exists.
     pub fn missing(&self, stored: &HashSet<u64>, live: bool) -> Vec<u64> {
-        self.unstored(stored).into_iter().filter(|&sequence| live || sequence + 2 < self.head).collect()
+        (self.start..self.limit())
+            .filter(|sequence| !stored.contains(sequence) && (live || sequence + 2 < self.head))
+            .collect()
     }
 }
 

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::StatusCode;
-use reqwest::header::{CONTENT_TYPE, HeaderMap, ORIGIN, REFERER};
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue, ORIGIN, REFERER};
 
 use super::retry::{RetryDecision, continue_fragment_download, retry_delay};
 use crate::error::Error;
@@ -79,7 +79,8 @@ pub(super) fn header_u64(headers: &HeaderMap, name: &str) -> Option<u64> {
 
 /// The request for fragment `seq` from `url`, with the headers YouTube expects.
 pub(super) fn fragment_request(session: &Session, url: &FragmentUrl, seq: u64) -> reqwest::RequestBuilder {
-    let mut req = session.http.client.get(url.for_seq(seq)).header(ORIGIN, "https://www.youtube.com");
+    let mut req =
+        session.http.client.get(url.for_seq(seq)).header(ORIGIN, HeaderValue::from_static("https://www.youtube.com"));
     if let Some(host) = url.host() {
         req = req.header(REFERER, format!("https://{host}/"));
     }

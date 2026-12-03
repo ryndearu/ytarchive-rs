@@ -290,7 +290,7 @@ impl Extractor {
                 }
                 continue;
             }
-            self.print_info(&details.author.clone(), &details.title.clone());
+            self.print_info(&details.author, &details.title);
             if not_live {
                 if self.live {
                     self.live = false;

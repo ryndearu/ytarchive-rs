@@ -226,7 +226,7 @@ pub fn gvideo_param(url: &Url, key: &str) -> Option<String> {
 }
 
 pub fn is_fragmented(url: &str) -> bool {
-    url.to_ascii_lowercase().find("noclen").is_some_and(|index| index > 0)
+    url.as_bytes().windows(6).position(|window| window.eq_ignore_ascii_case(b"noclen")).is_some_and(|index| index > 0)
 }
 
 /// Splits a `/videoplayback/key/value/...` URL into its path without any

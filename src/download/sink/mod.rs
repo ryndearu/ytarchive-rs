@@ -201,8 +201,9 @@ pub async fn open(
     // the flags say now: a .ts download isn't replaced by an empty
     // database's export (e.g. when rerun with --recover-private), and a
     // database isn't ignored.
-    let resume_db = state.fragments > 0 && database_path.exists();
-    let resume_ts = state.fragments > 0 && !database_path.exists() && data_file.exists();
+    let database_exists = database_path.exists();
+    let resume_db = state.fragments > 0 && database_exists;
+    let resume_ts = state.fragments > 0 && !database_exists && data_file.exists();
     if resume_ts && let Some((sink, cur)) = TsSink::resume(data_file, &state, name).await? {
         if sqlite {
             log_info!("{name}: Resuming {} without SQLite, as it was started", data_file.display());
