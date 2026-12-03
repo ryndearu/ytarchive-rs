@@ -1,199 +1,42 @@
-//! Downloading one fragment with Go ytarchive's retry policy.
+//! Downloading one fragment, retrying as `retry` decides.
 
 use std::fmt::Display;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::StatusCode;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, ORIGIN, REFERER};
 
+use super::retry::{RetryDecision, continue_fragment_download, retry_delay};
 use crate::error::Error;
-use crate::http::{is_transient_status, without_query};
+use crate::http::{drain, is_transient_status, without_query};
+use crate::log;
 use crate::session::Session;
-use crate::types::{DEFAULT_FRAG_MAX_TRIES, FragData, FragThreadState, Fragment, FragmentUrl, StreamProgress};
+use crate::types::{
+    DEFAULT_FRAG_MAX_TRIES, FragData, FragThreadState, Fragment, FragmentUrl, LogLevel, StreamProgress,
+};
 use crate::util::{sleep_or_cancel, write_file_with_mode};
-use crate::{log_debug, log_trace, log_warn};
+use crate::{log_debug, log_trace};
 
-/// The longest wait between attempts that backing off can reach (a longer
-/// fragment duration or `Retry-After` still applies).
-const MAX_BACKOFF: Duration = Duration::from_secs(15);
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
-/// A fragment of a live stream is given up on after its tries ran out this
-/// many times, each time with other fragments downloaded meanwhile, and at
-/// least `STUCK_BEHIND` of them since it was first tried.
-const STUCK_ROUNDS: u32 = 4;
-const STUCK_BEHIND: u64 = 30;
-/// Error bodies up to this size are read before the response is dropped: an
-/// unread body closes an HTTP/1.1 connection (HTTP/2 only resets the stream).
-const DRAIN_LIMIT: usize = 8 * 1024;
-const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
-
-/// Reads a small error body so its HTTP/1.1 connection can be reused.
-pub(super) async fn drain(session: &Session, mut response: reqwest::Response) {
-    if response.content_length().is_some_and(|length| length > DRAIN_LIMIT as u64) {
-        return;
-    }
-    let read = async {
-        let mut total = 0;
-        while let Ok(Some(chunk)) = response.chunk().await {
-            total += chunk.len();
-            if total > DRAIN_LIMIT {
-                break;
-            }
-        }
-    };
-    tokio::select! {
-        biased;
-        _ = session.cancel.cancelled() => {}
-        _ = tokio::time::sleep(DRAIN_TIMEOUT) => {}
-        () = read => {}
-    }
-}
-
-/// Whether a live fragment whose tries just ran out is stuck: it keeps
-/// failing while the rest of the stream downloads. A connection or server
-/// outage stops every fragment, so it never counts.
-fn stuck_while_live(state: &mut FragThreadState, progress: StreamProgress) -> bool {
-    // A held stream downloads nothing new, so the fragment would be retried
-    // forever with everything waiting on it. Something must still have
-    // downloaded since it was first tried: in an outage nothing has.
-    if progress.held || progress.downloaded > state.downloaded_at_round {
-        state.stuck_rounds += 1;
-    }
-    state.downloaded_at_round = progress.downloaded;
-    let behind = progress.downloaded.saturating_sub(state.downloaded_at_start);
-    // Once a capture's last fragment has started, nothing else may ever
-    // download, and an outage can't be told apart: give up after the rounds.
-    let enough = if progress.capture_done {
-        0
-    } else if progress.held {
-        1
-    } else {
-        STUCK_BEHIND
-    };
-    state.stuck_rounds >= STUCK_ROUNDS && behind >= enough
-}
-
-/// Decision after a failed fragment attempt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RetryDecision {
-    Retry,
-    /// Give up on this fragment only; the stream continues.
-    GiveUp,
-    /// Stop handing out this sequence and later ones without aborting workers
-    /// still retrying earlier fragments.
-    EndOfStream,
-}
-
-/// Whether to keep retrying after a failed attempt. When the per-fragment
-/// try limit is hit: while live and available, start over (unless only this
-/// fragment is failing); once the stream has ended or gone unavailable, give
-/// up (or allow a few extra rounds for fragments well behind the head, or end
-/// the stream near the head).
-pub fn continue_fragment_download(
-    session: &Session,
-    state: &mut FragThreadState,
-    progress: StreamProgress,
-) -> RetryDecision {
-    if session.is_finished(state.data_type) {
-        return RetryDecision::GiveUp;
-    }
-    let max = session.opts.frag_max_tries;
-    if max == 0 {
-        // Once a capture has handed out its last fragment, unlimited retries
-        // would wait for the stream to end; the stuck check below decides.
-        if session.is_live() && !session.is_unavailable() && !progress.capture_done {
-            return RetryDecision::Retry;
-        }
-        if state.tries == 0 || !state.tries.is_multiple_of(DEFAULT_FRAG_MAX_TRIES) {
-            return RetryDecision::Retry;
-        }
-    } else if state.tries < max {
-        return RetryDecision::Retry;
-    }
-
-    if max > 0 {
-        log_debug!("{}: Fragment {}: {}/{max} retries", state.name, state.seq, state.tries);
-    } else {
-        log_debug!("{}: Fragment {}: {} retries (unlimited)", state.name, state.seq, state.tries);
-    }
-
-    if session.is_live() && !session.is_unavailable() {
-        // Go retried forever here, so one fragment YouTube never serves
-        // kept everything after it waiting (in memory or fragment files)
-        // until the stream ended.
-        if stuck_while_live(state, progress) {
-            log_debug!("{}: Fragment {}: giving up, the rest of the stream is downloading", state.name, state.seq);
-            return RetryDecision::GiveUp;
-        }
-        log_debug!("{}: Fragment {}: Stream still live, continuing download attempt", state.name, state.seq);
-        state.tries = 0;
-        return RetryDecision::Retry;
-    }
-
-    if state.is_403 {
-        if session.is_unavailable() {
-            log_warn!(
-                "{}: Download link likely expired and stream is privated or members only, cannot continue download",
-                state.name
-            );
-        } else {
-            log_warn!(
-                "{}: Download link has likely expired and the stream has probably finished processing.",
-                state.name
-            );
-            log_warn!("{}: You might want to use yt-dlp to download instead.", state.name);
-        }
-        session.set_finished(state.data_type);
-        return RetryDecision::GiveUp;
-    }
-
-    // The "near the head" checks in this file differ by one from each other
-    // (`<` here, `>` after an HTTP 404). Each is Go's comparison (util.go),
-    // kept as it was.
-    // Refresh from the stream's latest known head so a fragment that started
-    // retrying while live doesn't judge distance against a stale sequence.
-    state.max_seq = state.max_seq.max(progress.max_seq);
-    let behind_head = state.max_seq.is_some_and(|max| state.seq + 2 < max);
-    if behind_head {
-        if max == 0 {
-            return RetryDecision::Retry;
-        }
-        // Go counted these rounds down on every exhausted round, live ones
-        // included, so a fragment that failed while live had none left.
-        if state.full_retries > 0 {
-            log_debug!("{}: More than two fragments away from the highest known fragment", state.name);
-            log_debug!("{}: Will try grabbing the fragment {} more times", state.name, state.full_retries);
-            state.full_retries -= 1;
-            // Go didn't reset the count here, so its loop exited immediately
-            // and the fragment was dropped without the extra attempts.
-            state.tries = 0;
-            return RetryDecision::Retry;
-        }
-        // Give up on this fragment only. Go marked the whole stream finished
-        // here, silently dropping everything after one bad fragment.
-        return RetryDecision::GiveUp;
-    }
-
-    // Within two of the head after the stream ended or went unavailable: it
-    // was probably never created. Stop only this sequence and later ones so
-    // workers still retrying earlier fragments can finish.
-    RetryDecision::EndOfStream
+pub(super) fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |duration| duration.as_secs())
 }
 
 /// After a failure that used up the try limit (or every `DEFAULT_FRAG_MAX_TRIES`
-/// failures when `--retry-frags 0` is set), refresh URLs. Returns whether a
-/// new URL is now active.
+/// failures when `--retry-frags 0` is set), or a 403 from an expired URL,
+/// refresh URLs. Returns whether a new URL is now active.
 async fn retry_fragment_url(session: &Session, state: &FragThreadState, url: &FragmentUrl) -> bool {
     if session.is_finished(state.data_type) || session.is_stopping() {
         return false;
     }
     let max = session.opts.frag_max_tries;
-    let should_refresh = if max > 0 {
-        state.tries >= max
-    } else {
-        state.tries > 0 && state.tries.is_multiple_of(DEFAULT_FRAG_MAX_TRIES)
-    };
+    // Go retried an expired URL until the try limit (about 50 s per worker).
+    let should_refresh = (state.is_403 && url.is_expired(unix_now()))
+        || if max > 0 {
+            state.tries >= max
+        } else {
+            state.tries > 0 && state.tries.is_multiple_of(DEFAULT_FRAG_MAX_TRIES)
+        };
     if should_refresh {
         return session.refresh_url_if_unchanged(state.data_type, url).await;
     }
@@ -247,17 +90,6 @@ pub(super) fn content_type(headers: &HeaderMap) -> String {
     headers.get(CONTENT_TYPE).and_then(|value| value.to_str().ok()).unwrap_or("").to_string()
 }
 
-/// How long to wait before the next attempt: the fragment duration, as in
-/// Go, doubled for each failure in a row that says the server is unreachable
-/// or overloaded (Go kept the same pace), or what `Retry-After` asked for.
-pub(super) fn retry_delay(state: &FragThreadState) -> Duration {
-    if let Some(asked) = state.retry_after {
-        return asked.min(MAX_RETRY_AFTER).max(state.sleep);
-    }
-    let doublings = state.backoff_step.saturating_sub(1).min(8);
-    state.sleep.saturating_mul(1 << doublings).min(MAX_BACKOFF).max(state.sleep)
-}
-
 async fn sleep_or_stop(session: &Session, state: &FragThreadState) -> bool {
     sleep_or_cancel(&session.cancel, retry_delay(state)).await
 }
@@ -278,14 +110,19 @@ enum FetchError {
 }
 
 /// Downloads `state.seq`. With `frag_file`, the data goes to that file instead
-/// of memory.
+/// of memory. `progress` gets the newest head seen in a failed or empty
+/// response.
 pub(super) async fn download_fragment(
     session: &Session,
     state: &mut FragThreadState,
     frag_file: Option<PathBuf>,
-    progress: &(dyn Fn() -> StreamProgress + Sync),
+    progress: &(dyn Fn(Option<u64>) -> StreamProgress + Sync),
 ) -> FragOutcome {
     let max = session.opts.frag_max_tries;
+    // Go ignored it: while a live fragment at the head kept failing, the
+    // other workers never learned that newer ones exist, so nothing else
+    // downloaded and the fragment was never given up on.
+    let mut seen_head = None;
     while max == 0 || state.tries < max {
         if session.is_stopping() {
             return FragOutcome::Stopped;
@@ -314,12 +151,13 @@ pub(super) async fn download_fragment(
                     Err(error) => Some(FetchError::Transport(error)),
                     // Success with no data: the fragment isn't ready yet.
                     Ok(body) if body.is_empty() => {
+                        seen_head = seen_head.max(head);
                         state.backoff_step = 0;
                         state.is_403 = false;
                         None
                     }
                     Ok(body) => {
-                        if !mime.ends_with("/mp4") && !mime.ends_with("/webm") {
+                        if log::enabled(LogLevel::Trace) && !mime.ends_with("/mp4") && !mime.ends_with("/webm") {
                             log_trace!("{}: fragment {} has unknown MIME type '{mime}'", state.name, state.seq);
                         }
                         let data = match &frag_file {
@@ -346,12 +184,15 @@ pub(super) async fn download_fragment(
                 }
             }
         };
+        if let Some(FetchError::Http(resp)) = &fetch_error {
+            seen_head = seen_head.max(header_u64(resp.headers(), "x-head-seqnum"));
+        }
         if let Some(error) = fetch_error {
-            state.max_seq = state.max_seq.max(progress().max_seq);
+            state.max_seq = state.max_seq.max(progress(seen_head).max_seq);
             let end_of_stream = match error {
                 FetchError::Http(resp) => {
                     let end_of_stream = handle_http_error(session, state, &resp);
-                    drain(session, resp).await;
+                    drain(&session.cancel, resp).await;
                     end_of_stream
                 }
                 FetchError::Transport(error) => {
@@ -372,15 +213,14 @@ pub(super) async fn download_fragment(
             state.tries = 0;
             state.is_403 = false;
             state.backoff_step = 0;
-            if !sleep_or_stop(session, state).await {
-                return FragOutcome::Stopped;
-            }
+            // The new URL is tried at once: the old one, not the fragment,
+            // was the problem.
             continue;
         }
         if session.is_stopping() {
             return FragOutcome::Stopped;
         }
-        match continue_fragment_download(session, state, progress()) {
+        match continue_fragment_download(session, state, progress(seen_head)) {
             RetryDecision::Retry => {}
             RetryDecision::GiveUp => return FragOutcome::Missing,
             RetryDecision::EndOfStream => return FragOutcome::EndOfStream,

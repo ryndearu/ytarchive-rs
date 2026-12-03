@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use reqwest::cookie::Jar;
-use reqwest::{Client, Proxy, Url};
+use reqwest::header::CONNECTION;
+use reqwest::{Client, Proxy, Response, Url, Version};
 use tokio_util::sync::CancellationToken;
 
 use crate::cookies;
@@ -28,6 +29,38 @@ const TCP_KEEPALIVE: Duration = Duration::from_secs(30);
 /// YouTube sends ~20 KB of response headers to Firefox user agents, above
 /// hyper's 16 KB HTTP/2 default, which fails with PROTOCOL_ERROR.
 const HTTP2_MAX_HEADER_LIST_SIZE: u32 = 1 << 20;
+
+/// Error bodies up to this size are read before the response is dropped: an
+/// unread body closes an HTTP/1.1 connection (HTTP/2 only resets the stream).
+const DRAIN_LIMIT: u64 = 8 * 1024;
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Reads a small error body so its HTTP/1.1 connection can be reused.
+pub async fn drain(cancel: &CancellationToken, mut response: Response) {
+    let closing =
+        response.headers().get(CONNECTION).is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"close"));
+    if response.version() >= Version::HTTP_2
+        || closing
+        || response.content_length().is_some_and(|length| length == 0 || length > DRAIN_LIMIT)
+    {
+        return;
+    }
+    let read = async {
+        let mut total = 0;
+        while let Ok(Some(chunk)) = response.chunk().await {
+            total += chunk.len() as u64;
+            if total > DRAIN_LIMIT {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {}
+        _ = tokio::time::sleep(DRAIN_TIMEOUT) => {}
+        () = read => {}
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Http {
@@ -59,6 +92,9 @@ impl Http {
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(READ_TIMEOUT)
             .pool_idle_timeout(POOL_IDLE_TIMEOUT)
+            // Enough for every audio and video worker on HTTP/1.1; the
+            // default keeps any number.
+            .pool_max_idle_per_host(opts.threads.max(1) * 2)
             .tcp_keepalive(TCP_KEEPALIVE)
             .http2_max_header_list_size(HTTP2_MAX_HEADER_LIST_SIZE);
 
@@ -86,6 +122,7 @@ impl Http {
         };
         let status = resp.status();
         if !status.is_success() {
+            drain(cancel, resp).await;
             return Err(Error::HttpStatus { status: status.as_u16(), what: redact_query(url) });
         }
         tokio::select! {
@@ -132,7 +169,8 @@ fn needs_default_consent(cookies: &CookieSet) -> bool {
     // Only YouTube's own cookies count, as yt-dlp reads them for
     // www.youtube.com: Google-only exports still need the consent cookie.
     let for_youtube = |domain: &str| {
-        let host = domain.trim_start_matches('.').to_ascii_lowercase();
+        // `cookies::parse_netscape` already lowercased it.
+        let host = domain.trim_start_matches('.');
         host == "youtube.com" || host.ends_with(".youtube.com")
     };
     !cookies.cookies.iter().filter(|cookie| for_youtube(&cookie.domain)).any(|cookie| match cookie.name.as_str() {

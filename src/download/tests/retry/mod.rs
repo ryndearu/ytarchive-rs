@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use tokio::time::{sleep, timeout};
 
-use super::super::fragment::{RetryDecision, continue_fragment_download, retry_delay};
+use super::super::retry::{RetryDecision, continue_fragment_download, retry_delay};
 use super::*;
 use crate::types::{DEFAULT_FRAG_MAX_TRIES, FragThreadState, StreamProgress};
 
@@ -106,6 +106,42 @@ async fn a_live_fragment_is_given_up_only_while_the_rest_downloads() {
     assert_eq!(continue_fragment_download(&session, &mut state, moved(80)), RetryDecision::GiveUp);
     // Only this fragment is dropped; the stream goes on.
     assert!(!session.is_finished(DataType::Audio));
+}
+
+/// The fragment after the head keeps failing while the head moves on: the
+/// heads in its error and empty responses let the others go past it, so it's
+/// given up on instead of holding the download.
+#[tokio::test]
+async fn a_failing_fragment_at_the_head_does_not_hold_a_live_download() {
+    let head = Arc::new(AtomicU64::new(4));
+    let addr = test_http::serve({
+        let head = head.clone();
+        move |request| {
+            let seq = request_sequence(&request);
+            if seq == 5 {
+                head.store(100, Ordering::Relaxed);
+            }
+            let current = head.load(Ordering::Relaxed);
+            let (status, body) = match seq {
+                5 => ("503 Service Unavailable", Vec::new()),
+                // Not created yet, as googlevideo answers with 204.
+                _ if seq > current => ("204 No Content", Vec::new()),
+                _ => ("200 OK", fragment_body(seq)),
+            };
+            let response = fragment_response(status, current, &body);
+            async move { Some(response) }
+        }
+    })
+    .await;
+    let dir = temp_dir("failing-head");
+    let session = session_for(opts(2, false), &fragment_url(addr), true);
+    let (mut stream_params, _rx) = params(&dir, 4, DownloadState::default());
+    stream_params.retry_sleep = Duration::from_millis(1);
+    stream_params.start_sq = Some(0);
+    stream_params.capture_duration = Some(Duration::from_secs(60));
+    let out = timeout(Duration::from_secs(10), download_stream(session, stream_params)).await.expect("held").unwrap();
+    assert_eq!(out.skipped, [5]);
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// `--retry-frags 0` retries a live fragment forever, but not once a capture
@@ -224,19 +260,30 @@ fn waits_longer_after_repeated_server_failures() {
 
 #[tokio::test]
 async fn refreshed_url_is_retried_after_403_on_ended_stream() {
-    let expired_url = serve_until(5, vec![], 0, None).await;
-    let fresh_url = serve(5, vec![]).await;
-    let dir = temp_dir("refresh-403-ended");
-    let session = Session::for_test_with_refresh(
-        opts(1, false),
-        Some(FragmentUrl::with_sq_param(&expired_url)),
-        false,
-        Arc::new({
-            let fresh = FragmentUrl::with_sq_param(&fresh_url);
-            move || Some(fresh.clone())
-        }),
-    );
-    let out = download_quickly(session, &dir, 5).await;
-    assert_complete(&out, &dir, 5);
-    fs::remove_dir_all(&dir).unwrap();
+    // An `expire` in the past refreshes on the first 403, not after every try.
+    for (query, forbidden_count) in [("", 2), ("&expire=1", 1)] {
+        let forbidden = Arc::new(AtomicU64::new(0));
+        let on_forbidden: OnForbidden = Arc::new({
+            let forbidden = forbidden.clone();
+            move || {
+                forbidden.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        let expired_url = serve_until(5, vec![], 0, Some(on_forbidden)).await + query;
+        let fresh_url = serve(5, vec![]).await;
+        let dir = temp_dir("refresh-403-ended");
+        let session = Session::for_test_with_refresh(
+            opts(1, false),
+            Some(FragmentUrl::with_sq_param(&expired_url)),
+            false,
+            Arc::new({
+                let fresh = FragmentUrl::with_sq_param(&fresh_url);
+                move || Some(fresh.clone())
+            }),
+        );
+        let out = download_quickly(session, &dir, 5).await;
+        assert_complete(&out, &dir, 5);
+        assert_eq!(forbidden.load(Ordering::Relaxed), forbidden_count, "{query:?}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -2,6 +2,7 @@
 //! and sends the results to the stream's writer.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::mem;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -141,16 +142,23 @@ impl Dispatch {
         self.wake.notify_waiters();
         self.in_flight = self.in_flight.saturating_sub(1);
         self.downloaded += u64::from(downloaded);
-        if let Some(head_seq) = head {
-            let max = self.max_seq.map_or(head_seq, |max| max.max(head_seq));
-            self.max_seq = Some(max);
-            // The stop was judged near an older head; this one shows that
-            // fragments after it exist.
-            if self.stop_from.is_some_and(|stop| stop.saturating_add(2) < max) {
-                self.stop_from = None;
-                self.retry.append(&mut self.ended);
-            }
+        self.see_head(head);
+    }
+
+    /// Records a head from any response, waking waiting workers when it's new.
+    fn see_head(&mut self, head: Option<u64>) {
+        let Some(head_seq) = head else { return };
+        if self.max_seq.is_some_and(|max| max >= head_seq) {
+            return;
         }
+        self.max_seq = Some(head_seq);
+        // The stop was judged near an older head; this one shows that
+        // fragments after it exist.
+        if self.stop_from.is_some_and(|stop| stop.saturating_add(2) < head_seq) {
+            self.stop_from = None;
+            self.retry.append(&mut self.ended);
+        }
+        self.wake.notify_waiters();
     }
 }
 
@@ -172,6 +180,12 @@ pub(super) async fn worker(
     retry_sleep: Duration,
 ) {
     let mut state = FragThreadState::new(name.clone(), data_type, retry_sleep);
+    // Built from the OS string, as `display()` would mangle a non-UTF-8 path.
+    let frag_prefix = frag_prefix.map(|path| {
+        let mut prefix = path.into_os_string();
+        prefix.push(".frag");
+        prefix
+    });
     let wake = lock(&dispatch).wake.clone();
     loop {
         if session.is_stopping() || session.is_finished(data_type) {
@@ -207,8 +221,19 @@ pub(super) async fn worker(
             Take::Seq(seq, max) => (seq, max),
         };
         state.reset_for(seq, max, downloaded);
-        let frag_file = frag_prefix.as_ref().map(|path| PathBuf::from(format!("{}.frag{seq}.ts", path.display())));
-        let outcome = download_fragment(&session, &mut state, frag_file, &|| lock(&dispatch).progress()).await;
+        let frag_file = frag_prefix.as_ref().map(|prefix| {
+            let mut name = OsString::with_capacity(prefix.len() + 24);
+            name.push(prefix);
+            name.push(seq.to_string());
+            name.push(".ts");
+            PathBuf::from(name)
+        });
+        let outcome = download_fragment(&session, &mut state, frag_file, &|head| {
+            let mut dispatch = lock(&dispatch);
+            dispatch.see_head(head);
+            dispatch.progress()
+        })
+        .await;
         let (downloaded, head, end_at) = match &outcome {
             FragOutcome::Downloaded(fragment) => (true, fragment.x_head_seqnum, None),
             FragOutcome::EndOfStream => (false, None, Some(seq)),

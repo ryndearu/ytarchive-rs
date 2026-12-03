@@ -113,6 +113,19 @@ impl Session {
         lock(self.urls.get(data_type)).clone()
     }
 
+    fn has_url(&self, data_type: DataType) -> bool {
+        lock(self.urls.get(data_type)).is_some()
+    }
+
+    fn url_is(&self, data_type: DataType, url: &FragmentUrl) -> bool {
+        lock(self.urls.get(data_type)).as_ref() == Some(url)
+    }
+
+    /// Whether `data_type` has a URL other than `old`.
+    fn has_url_other_than(&self, data_type: DataType, old: &FragmentUrl) -> bool {
+        lock(self.urls.get(data_type)).as_ref().is_some_and(|url| url != old)
+    }
+
     /// Every URL used for `data_type`, newest first.
     pub fn known_urls(&self, data_type: DataType) -> Vec<FragmentUrl> {
         lock(self.known.get(data_type)).iter().rev().cloned().collect()
@@ -192,8 +205,8 @@ impl Session {
     /// an in-flight refresh rather than skipping and burning retries on the
     /// old URL. Returns whether `data_type` now has a different URL.
     pub async fn refresh_url_if_unchanged(&self, data_type: DataType, current: &FragmentUrl) -> bool {
-        if self.url(data_type).as_ref() != Some(current) {
-            return self.url(data_type).is_some();
+        if !self.url_is(data_type, current) {
+            return self.has_url(data_type);
         }
         #[cfg(test)]
         if let Some(hook) = &self.on_refresh {
@@ -201,7 +214,7 @@ impl Session {
                 self.set_url(data_type, Some(url));
                 *lock(&self.last_url_refresh) = clock_now();
             }
-            return self.url(data_type).as_ref().is_some_and(|updated| updated != current);
+            return self.has_url_other_than(data_type, current);
         }
         let Some(mutex) = &self.extractor else {
             return false;
@@ -214,11 +227,11 @@ impl Session {
             _ = self.cancel.cancelled() => return false,
             guard = mutex.lock() => guard,
         };
-        if self.url(data_type).as_ref() == Some(current) && !self.is_unavailable() {
+        if self.url_is(data_type, current) && !self.is_unavailable() && extractor.due() {
             log_debug!("{}: Attempting to retrieve a new download URL", data_type.as_str());
             self.run_refresh(&mut extractor).await;
         }
-        self.url(data_type).as_ref().is_some_and(|updated| updated != current)
+        self.has_url_other_than(data_type, current)
     }
 
     /// Session for tests: fixed URLs, no extractor.

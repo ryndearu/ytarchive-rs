@@ -48,10 +48,9 @@ impl Session {
     }
 
     fn periodic_refresh_targets(&self) -> (bool, bool) {
-        let need_audio =
-            !self.opts.video_only && self.url(DataType::Audio).is_some() && !self.is_finished(DataType::Audio);
+        let need_audio = !self.opts.video_only && self.has_url(DataType::Audio) && !self.is_finished(DataType::Audio);
         let need_video =
-            self.video_itag.is_some() && self.url(DataType::Video).is_some() && !self.is_finished(DataType::Video);
+            self.video_itag.is_some() && self.has_url(DataType::Video) && !self.is_finished(DataType::Video);
         (need_audio, need_video)
     }
 

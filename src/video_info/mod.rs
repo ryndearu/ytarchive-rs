@@ -152,7 +152,9 @@ impl Extractor {
         format!("https://www.youtube.com/watch?v={video_id}")
     }
 
-    fn due(&self) -> bool {
+    /// Whether extraction may run now: not within the cooldown after the
+    /// last one, and the stream isn't unavailable.
+    pub fn due(&self) -> bool {
         !self.unavailable
             && !self.cancel.is_cancelled()
             && self.last_updated.is_none_or(|updated| elapsed_at_least(updated, MIN_UPDATE_INTERVAL))

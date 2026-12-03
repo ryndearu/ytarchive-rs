@@ -10,15 +10,15 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use tokio::task::JoinSet;
 
 use super::db_sink::DbSink;
-use super::fragment::{content_type, drain, fragment_request, header_u64};
+use super::fragment::{content_type, fragment_request, header_u64, unix_now};
 use super::sink::Event;
 use crate::error::Result;
-use crate::http::without_query;
+use crate::http::{drain, without_query};
 use crate::session::Session;
 use crate::stream_meta::local_unix_timestamp;
 use crate::types::{DataType, FragData, Fragment, FragmentUrl};
@@ -61,10 +61,6 @@ impl Span {
     }
 }
 
-fn unix_now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |duration| duration.as_secs())
-}
-
 /// The URLs that haven't expired.
 fn usable(urls: Vec<FragmentUrl>) -> Vec<FragmentUrl> {
     let now = unix_now();
@@ -104,7 +100,7 @@ async fn fetch(
             Ok(response) if response.status().is_success() => response,
             Ok(response) => {
                 log_debug!("Recovery of fragment {seq}: HTTP {}", response.status());
-                drain(&session, response).await;
+                drain(&session.cancel, response).await;
                 continue;
             }
             Err(error) => {
@@ -190,14 +186,19 @@ pub async fn recover(
         let mut queue = targets.into_iter();
         let mut tasks = JoinSet::new();
         let mut recovered = 0u64;
-        loop {
+        let mut refill = |tasks: &mut JoinSet<_>| {
             while tasks.len() < threads
                 && !session.is_stopping()
                 && let Some(seq) = queue.next()
             {
                 tasks.spawn(fetch(session.clone(), urls.clone(), seq, preferred.clone()));
             }
+        };
+        refill(&mut tasks);
+        loop {
             let Some(res) = tasks.join_next().await else { break };
+            // Before storing, so the next fetch runs during the write.
+            refill(&mut tasks);
             let (seq, Some(frag)) = (match res {
                 Ok(pair) => pair,
                 Err(error) => {

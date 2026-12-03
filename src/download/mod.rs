@@ -3,6 +3,7 @@
 mod db_sink;
 mod fragment;
 mod recovery;
+mod retry;
 mod sink;
 mod state_saver;
 mod stream;
