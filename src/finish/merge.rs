@@ -96,7 +96,7 @@ impl Finish<'_> {
             || audio_mux.as_ref().zip(self.audio_mux.as_ref()).is_some_and(|(next, prev)| next.output != prev.output);
         if output_changed {
             let command = mux::mux_file_contents(&options.ffmpeg_path, &mux, audio_mux.as_ref());
-            if let Err(error) = write_file_with_mode(&self.mux_file.dest, command.as_bytes(), options.file_mode).await {
+            if let Err(error) = write_file_with_mode(&self.mux_file.dest, command, options.file_mode).await {
                 log_warn!("Failed to update the mux file: {error}");
             }
         }
@@ -246,7 +246,7 @@ impl Finish<'_> {
         };
         let rest = audio_mux.filter(|_| mux.is_some());
         let command = mux::mux_file_contents(&self.opts.ffmpeg_path, first, rest);
-        if let Err(error) = write_file_with_mode(&self.mux_file.dest, command.as_bytes(), self.opts.file_mode).await {
+        if let Err(error) = write_file_with_mode(&self.mux_file.dest, command, self.opts.file_mode).await {
             log_warn!("Failed to update the mux file: {error}");
         }
     }

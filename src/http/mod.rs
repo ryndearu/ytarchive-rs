@@ -34,6 +34,8 @@ const HTTP2_MAX_HEADER_LIST_SIZE: u32 = 1 << 20;
 /// unread body closes an HTTP/1.1 connection (HTTP/2 only resets the stream).
 const DRAIN_LIMIT: u64 = 8 * 1024;
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+/// Above any fragment, so a wrong `Content-Length` can't reserve much.
+const PREALLOCATE_LIMIT: u64 = 64 << 20;
 
 /// Reads a small error body so its HTTP/1.1 connection can be reused.
 pub async fn drain(cancel: &CancellationToken, mut response: Response) {
@@ -60,6 +62,19 @@ pub async fn drain(cancel: &CancellationToken, mut response: Response) {
         _ = tokio::time::sleep(DRAIN_TIMEOUT) => {}
         () = read => {}
     }
+}
+
+/// Reads a body into one buffer of its announced size; `bytes()` keeps every
+/// chunk, then copies them all.
+pub async fn read_body(mut response: Response) -> reqwest::Result<Bytes> {
+    let Some(length) = response.content_length().filter(|length| *length <= PREALLOCATE_LIMIT) else {
+        return response.bytes().await;
+    };
+    let mut body = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
+    while let Some(chunk) = response.chunk().await? {
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body.into())
 }
 
 #[derive(Debug, Clone)]
@@ -151,7 +166,7 @@ impl Http {
             )));
         }
         log_debug!("Writing {} bytes to {}", data.len(), path.display());
-        write_file_with_mode(path, &data, mode).await
+        write_file_with_mode(path, data, mode).await
     }
 }
 

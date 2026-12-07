@@ -9,7 +9,7 @@ use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue, ORIGIN, REFERER};
 
 use super::retry::{RetryDecision, continue_fragment_download, give_up_forbidden, retry_delay};
 use crate::error::Error;
-use crate::http::{drain, is_transient_status, without_query};
+use crate::http::{drain, is_transient_status, read_body, without_query};
 use crate::log;
 use crate::session::Session;
 use crate::types::{
@@ -146,7 +146,7 @@ pub(super) async fn download_fragment(
                 let body = tokio::select! {
                     biased;
                     _ = session.cancel.cancelled() => return FragOutcome::Stopped,
-                    result = resp.bytes() => result,
+                    result = read_body(resp) => result,
                 };
                 match body {
                     Err(error) => Some(FetchError::Transport(error)),
@@ -163,7 +163,7 @@ pub(super) async fn download_fragment(
                         }
                         let data = match &frag_file {
                             None => FragData::Memory(body),
-                            Some(path) => match write_file_with_mode(path, &body, session.opts.file_mode).await {
+                            Some(path) => match write_file_with_mode(path, body, session.opts.file_mode).await {
                                 Ok(()) => FragData::File(path.clone()),
                                 Err(error) => {
                                     log_debug!(

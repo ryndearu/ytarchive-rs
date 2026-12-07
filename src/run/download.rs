@@ -195,7 +195,7 @@ pub(super) async fn download(
         && let Some(comment) = prepared.metadata.get("comment").filter(|text| !text.is_empty())
     {
         let temp = plan.temp(".description");
-        match write_file_with_mode(&temp, comment.as_bytes(), opts.file_mode).await {
+        match write_file_with_mode(&temp, comment.clone(), opts.file_mode).await {
             Ok(()) => description = Some(Moved { temp, dest: plan.final_path(".description") }),
             Err(error) => log_warn!("Error writing description file: {error}"),
         }
@@ -229,7 +229,7 @@ pub(super) async fn download(
         .then(|| ffmpeg_args(&MuxInput { video: None, ..main_input }));
     let mux_file = Moved { temp: plan.temp(".ffmpeg.txt"), dest: plan.final_path(".ffmpeg.txt") };
     let mux_text = mux_file_contents(&opts.ffmpeg_path, &mux, audio_mux.as_ref());
-    if let Err(error) = write_file_with_mode(&mux_file.temp, mux_text.as_bytes(), opts.file_mode).await {
+    if let Err(error) = write_file_with_mode(&mux_file.temp, mux_text, opts.file_mode).await {
         log_warn!("Failed to write initial mux file: {error}");
     }
 

@@ -20,6 +20,10 @@ use crate::session::Session;
 use crate::types::{DataType, Fragment, FragmentUrl, SavedDownload};
 use crate::util::{apply_mode, lock, remove_file_with_retry};
 
+/// Smaller than most fragments, so `BufWriter` writes them directly instead of
+/// copying them into its buffer first (1 MiB was 7–13% slower).
+const EXPORT_BUFFER: usize = 128 * 1024;
+
 pub struct DbSink {
     /// Shared so database operations can run on a blocking thread.
     conn: Arc<Mutex<Connection>>,
@@ -221,7 +225,7 @@ impl DbSink {
     }
 
     fn write_export(&self, out: &Path, mode: u32) -> Result<(u64, u64)> {
-        let mut file = BufWriter::with_capacity(1 << 20, File::create(out)?);
+        let mut file = BufWriter::with_capacity(EXPORT_BUFFER, File::create(out)?);
         apply_mode(out, mode);
         let conn = lock(&self.conn);
         let mut stmt = conn.prepare("SELECT mime, data FROM segments ORDER BY seq")?;

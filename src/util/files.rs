@@ -57,14 +57,14 @@ pub fn apply_mode(path: &Path, mode: u32) {
 
 /// Writes `data` to `path` and sets its mode. Removes the file on failure so
 /// no partial file is left behind.
-pub async fn write_file_with_mode(path: &Path, data: &[u8], mode: u32) -> Result<()> {
-    // One blocking task for the write and the mode (tokio::fs::write copies
-    // the data too, then the mode would block an async thread).
+pub async fn write_file_with_mode(path: &Path, data: impl AsRef<[u8]> + Send + 'static, mode: u32) -> Result<()> {
+    // One blocking task for the write and the mode (otherwise the mode would
+    // block an async thread). Taking `data` by value saves a copy.
     let res = spawn_blocking({
-        let (path, data) = (path.to_path_buf(), data.to_vec());
+        let path = path.to_path_buf();
         move || -> io::Result<()> {
             let mut file = fs::File::create(&path)?;
-            file.write_all(&data)?;
+            file.write_all(data.as_ref())?;
             apply_file_mode(&file, &path, mode);
             Ok(())
         }
