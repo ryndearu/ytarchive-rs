@@ -24,7 +24,9 @@ const DEFAULT_CONSENT_COOKIE: &str = "SOCS=CAI; Domain=.youtube.com; Path=/; Sec
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Max idle time between body reads; catches stalled fragment downloads.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
-const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+/// Longer than the default `--monitor-channel` interval (60 s), so each poll
+/// reuses the connection instead of making a new one.
+const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 const TCP_KEEPALIVE: Duration = Duration::from_secs(30);
 /// YouTube sends ~20 KB of response headers to Firefox user agents, above
 /// hyper's 16 KB HTTP/2 default, which fails with PROTOCOL_ERROR.

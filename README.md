@@ -235,7 +235,7 @@ By default, a stream that goes private mid-recording ends the download. With `--
 
 ### PO tokens and cookies
 
-yt-dlp does the extraction, so pass PO tokens to it with `--ytdlp-opts`, e.g. `--ytdlp-opts "--extractor-args youtube:po_token=..."`. Cookies (`-c cookies.txt`, Netscape format) are used by yt-dlp and by ytarchive's own requests to the watch, `/live`, and `/streams` pages.
+yt-dlp does the extraction, so pass PO tokens to it with `--ytdlp-opts`, e.g. `--ytdlp-opts "--extractor-args youtube:po_token=..."`. yt-dlp doesn't merge `youtube:` extractor args: these replace any from your yt-dlp config, so repeat the ones you need. Cookies (`-c cookies.txt`, Netscape format) are used by yt-dlp and by ytarchive's own requests to the watch, `/live`, and `/streams` pages.
 
 yt-dlp gets the cookies file itself, so it can save refreshed cookies back. If it can't read the file, ytarchive warns and passes a repaired copy instead, and cookies refreshed in that run aren't saved back. JSON cookie exports aren't supported.
 

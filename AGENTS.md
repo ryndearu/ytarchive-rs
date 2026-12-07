@@ -32,6 +32,7 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (a fork o
 - Clone for an async block inside a spawn, under the same name: `tokio::spawn({ let session = session.clone(); async move { … } })`.
 - Comments: only a non-obvious *why* (especially where behavior differs from Go), or a contract the code doesn't show (when data is copied, what `None` means, why a value is clamped). No summaries or section headers.
 - Cookies are read twice on purpose. `cookies.rs` follows Go for ytarchive's own requests; `ytdlp_cookies/` mirrors yt-dlp's loader only to decide whether yt-dlp needs a repaired copy. Keep them separate.
+- Never pass yt-dlp `--extractor-args` from ytarchive: a later `youtube:` set replaces the whole set from the user's config (PO tokens, `player_client`) instead of merging. `skip=hls` was tried this way and saved no measurable time.
 
 ## Testing
 
