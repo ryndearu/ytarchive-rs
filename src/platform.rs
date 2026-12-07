@@ -46,12 +46,21 @@ const ENABLE_QUICK_EDIT_MODE: u32 = 0x0040;
 #[cfg(windows)]
 const ENABLE_EXTENDED_FLAGS: u32 = 0x0080;
 
+#[cfg(windows)]
+const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
+
 /// Turns on ANSI escapes for the console; `false` when it can't (a legacy
 /// console). Called before the first log line, so startup errors aren't
 /// printed with raw escape codes.
 #[cfg(windows)]
 pub fn enable_ansi() -> bool {
-    enable_ansi_support::enable_ansi_support().is_ok()
+    use winapi_util::console;
+    let stderr = io::stderr();
+    let Ok(mode) = console::mode(&stderr) else {
+        return false;
+    };
+    mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0
+        || console::set_mode(&stderr, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING).is_ok()
 }
 
 #[cfg(not(windows))]

@@ -44,7 +44,6 @@ tokio-util = "0.7.20"
 
 # Safe wrappers for the Windows console and power calls (no `unsafe` here).
 [target.'cfg(windows)'.dependencies]
-enable-ansi-support = "0.3.1"
 keepawake = "0.6.1"
 winapi-util = "0.1.11"
 
