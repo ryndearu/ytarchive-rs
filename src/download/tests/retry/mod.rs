@@ -52,6 +52,26 @@ async fn expired_urls_on_an_ended_stream_keep_the_partial_file() {
 }
 
 #[tokio::test]
+async fn an_expired_url_on_an_unavailable_stream_is_tried_once() {
+    let forbidden = Arc::new(AtomicU64::new(0));
+    let on_forbidden: OnForbidden = Arc::new({
+        let forbidden = forbidden.clone();
+        move || {
+            forbidden.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    let url = serve_until(5, vec![], 0, Some(on_forbidden)).await + "&expire=1";
+    let dir = temp_dir("expired-unavailable");
+    let session = session_for(Options { frag_max_tries: 10, ..opts(1, false) }, &url, false);
+    session.set_unavailable();
+    let out = download_quickly(session, &dir, 5).await;
+
+    assert_eq!(out.state.fragments, 0);
+    assert_eq!(forbidden.load(Ordering::Relaxed), 1);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
 async fn a_stream_that_ends_while_its_fragments_fail_keeps_the_partial_file() {
     // Fragments from 5 on get 500. While live that is an outage and they are
     // retried without limit; once the stream has ended the tries run out,

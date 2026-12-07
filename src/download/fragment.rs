@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use reqwest::StatusCode;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue, ORIGIN, REFERER};
 
-use super::retry::{RetryDecision, continue_fragment_download, retry_delay};
+use super::retry::{RetryDecision, continue_fragment_download, give_up_forbidden, retry_delay};
 use crate::error::Error;
 use crate::http::{drain, is_transient_status, without_query};
 use crate::log;
@@ -221,7 +221,13 @@ pub(super) async fn download_fragment(
         if session.is_stopping() {
             return FragOutcome::Stopped;
         }
-        match continue_fragment_download(session, state, progress(seen_head)) {
+        // Go retried to the try limit, but an unavailable stream gets no new URL.
+        let decision = if was_403 && !refreshed && session.is_unavailable() && url.is_expired(unix_now()) {
+            give_up_forbidden(session, state)
+        } else {
+            continue_fragment_download(session, state, progress(seen_head))
+        };
+        match decision {
             RetryDecision::Retry => {}
             RetryDecision::GiveUp => return FragOutcome::Missing,
             RetryDecision::EndOfStream => return FragOutcome::EndOfStream,

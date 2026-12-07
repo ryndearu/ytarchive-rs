@@ -99,20 +99,7 @@ pub fn continue_fragment_download(
     }
 
     if state.is_403 {
-        if session.is_unavailable() {
-            log_warn!(
-                "{}: Download link likely expired and stream is privated or members only, cannot continue download",
-                state.name
-            );
-        } else {
-            log_warn!(
-                "{}: Download link has likely expired and the stream has probably finished processing.",
-                state.name
-            );
-            log_warn!("{}: You might want to use yt-dlp to download instead.", state.name);
-        }
-        session.set_finished(state.data_type);
-        return RetryDecision::GiveUp;
+        return give_up_forbidden(session, state);
     }
 
     // The "near the head" checks in this file differ by one from each other
@@ -146,6 +133,21 @@ pub fn continue_fragment_download(
     // was probably never created. Stop only this sequence and later ones so
     // workers still retrying earlier fragments can finish.
     RetryDecision::EndOfStream
+}
+
+/// Ends the stream after 403s that a new URL can't fix.
+pub(super) fn give_up_forbidden(session: &Session, state: &FragThreadState) -> RetryDecision {
+    if session.is_unavailable() {
+        log_warn!(
+            "{}: Download link likely expired and stream is privated or members only, cannot continue download",
+            state.name
+        );
+    } else {
+        log_warn!("{}: Download link has likely expired and the stream has probably finished processing.", state.name);
+        log_warn!("{}: You might want to use yt-dlp to download instead.", state.name);
+    }
+    session.set_finished(state.data_type);
+    RetryDecision::GiveUp
 }
 
 /// How long to wait before the next attempt: the fragment duration, as in
