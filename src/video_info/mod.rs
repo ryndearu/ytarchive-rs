@@ -72,7 +72,7 @@ pub struct Extractor {
     /// Qualities from the CLI (or prompted while waiting).
     pub selected: Vec<String>,
     /// Codec preference from the CLI; `None` = default order.
-    pub codecs: Option<Vec<VideoCodec>>,
+    pub codecs: Option<[VideoCodec; 3]>,
     /// Video itag once chosen: `Some(None)` = audio only. Later refreshes
     /// reuse it instead of selecting again.
     pub fixed_itag: Option<Option<u32>>,
@@ -105,7 +105,8 @@ impl Extractor {
     ) -> Self {
         let (is_channel, video_id) = match input {
             InputUrl::Channel { .. } => (true, String::new()),
-            InputUrl::Video { id } | InputUrl::GoogleVideo { id, .. } => (false, id.clone()),
+            InputUrl::Video { id } => (false, id.clone()),
+            InputUrl::GoogleVideo(gvideo) => (false, gvideo.id.clone()),
         };
         let selected = opts.quality.as_deref().map(formats::parse_quality_selection).unwrap_or_default();
         Self {
@@ -123,7 +124,7 @@ impl Extractor {
             wait: opts.wait,
             retry_secs: opts.retry_stream.map(|duration| duration.as_secs()),
             selected,
-            codecs: opts.codecs.clone(),
+            codecs: opts.codecs,
             fixed_itag: opts.audio_only.then_some(None),
             printed_info: None,
             reported_unusable: HashSet::new(),
@@ -374,10 +375,15 @@ impl Extractor {
             Some(itag) => formats::select_fixed(urls, itag, video_only),
             // Kept until a stream passes: a channel wait may pass this one
             // over and select again for the next.
-            None => formats::select_interactive(urls, self.selected.clone(), self.codecs.as_deref(), video_only)
-                .await
-                .inspect_err(|error| log_error!("{error}"))
-                .ok()?,
+            None => formats::select_interactive(
+                urls,
+                self.selected.clone(),
+                self.codecs.as_ref().map(<[VideoCodec; 3]>::as_slice),
+                video_only,
+            )
+            .await
+            .inspect_err(|error| log_error!("{error}"))
+            .ok()?,
         };
         if let Err(error) = formats::validate(&sel, video_only) {
             log_error!("{error}");

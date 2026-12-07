@@ -34,16 +34,19 @@ pub fn is_googlevideo(url: &str) -> bool {
 impl Cli {
     /// `--codec`, else Go's `--av1`/`--vp9`/`--h264` flags (flagged codecs
     /// first in av1 > vp9 > h264 order), else `None` (ask later).
-    fn codec_order(&self) -> Option<Vec<VideoCodec>> {
-        if let Some(list) = &self.codec {
-            return Some(list.0.clone());
+    fn codec_order(&self) -> Option<[VideoCodec; 3]> {
+        if let Some(list) = self.codec {
+            return Some(list.0);
         }
-        let flagged: Vec<VideoCodec> =
-            [(VideoCodec::Av1, self.av1), (VideoCodec::Vp9, self.vp9), (VideoCodec::H264, self.h264)]
-                .into_iter()
-                .filter_map(|(codec, on)| on.then_some(codec))
-                .collect();
-        (!flagged.is_empty()).then(|| complete_codec_order(&flagged))
+        let mut flagged = [VideoCodec::Av1; 3];
+        let mut len = 0usize;
+        for (codec, on) in [(VideoCodec::Av1, self.av1), (VideoCodec::Vp9, self.vp9), (VideoCodec::H264, self.h264)] {
+            if on && let Some(slot) = flagged.get_mut(len) {
+                *slot = codec;
+                len += 1;
+            }
+        }
+        (len > 0).then(|| complete_codec_order(flagged.get(..len).unwrap_or_default()))
     }
 
     /// Validates flag combinations and resolves them into `Options`.

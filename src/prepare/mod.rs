@@ -71,12 +71,12 @@ pub async fn prepare(
     input: &InputUrl,
     skip_ids: &HashSet<String>,
 ) -> PrepareOutcome {
-    if let InputUrl::GoogleVideo { id, itag, url } = input {
-        let Some(sel) = gvideo_selection(opts, *itag, url.clone()).await else {
+    if let InputUrl::GoogleVideo(gvideo) = input {
+        let Some(sel) = gvideo_selection(opts, gvideo.itag, gvideo.url.clone()).await else {
             return PrepareOutcome::Failed { id: None, transient: false };
         };
         let mut format_info = new_format_info();
-        format_info.insert("id".into(), id.clone());
+        format_info.insert("id".into(), gvideo.id.clone());
         format_info.insert("url".into(), input.page_url());
         // No page to take defaults from: only what the user gave.
         let overrides: MetaInfo = opts.metadata_overrides.iter().cloned().collect();
@@ -84,7 +84,7 @@ pub async fn prepare(
         return PrepareOutcome::Ready(Box::new(Prepared {
             extractor: None,
             sel,
-            video_id: id.clone(),
+            video_id: gvideo.id.clone(),
             live: false,
             last_sq: None,
             target_duration: DEFAULT_TARGET_DURATION_SECS,

@@ -4,6 +4,13 @@ use crate::error::{Error, Result};
 use crate::types::{AUDIO_ITAG, DataType, FragmentUrl, gvideo_param};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoogleVideoInput {
+    pub id: String,
+    pub itag: u32,
+    pub url: FragmentUrl,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputUrl {
     /// A specific video: watch, youtu.be, /live/ID, /shorts/ID.
     Video { id: String },
@@ -11,7 +18,7 @@ pub enum InputUrl {
     /// whatever the channel is currently streaming or has scheduled.
     Channel { live_url: String },
     /// A direct googlevideo fragment URL.
-    GoogleVideo { id: String, itag: u32, url: FragmentUrl },
+    GoogleVideo(Box<GoogleVideoInput>),
 }
 
 impl InputUrl {
@@ -20,7 +27,7 @@ impl InputUrl {
         match self {
             InputUrl::Video { id } => format!("https://www.youtube.com/watch?v={id}"),
             InputUrl::Channel { live_url } => live_url.clone(),
-            InputUrl::GoogleVideo { id, .. } => format!("https://www.youtube.com/watch?v={id}"),
+            InputUrl::GoogleVideo(input) => format!("https://www.youtube.com/watch?v={}", input.id),
         }
     }
 }
@@ -31,8 +38,8 @@ pub fn parse_input_url(raw: &str) -> Result<InputUrl> {
     let raw = raw.trim();
     let parsed =
         reqwest::Url::parse(raw).map_err(|error| Error::InvalidArg(format!("invalid URL '{raw}': {error}")))?;
-    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
-    let host = host.strip_prefix("www.").or_else(|| host.strip_prefix("m.")).unwrap_or(&host);
+    let host = parsed.host_str().unwrap_or("");
+    let host = host.strip_prefix("www.").or_else(|| host.strip_prefix("m.")).unwrap_or(host);
     let path = parsed.path();
     let lower_path = path.to_ascii_lowercase();
 
@@ -80,8 +87,8 @@ pub fn parse_input_url(raw: &str) -> Result<InputUrl> {
         let (url, itag) = parse_gvideo_url(raw, data_type)?;
         let id = gvideo_param(&parsed, "id").unwrap_or_default();
         // The id parameter looks like `VIDEOID.N`.
-        let id = id.rsplit_once('.').map_or(id.as_str(), |(value, _)| value).to_string();
-        return Ok(InputUrl::GoogleVideo { id, itag, url });
+        let id = id.rsplit_once('.').map_or(id.as_ref(), |(value, _)| value).to_string();
+        return Ok(InputUrl::GoogleVideo(Box::new(GoogleVideoInput { id, itag, url })));
     }
 
     Err(Error::InvalidArg("the provided URL is not a known valid YouTube URL".into()))
@@ -92,7 +99,7 @@ pub fn parse_input_url(raw: &str) -> Result<InputUrl> {
 pub fn parse_gvideo_url(raw: &str, data_type: DataType) -> Result<(FragmentUrl, u32)> {
     let parsed = reqwest::Url::parse(raw.trim())
         .map_err(|error| Error::InvalidArg(format!("error parsing Google Video URL: {error}")))?;
-    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    let host = parsed.host_str().unwrap_or("");
     if !host.ends_with(".googlevideo.com") {
         return Err(Error::InvalidArg("not a Google Video URL".into()));
     }
@@ -193,9 +200,9 @@ mod tests {
         ];
         for (name, raw, first) in cases {
             match parse_input_url(raw).unwrap() {
-                InputUrl::GoogleVideo { id, itag, url } => {
-                    assert_eq!((id.as_str(), itag), ("abc", 299), "{name}");
-                    assert_eq!(url.for_seq(1), first, "{name}");
+                InputUrl::GoogleVideo(input) => {
+                    assert_eq!((input.id.as_str(), input.itag), ("abc", 299), "{name}");
+                    assert_eq!(input.url.for_seq(1), first, "{name}");
                 }
                 other => panic!("{name}: {other:?}"),
             }

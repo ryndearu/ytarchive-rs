@@ -108,7 +108,8 @@ async fn direct_url_uses_only_metadata_overrides() {
     });
     let http = Http::new(&options, Default::default()).unwrap();
     let url = FragmentUrl::with_sq_param("https://r.googlevideo.com/videoplayback?itag=140&noclen=1");
-    let input = InputUrl::GoogleVideo { id: "vid1".into(), itag: 140, url };
+    let input =
+        InputUrl::GoogleVideo(Box::new(crate::input_url::GoogleVideoInput { id: "vid1".into(), itag: 140, url }));
     let outcome = prepare(&options, &http, &CancellationToken::new(), &input, &HashSet::new()).await;
     let PrepareOutcome::Ready(prepared) = outcome else { panic!("expected Ready") };
     let expected: MetaInfo = [("title".to_string(), "Stream vid1".to_string())].into();

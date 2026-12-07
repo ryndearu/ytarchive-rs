@@ -39,8 +39,8 @@ const NETWORK: &str = "Network Options";
 const VERBOSITY: &str = "Verbosity Options";
 
 /// A parsed `--codec` list (newtype so clap treats it as one value).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CodecList(pub Vec<VideoCodec>);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodecList(pub [VideoCodec; 3]);
 
 #[derive(Debug, Parser)]
 #[command(

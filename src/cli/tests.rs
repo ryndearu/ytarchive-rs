@@ -107,13 +107,13 @@ fn repeated_flags_take_the_last_value() {
 fn codec_selection() {
     use VideoCodec::*;
     let codecs = |args: &[&str]| opts(args).unwrap().codecs;
-    assert_eq!(codecs(&["y", "--codec", "vp9/h264", "u"]), Some(vec![Vp9, H264, Av1]));
-    assert_eq!(codecs(&["y", "--codec", "vp9/best", "u"]), Some(vec![Vp9, Av1, H264]));
-    assert_eq!(codecs(&["y", "--codec", "h264/best", "u"]), Some(vec![H264, Av1, Vp9]));
-    assert_eq!(codecs(&["y", "--codec", "H264", "u"]), Some(vec![H264, Av1, Vp9]));
-    assert_eq!(codecs(&["y", "--codec", "best", "u"]), Some(vec![Av1, Vp9, H264]));
+    assert_eq!(codecs(&["y", "--codec", "vp9/h264", "u"]), Some([Vp9, H264, Av1]));
+    assert_eq!(codecs(&["y", "--codec", "vp9/best", "u"]), Some([Vp9, Av1, H264]));
+    assert_eq!(codecs(&["y", "--codec", "h264/best", "u"]), Some([H264, Av1, Vp9]));
+    assert_eq!(codecs(&["y", "--codec", "H264", "u"]), Some([H264, Av1, Vp9]));
+    assert_eq!(codecs(&["y", "--codec", "best", "u"]), Some([Av1, Vp9, H264]));
     // Go's flags still work: flagged first, av1 > vp9 > h264.
-    assert_eq!(codecs(&["y", "--h264", "--vp9", "u"]), Some(vec![Vp9, H264, Av1]));
+    assert_eq!(codecs(&["y", "--h264", "--vp9", "u"]), Some([Vp9, H264, Av1]));
     assert!(Cli::try_parse_from(os_args(&["y", "--codec", "", "u"])).is_err());
     assert!(Cli::try_parse_from(os_args(&["y", "--codec", "hevc", "u"])).is_err());
     assert!(Cli::try_parse_from(os_args(&["y", "--codec", "hevc/best", "u"])).is_err());
@@ -202,7 +202,7 @@ fn misc_resolution() {
     assert_eq!(options.metadata_overrides, vec![("title".into(), "%(title)s".into())]);
     assert_eq!(options.ytdlp_opts, ["--extractor-args", "youtube:player_client=web"]);
     assert_eq!(options.capture_duration, Some(Duration::from_secs(5400)));
-    assert_eq!(options.codecs, Some(vec![VideoCodec::Av1, VideoCodec::Vp9, VideoCodec::H264]));
+    assert_eq!(options.codecs, Some([VideoCodec::Av1, VideoCodec::Vp9, VideoCodec::H264]));
     assert_eq!(options.log_level, LogLevel::Debug);
     assert_eq!(options.ip_version, IpVersion::V6);
     assert_eq!(options.save_state_on_cancel, Action::DoNot);
