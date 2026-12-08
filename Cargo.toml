@@ -8,8 +8,14 @@ license = "MIT"
 
 [dependencies]
 bytes = "1.12.1"
-chrono = "0.4.45"
-clap = { version = "4.6.7", features = ["derive"] }
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+clap = { version = "4.6.7", default-features = false, features = [
+    "std",
+    "derive",
+    "help",
+    "usage",
+    "error-context",
+] }
 # rustls with `ring`: no OpenSSL, cmake, or nasm; certificates from the OS store.
 reqwest = { version = "0.13.5", default-features = false, features = [
     "rustls-no-provider",
@@ -22,10 +28,10 @@ reqwest = { version = "0.13.5", default-features = false, features = [
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = [
-    "rt-multi-thread",
+    "rt",
     "macros",
     "fs",
     "io-util",
@@ -38,7 +44,6 @@ tokio-util = "0.7.20"
 
 # Safe wrappers for the Windows console and power calls (no `unsafe` here).
 [target.'cfg(windows)'.dependencies]
-enable-ansi-support = "0.3.1"
 keepawake = "0.6.1"
 winapi-util = "0.1.11"
 

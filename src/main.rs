@@ -39,7 +39,7 @@ mod ytdlp_cookies;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let cli = cli::Cli::parse_normalized();
     if !platform::enable_ansi() {

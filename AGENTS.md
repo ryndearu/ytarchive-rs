@@ -17,6 +17,7 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (a fork o
 - `rust-toolchain.toml` pins the Rust version; raise it in its own commit. When a dependency needs newer Rust, update `rust-version` in `Cargo.toml` and the oldest version in the README's "Building from source".
 - TLS is rustls with `ring` and the OS certificate store. No OpenSSL.
 - No custom allocator without measuring (mimalloc used 2–4× the memory).
+- Tokio is `current_thread`: ~30% less CPU and up to 6 MiB less memory than multi-thread, as fast at 20 ms latency (13–18% slower with `-t 4` only on a zero-latency local server). Keep blocking work (files, SQLite) in `spawn_blocking`, or it stalls every download.
 - Keep panic unwinding (no `panic = "abort"`): download code catches panicked workers, and `ConsoleGuard` restores the Windows console.
 
 ## Code
