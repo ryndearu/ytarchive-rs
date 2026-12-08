@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::player::Outcome;
 use super::*;
+use crate::error::Error;
 use crate::http::Http;
 use crate::input_url::InputUrl;
 use crate::test_http;

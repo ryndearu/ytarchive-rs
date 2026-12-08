@@ -1,14 +1,15 @@
 //! `--ytdlp-info` mode: yt-dlp provides status, metadata, and URLs.
 
-use std::time::Duration;
+use std::mem;
 
+use super::wait::PollTimer;
 use super::{ENDED_MESSAGE, Extractor, MAX_RETRIES, RETRY_DELAY};
 use crate::error::Error;
 use crate::http::is_transient_status;
-use crate::stream_meta::{apply_metadata, default_metadata, format_info_from_ytdlp, local_unix_timestamp};
+use crate::stream_meta::{format_info_from_ytdlp, local_unix_timestamp};
 use crate::types::{FormatSelection, LiveStatus, YtdlpExtraction};
 use crate::util::seconds_to_duration_and_time_str;
-use crate::util::{sleep_or_cancel, sleep_wall_clock};
+use crate::util::sleep_or_cancel;
 use crate::{log, log_debug, log_error, log_general, log_warn, ytdlp};
 
 enum Step {
@@ -17,58 +18,65 @@ enum Step {
     Cancelled,
 }
 
+const TRANSIENT_YTDLP_NEEDLES: &[&str] = &[
+    "timed out",
+    "unable to download webpage",
+    "unable to download api page",
+    "could not resolve host",
+    "max retries exceeded",
+    "host is unreachable",
+    "broken pipe",
+    // A bot check passes after a while.
+    "not a bot",
+    "failed to resolve",
+    "temporary failure in name resolution",
+    "connection refused",
+    "connection reset",
+    "network is unreachable",
+    "no route to host",
+    "getaddrinfo failed",
+    "name or service not known",
+    "nodename nor servname",
+    "eof occurred",
+    "unexpected_eof",
+    "remotedisconnected",
+    "connection aborted",
+    "proxyerror",
+    "incompleteread",
+    "incomplete read",
+    "http error 5",
+    "http error 429",
+    // Empty or cut-off output, still there after retries.
+    "no json in yt-dlp output",
+];
+
+const CHANNEL_OFFLINE_NEEDLES: &[&str] =
+    &["not currently live", "not live", "no live", "live event will begin", "this live event has ended"];
+
 pub(super) fn is_transient_error(error: &Error) -> bool {
     match error {
         Error::Http(_) | Error::Io(_) => true,
         Error::HttpStatus { status, .. } => is_transient_status(*status),
         Error::Ytdlp(message) => {
             let lower = message.to_ascii_lowercase();
-            [
-                "timed out",
-                "unable to download webpage",
-                "unable to download api page",
-                "could not resolve host",
-                "max retries exceeded",
-                "host is unreachable",
-                "broken pipe",
-                // A bot check passes after a while.
-                "not a bot",
-                "failed to resolve",
-                "temporary failure in name resolution",
-                "connection refused",
-                "connection reset",
-                "network is unreachable",
-                "no route to host",
-                "getaddrinfo failed",
-                "name or service not known",
-                "nodename nor servname",
-                "eof occurred",
-                "unexpected_eof",
-                "remotedisconnected",
-                "connection aborted",
-                "proxyerror",
-                "incompleteread",
-                "incomplete read",
-                "http error 5",
-                "http error 429",
-                // Empty or cut-off output, still there after retries.
-                "no json in yt-dlp output",
-            ]
-            .iter()
-            .any(|needle| lower.contains(needle))
+            TRANSIENT_YTDLP_NEEDLES.iter().any(|needle| lower.contains(needle))
         }
         _ => false,
     }
 }
 
-fn is_channel_offline_error(error: &Error) -> bool {
-    let Error::Ytdlp(message) = error else {
-        return false;
-    };
-    let lower = message.to_ascii_lowercase();
-    ["not currently live", "not live", "no live", "live event will begin", "this live event has ended"]
-        .iter()
-        .any(|needle| lower.contains(needle))
+fn classify_channel_error(error: &Error) -> (bool, bool) {
+    match error {
+        Error::Http(_) | Error::Io(_) => (false, true),
+        Error::HttpStatus { status, .. } => (false, is_transient_status(*status)),
+        Error::Ytdlp(message) => {
+            let lower = message.to_ascii_lowercase();
+            let offline = CHANNEL_OFFLINE_NEEDLES.iter().any(|needle| lower.contains(needle));
+            let transient = !offline && TRANSIENT_YTDLP_NEEDLES.iter().any(|needle| lower.contains(needle));
+            (offline, transient)
+        }
+        _ => (false, false),
+    }
 }
 
 impl Extractor {
@@ -128,37 +136,10 @@ impl Extractor {
 
     /// Runs yt-dlp until the stream is no longer upcoming (waiting as
     /// configured) and has usable URLs and a sequence boundary.
-    /// Waits one poll interval on a channel, announcing the wait the first
-    /// time. Returns `false` if cancelled.
-    async fn wait_channel_poll(
-        &mut self,
-        secs: u64,
-        poll_count: &mut u32,
-        total_waited: &mut u64,
-        newlines: bool,
-    ) -> bool {
-        if *poll_count == 0 {
-            log::finish_inline();
-            if !self.ask_ahead().await {
-                return false;
-            }
-            log_general!("You have opted to wait for a livestream to be scheduled. Retrying every {secs} seconds.");
-        }
-        if !sleep_wall_clock(&self.cancel, Duration::from_secs(secs)).await {
-            return false;
-        }
-        *poll_count += 1;
-        *total_waited += secs;
-        log::retry_status(*poll_count, *total_waited, newlines);
-        true
-    }
-
     async fn extract_usable(&mut self, probe_head: bool) -> Option<YtdlpExtraction> {
-        let newlines = self.opts.status_newlines;
         let waiting_on_channel = self.is_channel && !self.in_progress && self.retry_secs.is_some();
         let mut retries = 0u32;
-        let mut poll_count = 0u32;
-        let mut total_waited = 0u64;
+        let mut poll = PollTimer::new(self.opts.status_newlines);
         let mut polling_announced = false;
         let mut last_warned: Option<String> = None;
 
@@ -179,12 +160,13 @@ impl Extractor {
                             log_error!("yt-dlp extraction failed: {error}");
                             return None;
                         }
-                        if is_channel_offline_error(&error) {
+                        let (offline, transient) = classify_channel_error(&error);
+                        if offline {
                             retries = 0;
                             // Back to idle: warn again if an error comes back.
                             last_warned = None;
                         }
-                        if !is_channel_offline_error(&error) && !is_transient_error(&error) {
+                        if !offline && !transient {
                             let text = error.to_string();
                             if last_warned.as_deref() != Some(text.as_str()) {
                                 log_warn!("yt-dlp failed while waiting on channel: {text}");
@@ -195,7 +177,10 @@ impl Extractor {
                         } else {
                             log_debug!("yt-dlp extraction failed while waiting on channel: {error}");
                         }
-                        if !self.wait_channel_poll(secs, &mut poll_count, &mut total_waited, newlines).await {
+                        let msg = format!(
+                            "You have opted to wait for a livestream to be scheduled. Retrying every {secs} seconds."
+                        );
+                        if !self.wait_channel_step(&mut poll, secs, &msg).await {
                             return None;
                         }
                         continue;
@@ -260,15 +245,10 @@ impl Extractor {
                 let waited = if let Some(start) = (!polling).then_some(info.start_unix).flatten() {
                     super::sleep_until_unix(&self.cancel, start).await
                 } else {
-                    sleep_wall_clock(&self.cancel, interval).await
+                    poll.step(&self.cancel, secs).await
                 };
                 if !waited {
                     return None;
-                }
-                if polling {
-                    poll_count += 1;
-                    total_waited += secs;
-                    log::retry_status(poll_count, total_waited, newlines);
                 }
                 continue;
             }
@@ -289,7 +269,9 @@ impl Extractor {
                     log_general!("{text}");
                     last_warned = Some(text);
                 }
-                if !self.wait_channel_poll(secs, &mut poll_count, &mut total_waited, newlines).await {
+                let msg =
+                    format!("You have opted to wait for a livestream to be scheduled. Retrying every {secs} seconds.");
+                if !self.wait_channel_step(&mut poll, secs, &msg).await {
                     return None;
                 }
                 continue;
@@ -333,7 +315,7 @@ impl Extractor {
     }
 
     pub(super) async fn get_video_info_ytdlp(&mut self, probe_head: bool) -> Option<FormatSelection> {
-        let info = self.extract_usable(probe_head).await?;
+        let mut info = self.extract_usable(probe_head).await?;
         if self.cancel.is_cancelled() || self.unavailable {
             return None;
         }
@@ -367,25 +349,19 @@ impl Extractor {
             self.is_channel = false;
             log_debug!("Pinned the download to {}", self.page_url);
         }
-        if let Some(sequence) = info.last_sq {
-            self.last_sq = Some(sequence);
-        }
-        if info.target_duration > 0 {
-            self.target_duration = info.target_duration;
-        }
-        if !self.in_progress
-            && let Some(start) = info.start_unix
-        {
-            log_general!("Stream started at time {}", local_unix_timestamp(start));
-        }
+        let is_live = info.is_live;
+        self.apply_timing(info.last_sq, info.target_duration);
         if !self.in_progress {
+            if let Some(start) = info.start_unix {
+                log_general!("Stream started at time {}", local_unix_timestamp(start));
+            }
             let page = format!("https://www.youtube.com/watch?v={}", self.video_id);
-            self.format_info = format_info_from_ytdlp(&info, &page);
-            self.metadata = apply_metadata(&default_metadata(&self.opts.metadata_overrides), &self.format_info);
-            self.thumbnail = info.thumbnail.clone();
-            self.in_progress = true;
+            let thumbnail = mem::take(&mut info.thumbnail);
+            let format_info = format_info_from_ytdlp(info, page);
+            self.finish_selection(format_info, thumbnail, is_live);
+        } else {
+            self.live = is_live;
         }
-        self.live = info.is_live;
         Some(sel)
     }
 }

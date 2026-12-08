@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::{Error, Result};
 use crate::http::Http;
 use crate::log_debug;
+use crate::types::player_response::{LockupBadgeStyle, VideoBadgeStyle};
 use crate::types::{PlayerResponse, RichItemContent, YtInitialData};
 
 pub const PLAYER_RESPONSE_DECL: &str = "var ytInitialPlayerResponse =";
@@ -139,13 +140,13 @@ impl StreamItem<'_> {
             .metadata_rows
             .iter()
             .flat_map(|row| &row.badges)
-            .any(|badge| badge.badge_view_model.badge_style == "BADGE_MEMBERS_ONLY")
+            .any(|badge| badge.badge_view_model.badge_style == LockupBadgeStyle::MembersOnly)
             || self
                 .content
                 .video_renderer
                 .badges
                 .iter()
-                .any(|badge| badge.metadata_badge_renderer.style == "BADGE_STYLE_TYPE_MEMBERS_ONLY")
+                .any(|badge| badge.metadata_badge_renderer.style == VideoBadgeStyle::MembersOnly)
     }
 }
 
@@ -159,7 +160,7 @@ fn stream_item(content: &RichItemContent) -> Option<StreamItem<'_>> {
                 .badges
                 .iter()
                 .chain(&overlay.thumbnail_overlay_badge_view_model.thumbnail_badges)
-                .any(|badge| badge.thumbnail_badge_view_model.badge_style == "THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE")
+                .any(|badge| badge.thumbnail_badge_view_model.badge_style == LockupBadgeStyle::Live)
         });
         return Some(StreamItem { id: &lockup.content_id, live, content });
     }
@@ -167,8 +168,10 @@ fn stream_item(content: &RichItemContent) -> Option<StreamItem<'_>> {
     if video.video_id.is_empty() {
         return None;
     }
-    let live =
-        video.thumbnail_overlays.iter().any(|overlay| overlay.thumbnail_overlay_time_status_renderer.style == "LIVE");
+    let live = video
+        .thumbnail_overlays
+        .iter()
+        .any(|overlay| overlay.thumbnail_overlay_time_status_renderer.style == VideoBadgeStyle::Live);
     Some(StreamItem { id: &video.video_id, live, content })
 }
 
@@ -257,7 +260,7 @@ mod tests {
         // A `};` inside a string doesn't end the object early.
         assert_eq!(player_response.video_details.short_description, "};x");
         assert!(player_response.microformat.player_microformat_renderer.live_broadcast_details.is_live_now);
-        assert_eq!(player_response.streaming_data.adaptive_formats[0].target_duration_sec, 5.0);
+        assert_eq!(player_response.streaming_data.adaptive_formats.first().unwrap().target_duration_sec, 5.0);
         assert_eq!(extract_json(WATCH_HTML, INITIAL_DATA_DECL), Some(r#"{"x":1}"#));
         assert_eq!(
             extract_json(r#"<script>var ytInitialData = {"x":1};var other = {"y":2};</script>"#, INITIAL_DATA_DECL),

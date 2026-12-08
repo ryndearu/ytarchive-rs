@@ -9,9 +9,10 @@ use std::time::Duration;
 
 use self::channel::warn_once;
 use self::offline::{OfflineStep, OfflineWaitState};
+use super::wait::PollTimer;
+use super::ytdlp_mode::is_transient_error;
 use super::{ENDED_MESSAGE, Extractor, MAX_RETRIES, RETRY_DELAY, sleep_until_unix};
 use crate::error::Error;
-use crate::http::is_transient_status;
 use crate::types::player_response::{PLAYABLE_ERROR, PLAYABLE_OFFLINE, PLAYABLE_OK, PLAYABLE_UNPLAYABLE};
 use crate::types::{DEFAULT_POLL_SECS, PlayerResponse};
 use crate::util::{sleep_or_cancel, sleep_wall_clock};
@@ -27,14 +28,6 @@ pub enum Outcome {
     /// Got one, but it can't be downloaded (not live, unplayable, user
     /// declined to wait, cancelled, ...).
     NotUsable,
-}
-
-fn is_transient_http(error: &Error) -> bool {
-    match error {
-        Error::Http(_) | Error::Io(_) => true,
-        Error::HttpStatus { status, .. } => is_transient_status(*status),
-        _ => false,
-    }
 }
 
 pub(super) const POLL: Duration = Duration::from_secs(DEFAULT_POLL_SECS);
@@ -56,15 +49,12 @@ fn log_unplayable(player_response: &PlayerResponse, ended: bool, in_progress: bo
 
 impl Extractor {
     pub(super) async fn get_playable_player_response(&mut self) -> Outcome {
-        let newlines = self.opts.status_newlines;
         let wait_on_channel = self.is_channel && self.retry_secs.is_some() && !self.in_progress;
         let mut wait_state = OfflineWaitState {
             first_wait: true,
-            live_waited: 0,
-            retry_count: 0,
+            poll: PollTimer::new(self.opts.status_newlines),
             secs_late: 0,
             wait_on_channel,
-            newlines,
         };
         let mut response_retries = 0u32;
         let mut all_transient = true;
@@ -120,14 +110,7 @@ impl Extractor {
                 Err(Error::NoMembersStream) => {
                     if wait_on_channel {
                         log_debug!("No members-only stream is live on the channel yet");
-                        if !self
-                            .reset_and_wait_on_channel(
-                                &mut wait_state.live_waited,
-                                &mut wait_state.retry_count,
-                                newlines,
-                            )
-                            .await
-                        {
+                        if !self.reset_and_wait_on_channel(&mut wait_state.poll).await {
                             return Outcome::NotUsable;
                         }
                         continue;
@@ -137,7 +120,7 @@ impl Extractor {
                     return Outcome::NotFound;
                 }
                 Err(error) => {
-                    let transient = is_transient_http(&error);
+                    let transient = is_transient_error(&error);
                     (Err(error.to_string()), transient)
                 }
             };
@@ -154,14 +137,7 @@ impl Extractor {
                         // this is a mistyped channel, expired cookies, or a page
                         // change.
                         warn_once(&mut last_warned, format!("Error while waiting on channel: {err}"), transient);
-                        if !self
-                            .reset_and_wait_on_channel(
-                                &mut wait_state.live_waited,
-                                &mut wait_state.retry_count,
-                                newlines,
-                            )
-                            .await
-                        {
+                        if !self.reset_and_wait_on_channel(&mut wait_state.poll).await {
                             return Outcome::NotUsable;
                         }
                         continue;
@@ -200,10 +176,7 @@ impl Extractor {
                 let message = format!("Playability status: {}. Reason: {}", playability.status, playability.reason);
                 if wait_on_channel {
                     warn_once(&mut last_warned, message, false);
-                    if !self
-                        .reset_and_wait_on_channel(&mut wait_state.live_waited, &mut wait_state.retry_count, newlines)
-                        .await
-                    {
+                    if !self.reset_and_wait_on_channel(&mut wait_state.poll).await {
                         return Outcome::NotUsable;
                     }
                     continue;
@@ -216,10 +189,7 @@ impl Extractor {
             }
             if details.video_id.is_empty() {
                 if wait_on_channel {
-                    if !self
-                        .reset_and_wait_on_channel(&mut wait_state.live_waited, &mut wait_state.retry_count, newlines)
-                        .await
-                    {
+                    if !self.reset_and_wait_on_channel(&mut wait_state.poll).await {
                         return Outcome::NotUsable;
                     }
                     continue;
@@ -274,10 +244,7 @@ impl Extractor {
                     self.reset_to_channel();
                     continue;
                 }
-                if !self
-                    .reset_and_wait_on_channel(&mut wait_state.live_waited, &mut wait_state.retry_count, newlines)
-                    .await
-                {
+                if !self.reset_and_wait_on_channel(&mut wait_state.poll).await {
                     return Outcome::NotUsable;
                 }
                 continue;
@@ -343,22 +310,13 @@ impl Extractor {
                         // polling the video.
                         if wait_on_channel && self.channel_url.is_some() {
                             let secs = self.retry_secs.unwrap_or(DEFAULT_POLL_SECS);
-                            if wait_state.live_waited == 0 {
-                                log::finish_inline();
-                                if !self.ask_ahead().await {
-                                    return Outcome::NotUsable;
-                                }
-                                log_general!(
-                                    "The stream on the channel's /live page has not started. Checking the channel every {secs} seconds."
-                                );
-                            }
                             self.reset_to_channel();
-                            if !sleep_wall_clock(&self.cancel, Duration::from_secs(secs)).await {
+                            let message = format!(
+                                "The stream on the channel's /live page has not started. Checking the channel every {secs} seconds."
+                            );
+                            if !self.wait_channel_step(&mut wait_state.poll, secs, &message).await {
                                 return Outcome::NotUsable;
                             }
-                            wait_state.live_waited += secs;
-                            wait_state.retry_count += 1;
-                            log::retry_status(wait_state.retry_count, wait_state.live_waited, newlines);
                             continue;
                         }
                         log_general!("Livestream is offline, should have started, and does not have an end timestamp.");

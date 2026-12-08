@@ -5,10 +5,33 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use super::Extractor;
-use crate::log_error;
 use crate::prompt::{self, get_user_input};
 use crate::types::{Action, DEFAULT_POLL_SECS};
-use crate::util::sleep_or_cancel;
+use crate::util::{sleep_or_cancel, sleep_wall_clock};
+use crate::{log, log_error, log_general};
+
+/// Tracks retry count and elapsed wait seconds across polling loops.
+pub(super) struct PollTimer {
+    pub waited: u64,
+    pub retries: u32,
+    pub newlines: bool,
+}
+
+impl PollTimer {
+    pub fn new(newlines: bool) -> Self {
+        Self { waited: 0, retries: 0, newlines }
+    }
+
+    pub async fn step(&mut self, cancel: &CancellationToken, secs: u64) -> bool {
+        if !sleep_wall_clock(cancel, Duration::from_secs(secs)).await {
+            return false;
+        }
+        self.waited += secs;
+        self.retries += 1;
+        log::retry_status(self.retries, self.waited, self.newlines);
+        true
+    }
+}
 
 /// Sleeps until `unix` in chunks of at most 60 s, re-checking the wall clock
 /// because tokio's timer stops while the system is suspended.
@@ -51,6 +74,19 @@ pub(super) fn parse_wait_choice(answer: &str) -> WaitChoice {
 }
 
 impl Extractor {
+    /// Announces the wait and asks for quality on the first poll, then sleeps
+    /// one interval. Returns `false` if cancelled.
+    pub(super) async fn wait_channel_step(&mut self, poll: &mut PollTimer, secs: u64, first_msg: &str) -> bool {
+        if poll.waited == 0 {
+            log::finish_inline();
+            if !self.ask_ahead().await {
+                return false;
+            }
+            log_general!("{first_msg}");
+        }
+        poll.step(&self.cancel, secs).await
+    }
+
     /// Asks whether to wait for the scheduled time, poll, or give up.
     pub(super) async fn ask_wait_for_stream(&mut self) -> bool {
         prompt::explain(

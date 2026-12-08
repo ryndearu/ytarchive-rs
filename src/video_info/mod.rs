@@ -6,6 +6,7 @@ mod player;
 #[cfg(test)]
 mod tests;
 mod wait;
+mod watch_mode;
 mod ytdlp_mode;
 
 use std::collections::{HashMap, HashSet};
@@ -15,18 +16,17 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio_util::sync::CancellationToken;
 
 use self::wait::sleep_until_unix;
-use crate::error::Error;
 use crate::formats::{self, UrlMap};
 use crate::http::Http;
 use crate::input_url::InputUrl;
 use crate::live_from::is_offset;
-use crate::stream_meta::{apply_metadata, default_metadata, format_info_from_player_response, local_timestamp};
+use crate::stream_meta::{apply_metadata, default_metadata};
 use crate::types::{
-    Action, DEFAULT_POLL_SECS, DEFAULT_TARGET_DURATION_SECS, FormatInfo, FormatSelection, LiveStatus, MetaInfo,
-    Options, VideoCodec, new_format_info,
+    Action, DEFAULT_POLL_SECS, DEFAULT_TARGET_DURATION_SECS, FormatInfo, FormatSelection, MetaInfo, Options,
+    VideoCodec, new_format_info,
 };
 use crate::util::{clock_now, elapsed_at_least};
-use crate::{log_debug, log_error, log_general, log_warn, ytdlp};
+use crate::{log_error, log_general};
 
 /// Minimum time between two extractions; little changes faster than this.
 const MIN_UPDATE_INTERVAL: Duration = Duration::from_secs(DEFAULT_POLL_SECS);
@@ -240,132 +240,30 @@ impl Extractor {
         selection
     }
 
-    async fn get_video_info_player_response(&mut self, probe_head: bool) -> Option<FormatSelection> {
-        let outcome = self.get_playable_player_response().await;
-        let player_response = match outcome {
-            player::Outcome::Found(player_response) => player_response,
-            player::Outcome::NotFound => {
-                self.live = false;
-                self.unavailable = true;
-                return None;
-            }
-            player::Outcome::TransientError => {
-                self.transient_failure = true;
-                return None;
-            }
-            player::Outcome::NotUsable => return None,
-        };
-
-        let details = &player_response.microformat.player_microformat_renderer.live_broadcast_details;
-        // Set before extraction: once a stream ends, yt-dlp may fail or drop
-        // the URLs, and a stale `live` keeps workers waiting on the head.
-        if self.in_progress {
-            self.live = details.is_live_now;
-        }
-        if let Some(format) = player_response.streaming_data.adaptive_formats.first()
-            && format.target_duration_sec.is_finite()
-            && format.target_duration_sec > 0.0
-        {
-            self.target_duration = (format.target_duration_sec.round() as u32).max(1);
-        }
-
-        let extracted = if probe_head {
-            ytdlp::extract(&self.http, &self.opts, &self.page_url, false, &self.cancel).await
-        } else {
-            ytdlp::extract_urls(&self.opts, &self.page_url, false, &self.cancel).await
-        };
-        let info = match extracted {
-            Ok(info) => info,
-            Err(Error::Cancelled) => return None,
-            Err(error) => {
-                self.transient_failure = ytdlp_mode::is_transient_error(&error);
-                // The watch page can still say playable (cached) after yt-dlp
-                // already sees the stream private or removed.
-                if let Some(secs) = self.channel_wait_secs()
-                    && ytdlp::is_permanent_error(&error)
-                {
-                    log_general!(
-                        "The stream on the channel ({}) can't be downloaded ({error}); continuing to check the channel.",
-                        self.video_id
-                    );
-                    self.skip_channel_stream(secs, false).await;
-                    return None;
-                }
-                if ytdlp::is_ended_error(&error) {
-                    if self.in_progress {
-                        log_debug!("yt-dlp says the stream ended: {error}");
-                        self.live = false;
-                    } else {
-                        log_general!("{ENDED_MESSAGE}");
-                    }
-                } else if self.in_progress && ytdlp::is_permanent_error(&error) {
-                    log_warn!("yt-dlp says the stream can no longer be downloaded: {error}");
-                    self.live = false;
-                    self.unavailable = true;
-                } else if self.in_progress {
-                    log_warn!("yt-dlp extraction failed; continuing with current URLs: {error}");
-                } else {
-                    log_error!("yt-dlp extraction failed: {error}");
-                }
-                return None;
-            }
-        };
-        if let Some(sequence) = info.last_sq.filter(|last| *last > 0) {
+    pub(super) fn apply_timing(&mut self, last_sq: Option<u64>, target_duration: u32) {
+        if let Some(sequence) = last_sq {
             self.last_sq = Some(sequence);
         }
-        if info.target_duration > 0 {
-            self.target_duration = info.target_duration;
+        if target_duration > 0 {
+            self.target_duration = target_duration;
         }
-        // A cached watch page can still say live after yt-dlp sees the
-        // stream ended.
-        let live_now = details.is_live_now
-            && !matches!(info.live_status, LiveStatus::PostLive | LiveStatus::WasLive | LiveStatus::NotLive);
-        if !live_now && details.is_live_now {
-            log_debug!("The watch page says live, but yt-dlp says {:?}", info.live_status);
-            if self.in_progress {
-                self.live = false;
-            }
-        }
-        if !self.in_progress && !live_now && info.urls.is_empty() {
-            // Waiting on a channel: /live still showed a stream that ended.
-            if let Some(secs) = self.channel_wait_secs() {
-                log_general!(
-                    "The stream on the channel ({}) has ended; continuing to check the channel.",
-                    self.video_id
-                );
-                self.skip_channel_stream(secs, false).await;
-                return None;
-            }
-            log_general!("{ENDED_MESSAGE}");
-            return None;
-        }
+    }
 
-        let Some(sel) = self.select(&info.urls).await else {
-            if let Some(secs) = self.channel_wait_secs()
-                && !self.cancel.is_cancelled()
-            {
-                log_general!("Continuing to check the channel.");
-                self.skip_channel_stream(secs, true).await;
-            }
-            return None;
-        };
-        if !self.in_progress {
-            log_general!("Stream started at time {}", local_timestamp(&details.start_timestamp));
-            self.format_info = format_info_from_player_response(&player_response);
-            self.metadata = apply_metadata(&default_metadata(&self.opts.metadata_overrides), &self.format_info);
-            if let Some(updated) = player_response.microformat.player_microformat_renderer.thumbnail.thumbnails.first()
-            {
-                self.thumbnail = updated.url.clone();
-            }
-            self.in_progress = true;
-        }
-        self.live = live_now;
-        Some(sel)
+    pub(super) fn finish_selection(&mut self, format_info: FormatInfo, thumbnail: String, live: bool) {
+        self.format_info = format_info;
+        self.metadata = apply_metadata(&default_metadata(&self.opts.metadata_overrides), &self.format_info);
+        self.thumbnail = thumbnail;
+        self.in_progress = true;
+        self.live = live;
+        // Temporary channel-wait tracking is no longer needed once downloading.
+        self.channel_skip_ids.clear();
+        self.channel_skip_polls.clear();
+        self.reported_unusable.clear();
     }
 
     /// Chooses formats: interactively the first time, then the same itag on
     /// later refreshes.
-    async fn select(&mut self, urls: &UrlMap) -> Option<FormatSelection> {
+    pub(super) async fn select(&mut self, urls: &UrlMap) -> Option<FormatSelection> {
         if urls.is_empty() {
             log_error!("No download URLs found");
             return None;

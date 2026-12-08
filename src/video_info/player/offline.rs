@@ -1,21 +1,18 @@
-use std::time::Duration;
-
 use chrono::Utc;
 
+use super::super::wait::PollTimer;
 use super::{Extractor, Outcome, POLL, sleep_until_unix};
 use crate::stream_meta::local_unix_timestamp;
 use crate::types::player_response::PLAYABLE_OFFLINE;
 use crate::types::{Action, DEFAULT_POLL_SECS, PlayerResponse};
 use crate::util::sleep_wall_clock;
-use crate::{log, log_debug, log_error, log_general, log_warn};
+use crate::{log_debug, log_error, log_general, log_warn};
 
 pub(super) struct OfflineWaitState {
     pub first_wait: bool,
-    pub live_waited: u64,
-    pub retry_count: u32,
+    pub poll: PollTimer,
     pub secs_late: u64,
     pub wait_on_channel: bool,
-    pub newlines: bool,
 }
 
 pub(super) enum OfflineStep {
@@ -61,12 +58,9 @@ impl Extractor {
                 state.first_wait = false;
                 log_general!("Waiting for stream, retrying every {secs} seconds...");
             }
-            if !sleep_wall_clock(&self.cancel, Duration::from_secs(secs)).await {
+            if !state.poll.step(&self.cancel, secs).await {
                 return OfflineStep::Return(Outcome::NotUsable);
             }
-            state.live_waited += secs;
-            state.retry_count += 1;
-            log::retry_status(state.retry_count, state.live_waited, state.newlines);
             return OfflineStep::Continue;
         }
 
@@ -78,12 +72,9 @@ impl Extractor {
             self.retry_secs = Some(DEFAULT_POLL_SECS);
             // Already announced; later polls go through the branch above.
             state.first_wait = false;
-            if !sleep_wall_clock(&self.cancel, POLL).await {
+            if !state.poll.step(&self.cancel, DEFAULT_POLL_SECS).await {
                 return OfflineStep::Return(Outcome::NotUsable);
             }
-            state.live_waited += DEFAULT_POLL_SECS;
-            state.retry_count += 1;
-            log::retry_status(state.retry_count, state.live_waited, state.newlines);
             return OfflineStep::Continue;
         };
 
