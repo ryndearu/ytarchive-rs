@@ -1,6 +1,5 @@
 //! Private-stream recovery tests (`--recover-private`).
 
-use std::fs;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -28,16 +27,17 @@ async fn going_private(options: Options, head: u64, private_from: u64, older: bo
 
 #[tokio::test]
 async fn recovers_fragments_after_the_stream_goes_private() {
-    let (session, _) = going_private(recovery_opts(2), 12, 5, true).await;
-    let dir = temp_dir("recover");
-    let (stream_params, _rx) = params(&dir, 12, DownloadState::default());
-    let out = download_stream(session, stream_params).await.unwrap();
-    assert!(out.skipped.is_empty(), "{:?}", out.skipped);
-    assert_eq!(out.retry_until, None);
-    assert_eq!(out.state.fragments, 12);
-    out.pending_export.unwrap().export().await.unwrap();
-    assert_output(&dir.join("out.f140.ts"), 0..12);
-    fs::remove_dir_all(&dir).unwrap();
+    for frag_max_tries in [2, 0] {
+        let dir = temp_dir(&format!("recover-{frag_max_tries}"));
+        let options = Options { frag_max_tries, ..recovery_opts(2) };
+        let (session, _) = going_private(options, 12, 5, true).await;
+        let out = download_quickly(session, &dir, 12).await;
+        assert!(out.skipped.is_empty(), "tries {frag_max_tries}: {:?}", out.skipped);
+        assert_eq!(out.retry_until, None, "tries {frag_max_tries}");
+        assert_eq!(out.state.fragments, 12, "tries {frag_max_tries}");
+        out.pending_export.unwrap().export().await.unwrap();
+        assert_output(&dir.join("out.f140.ts"), 0..12);
+    }
 }
 
 #[tokio::test]
@@ -80,7 +80,6 @@ async fn recovery_gives_up_and_a_later_run_retries() {
     assert_eq!(progress_counts(&mut receiver), [5, 1, 1, 1, 1, 1, 1, 1]);
     out.pending_export.unwrap().export().await.unwrap();
     assert_output(&dir.join("out.f140.ts"), 0..12);
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A capture's last fragment, given up on while live, sits next to the head
@@ -112,7 +111,6 @@ async fn a_later_run_retries_a_capture_tail() {
     assert!(out.skipped.is_empty(), "{:?}", out.skipped);
     out.pending_export.unwrap().export().await.unwrap();
     assert_output(&dir.join("out.f140.ts"), 0..60);
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
@@ -170,7 +168,6 @@ async fn recovery_skips_fragments_stored_in_earlier_round() {
 
     out.pending_export.unwrap().export().await.unwrap();
     assert_output(&dir.join("out.f140.ts"), 0..10);
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Newer URLs are tried first, so 3 dead ones come before the working one;
@@ -194,8 +191,6 @@ async fn recovery_starts_at_the_url_that_worked() {
     let out = download_stream(session, stream_params).await.unwrap();
     assert_eq!(out.state.fragments, 42);
     assert_eq!(*dead_requests.lock().unwrap(), 3);
-    drop(out);
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
@@ -215,50 +210,32 @@ async fn a_killed_download_keeps_the_head() {
     assert!(task.await.unwrap_err().is_cancelled(), "the download ended before the kill");
     let kept = read_kept(&dir, 140).unwrap();
     assert_eq!(kept.head, Some(200));
-    // A blocking write that outlives the abort can still be adding files here.
-    fs::remove_dir_all(&dir).ok();
 }
 
 #[tokio::test]
-async fn no_recovery_while_the_stream_is_available() {
-    // A 403 on a public stream ends the download as before (no rounds).
-    let url = serve_until(12, vec![], 5, None).await;
-    let dir = temp_dir("recover-none");
-    let (stream_params, _rx) = params(&dir, 12, DownloadState::default());
-    let started = Instant::now();
-    let out = download_stream(session_for(recovery_opts(1), &url, false), stream_params).await.unwrap();
-    assert_eq!(out.skipped, [5, 6, 7, 8, 9]);
-    assert!(started.elapsed() < Duration::from_secs(5));
-    drop(out);
-    fs::remove_dir_all(&dir).unwrap();
-}
-
-#[tokio::test]
-async fn no_recovery_without_the_flag() {
-    // Plain --sqlite: a private stream ends the download as in v0.1.0, even
-    // though a working URL is known, and nothing is kept for a later run.
-    let (session, _) = going_private(sqlite_opts(1), 12, 5, true).await;
-    let dir = temp_dir("recover-off");
-    let (stream_params, _rx) = params(&dir, 12, DownloadState::default());
-    let out = download_stream(session, stream_params).await.unwrap();
-    assert_eq!(out.skipped, [5]);
-    assert_eq!(out.retry_until, None);
-    out.pending_export.unwrap().export().await.unwrap();
-    assert_output(&dir.join("out.f140.ts"), 0..5);
-    assert!(read_kept(&dir, 140).is_none());
-    fs::remove_dir_all(&dir).unwrap();
-}
-
-#[tokio::test]
-async fn unlimited_retries_still_enter_private_recovery_on_403() {
-    let options = Options { frag_max_tries: 0, ..recovery_opts(2) };
-    let (session, _) = going_private(options, 8, 3, true).await;
-    let dir = temp_dir("recover-retry-zero");
-    let out = download_quickly(session, &dir, 8).await;
-    assert!(out.skipped.is_empty(), "{:?}", out.skipped);
-    assert_eq!(out.state.fragments, 8);
-    drop(out);
-    fs::remove_dir_all(&dir).unwrap();
+async fn no_recovery_when_available_or_disabled() {
+    // Available stream with --recover-private: 403 ends the download without recovery rounds.
+    {
+        let dir = temp_dir("recover-none");
+        let url = serve_until(12, vec![], 5, None).await;
+        let (stream_params, _rx) = params(&dir, 12, DownloadState::default());
+        let started = Instant::now();
+        let out = download_stream(session_for(recovery_opts(1), &url, false), stream_params).await.unwrap();
+        assert_eq!(out.skipped, [5, 6, 7, 8, 9]);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+    // Plain --sqlite without --recover-private: private stream ends and keeps nothing.
+    {
+        let dir = temp_dir("recover-off");
+        let (session, _) = going_private(sqlite_opts(1), 12, 5, true).await;
+        let (stream_params, _rx) = params(&dir, 12, DownloadState::default());
+        let out = download_stream(session, stream_params).await.unwrap();
+        assert_eq!(out.skipped, [5]);
+        assert_eq!(out.retry_until, None);
+        out.pending_export.unwrap().export().await.unwrap();
+        assert_output(&dir.join("out.f140.ts"), 0..5);
+        assert!(read_kept(&dir, 140).is_none());
+    }
 }
 
 #[tokio::test]
@@ -276,5 +253,4 @@ async fn recovery_storage_error_stops_session() {
     let err = download_stream(session.clone(), stream_params).await.unwrap_err();
     assert!(matches!(err, Error::Sqlite(_)), "{err}");
     assert!(session.is_stopping(), "recovery storage error must stop the sibling stream");
-    fs::remove_dir_all(&dir).unwrap();
 }

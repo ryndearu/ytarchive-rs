@@ -1,12 +1,7 @@
 use std::fs;
 
 use super::*;
-
-/// One folder per test with no shared parent, so removing it leaves nothing
-/// behind and can't touch a test running in parallel.
-fn dir(test: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("ytarchive-rs-mux-{}-{test}", std::process::id()))
-}
+use crate::test_http::TestDir;
 
 #[test]
 fn thumbnail_and_container_per_output() {
@@ -37,7 +32,7 @@ fn thumbnail_and_container_per_output() {
             &["-attach", "-movflags"][..],
         ),
     ] {
-        let out_dir = dir(case);
+        let out_dir = TestDir::new(&format!("mux-{case}"));
         let cmd = ffmpeg_args(&MuxInput {
             audio: Some(Path::new("a.ts")),
             video: video.then(|| Path::new("v.ts")),
@@ -53,22 +48,14 @@ fn thumbnail_and_container_per_output() {
         assert!(!absent.iter().any(|part| joined.contains(part)), "{case}: {joined}");
         // ffmpeg 9 rejects -thread_queue_size before an input (exit code 234).
         assert!(!joined.contains("-thread_queue_size"), "{case}: {joined}");
+        let remapped = cmd.args_with_inputs(&[(Path::new("a.ts"), Path::new("tmp/a.ts"))]);
+        assert!(remapped.iter().any(|arg| arg == "tmp/a.ts"), "{case}: {remapped:?}");
     }
 }
 
 #[test]
-fn avoids_existing_output() {
-    let out_dir = dir("exists");
-    fs::create_dir_all(&out_dir).unwrap();
-    fs::write(out_dir.join("out.mp4"), b"").unwrap();
-    assert_eq!(unused_output(&out_dir, "out", "mp4"), out_dir.join("out-1.mp4"));
-    fs::remove_dir_all(&out_dir).unwrap();
-}
-
-#[test]
-fn output_name_is_picked_again_before_muxing() {
-    let out_dir = dir("taken-later");
-    fs::create_dir_all(&out_dir).unwrap();
+fn avoids_existing_output_and_refreshes_before_muxing() {
+    let out_dir = TestDir::new("mux-taken-later");
     let mut cmd = ffmpeg_args(&MuxInput {
         audio: Some(Path::new("a.ts")),
         video: Some(Path::new("v.ts")),
@@ -83,11 +70,11 @@ fn output_name_is_picked_again_before_muxing() {
     assert_eq!(cmd.args, before);
 
     fs::write(&cmd.output, b"").unwrap();
+    assert_eq!(unused_output(&out_dir, "out", "mp4"), out_dir.join("out-1.mp4"));
     assert!(cmd.refresh_unused_output());
     assert_eq!(cmd.output, out_dir.join("out-1.mp4"));
     assert_eq!(cmd.args.last(), Some(&path_text(&cmd.output)));
     assert_eq!(cmd.args[..cmd.args.len() - 1], before[..before.len() - 1]);
-    fs::remove_dir_all(&out_dir).unwrap();
 }
 
 #[test]
