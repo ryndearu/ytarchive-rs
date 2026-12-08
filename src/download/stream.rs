@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use super::db_sink::{MetaUpdate, Saved, save_end_async, save_info_async};
 use super::fragment::unix_now;
 use super::recovery::{Span, append_stopped_holes, recover};
-use super::sink::{self, Event, Sink, remove_frag_file};
+use super::sink::{self, Event, Sink, remove_frag_files};
 use super::state_saver::StateSaver;
 use super::stream_params::{StreamOutcome, StreamParams};
 use super::worker::{Dispatch, Msg, load_max_seq, new_max_seq_atomic, worker};
@@ -171,50 +171,83 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
     let mut store_err = None;
     let is_db = sink.is_db();
     while let Some(msg) = receiver.recv().await {
-        let (seq, frag) = match msg {
-            Msg::Done(fragment) => (fragment.seq, Some(fragment)),
-            Msg::Missing(seq) => (seq, None),
-            Msg::StorageError(seq, error) => {
-                log_error!("{name}: Error writing temp fragment {seq}: {error}");
+        let events = if !is_db {
+            let mut batch = Vec::with_capacity(1);
+            let mut batch_err = None;
+            let mut current = Some(msg);
+            while let Some(item) = current {
+                match item {
+                    Msg::Done(fragment) => batch.push((fragment.seq, Some(fragment))),
+                    Msg::Missing(seq) => batch.push((seq, None)),
+                    Msg::StorageError(seq, error) => {
+                        log_error!("{name}: Error writing temp fragment {seq}: {error}");
+                        batch_err = Some(error);
+                        session.stop();
+                        break;
+                    }
+                }
+                current = receiver.try_recv().ok();
+            }
+            if let Some(error) = batch_err {
+                remove_frag_files(batch.into_iter().filter_map(|(_, frag)| frag)).await;
                 store_err = Some(error);
-                session.stop();
                 break;
             }
-        };
-        let (meta, next_saved) = if is_db && recovering && frag.is_some() {
-            let max_seq = load_max_seq(&max_seq_atomic);
-            let (send_urls, url_count) = if session.known_url_count(data_type) != saved.urls {
-                let urls = session.known_urls_oldest_first(data_type);
-                let count = urls.len();
-                (urls, count)
-            } else {
-                (Vec::new(), saved.urls)
-            };
-            let send_head = max_seq.filter(|_| saved.head != max_seq);
-            let next = (url_count, max_seq.or(saved.head));
-            (MetaUpdate { head: send_head, urls: send_urls }, Some(next))
-        } else {
-            (MetaUpdate::default(), None)
-        };
-        let events = match sink.push(seq, frag, meta).await {
-            Ok(events) => {
-                if !is_db {
+            match sink.push_ts_batch(batch).await {
+                Ok(events) => {
                     let should_wake = lock(&dispatch).set_waiting_bytes(sink.waiting_bytes());
                     if should_wake {
                         wake.notify_waiters();
                     }
+                    events
                 }
-                if let Some((url_count, head_seq)) = next_saved {
-                    saved.urls = url_count;
-                    saved.head = head_seq;
+                Err(error) => {
+                    log_error!("{name}: Error storing fragments for {}: {error}", params.data_file.display());
+                    store_err = Some(error);
+                    session.stop();
+                    break;
                 }
-                events
             }
-            Err(error) => {
-                log_error!("{name}: Error storing fragment {seq} for {}: {error}", params.data_file.display());
-                store_err = Some(error);
-                session.stop();
-                break;
+        } else {
+            let (seq, frag) = match msg {
+                Msg::Done(fragment) => (fragment.seq, Some(fragment)),
+                Msg::Missing(seq) => (seq, None),
+                Msg::StorageError(seq, error) => {
+                    log_error!("{name}: Error writing temp fragment {seq}: {error}");
+                    store_err = Some(error);
+                    session.stop();
+                    break;
+                }
+            };
+            let (meta, next_saved) = if recovering && frag.is_some() {
+                let max_seq = load_max_seq(&max_seq_atomic);
+                let (send_urls, url_count) = if session.known_url_count(data_type) != saved.urls {
+                    let urls = session.known_urls_oldest_first(data_type);
+                    let count = urls.len();
+                    (urls, count)
+                } else {
+                    (Vec::new(), saved.urls)
+                };
+                let send_head = max_seq.filter(|_| saved.head != max_seq);
+                let next = (url_count, max_seq.or(saved.head));
+                (MetaUpdate { head: send_head, urls: send_urls }, Some(next))
+            } else {
+                (MetaUpdate::default(), None)
+            };
+            match sink.push(seq, frag, meta).await {
+                Ok(events) => {
+                    if let Some((url_count, head_seq)) = next_saved {
+                        saved.urls = url_count;
+                        saved.head = head_seq;
+                    }
+                    events
+                }
+                Err(error) => {
+                    log_error!("{name}: Error storing fragment {seq} for {}: {error}", params.data_file.display());
+                    store_err = Some(error);
+                    session.stop();
+                    break;
+                }
             }
         };
         let max_seq = load_max_seq(&max_seq_atomic);
@@ -244,11 +277,13 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
 
     // Drain so workers blocked on send can exit, cleaning up their files.
     receiver.close();
+    let mut leftover = Vec::new();
     while let Some(msg) = receiver.recv().await {
         if let Msg::Done(fragment) = msg {
-            remove_frag_file(&fragment.data).await;
+            leftover.push(fragment);
         }
     }
+    remove_frag_files(leftover).await;
     for worker in workers {
         // A panicked worker may have lost a fragment, so the download must not
         // be merged as if it were complete.

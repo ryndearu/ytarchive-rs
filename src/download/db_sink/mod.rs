@@ -17,7 +17,7 @@ use crate::error::{Error, Result};
 use crate::log_debug;
 use crate::mp4_atoms::write_for_concat;
 use crate::session::Session;
-use crate::types::{DataType, Fragment, FragmentUrl, SavedDownload};
+use crate::types::{DataType, Fragment, FragmentMime, FragmentUrl, SavedDownload};
 use crate::util::{apply_mode, lock, remove_file_with_retry};
 
 /// Smaller than most fragments, so `BufWriter` writes them directly instead of
@@ -235,7 +235,7 @@ impl DbSink {
             // Borrowed from SQLite's row buffer: no copy per fragment.
             let mime = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
             let raw = row.get_ref(1)?.as_blob().map_err(rusqlite::Error::from)?;
-            bytes += write_for_concat(&mut file, raw, mime, count == 0)?;
+            bytes += write_for_concat(&mut file, raw, FragmentMime::is_mp4_str(mime), count == 0)?;
             count += 1;
         }
         file.flush()?;

@@ -34,7 +34,7 @@ fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
 }
 
 /// `apply_mode` for a file already open, without looking its path up again.
-fn apply_file_mode(file: &fs::File, path: &Path, mode: u32) {
+pub fn apply_file_mode(file: &fs::File, path: &Path, mode: u32) {
     #[cfg(unix)]
     let result = {
         use std::os::unix::fs::PermissionsExt;
@@ -145,12 +145,8 @@ async fn remove_file_with_retry_async(path: PathBuf) -> io::Result<()> {
     spawn_blocking(move || remove_file_with_retry(&path)).await.unwrap_or_else(|error| Err(io::Error::other(error)))
 }
 
-pub async fn rename_with_retry_async(from: PathBuf, to: PathBuf) -> io::Result<()> {
-    spawn_blocking(move || rename_with_retry(&from, &to)).await.unwrap_or_else(|error| Err(io::Error::other(error)))
-}
-
 /// Replaces `path` with `data` in one step using `temp_path` (renamed over
-/// it), so a crash mid-write leaves the old contents instead of a partial
+/// `path`), so a crash mid-write leaves the old contents instead of a partial
 /// file.
 pub fn write_atomic_via(path: &Path, temp_path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
     let res = fs::File::create(temp_path).and_then(|mut file| {

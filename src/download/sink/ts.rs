@@ -2,24 +2,24 @@
 //! order, buffering out-of-order arrivals in memory or as temp files.
 
 use std::collections::BTreeMap;
-use std::io::{self, SeekFrom};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Seek, SeekFrom};
 use std::mem;
 use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
-use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::task::spawn_blocking;
 
 use super::Event;
-use crate::mp4_atoms::strip_for_concat;
+use crate::mp4_atoms::write_for_concat;
 use crate::types::{DownloadState, FragData, Fragment};
-use crate::util::{apply_mode, remove_file_with_retry};
+use crate::util::{apply_file_mode, remove_file_with_retry};
 use crate::{log_debug, log_info, log_warn};
 
 /// Default storage: fragments appended in sequence order to the `.ts` file;
 /// out-of-order arrivals wait in memory (or as temp files) until their turn.
 pub struct TsSink {
-    pub(super) file: tokio::fs::File,
+    pub(super) file: Option<File>,
     pub(super) path: PathBuf,
     next_write: u64,
     /// True once at least one fragment has been written, so only the first
@@ -41,7 +41,12 @@ pub async fn fragment_bytes(data: &FragData) -> io::Result<Bytes> {
     match data {
         // Shares the downloaded buffer instead of copying it.
         FragData::Memory(bytes) => Ok(bytes.clone()),
-        FragData::File(path) => Ok(tokio::fs::read(path).await?.into()),
+        FragData::File(path) => {
+            let path = path.clone();
+            spawn_blocking(move || fs::read(&path).map(Bytes::from))
+                .await
+                .unwrap_or_else(|error| Err(io::Error::other(error)))
+        }
     }
 }
 
@@ -59,16 +64,20 @@ pub async fn remove_frag_files(fragments: impl IntoIterator<Item = Fragment>) {
     }
     let removed = spawn_blocking(move || {
         for path in paths {
-            if let Err(error) = remove_file_with_retry(&path)
-                && error.kind() != io::ErrorKind::NotFound
-            {
-                log_debug!("Could not delete the fragment file {}: {error}", path.display());
-            }
+            delete_frag_path(&path);
         }
     })
     .await;
     if let Err(error) = removed {
         log_debug!("Could not delete fragment files: {error}");
+    }
+}
+
+fn delete_frag_path(path: &Path) {
+    if let Err(error) = remove_file_with_retry(path)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        log_debug!("Could not delete the fragment file {}: {error}", path.display());
     }
 }
 
@@ -78,36 +87,81 @@ pub async fn remove_frag_file(data: &FragData) {
     };
     let removed = spawn_blocking({
         let path = path.clone();
-        move || remove_file_with_retry(&path)
+        move || delete_frag_path(&path)
     })
-    .await
-    .unwrap_or_else(|error| Err(io::Error::other(error)));
-    if let Err(error) = removed
-        && error.kind() != io::ErrorKind::NotFound
-    {
+    .await;
+    if let Err(error) = removed {
         log_debug!("Could not delete the fragment file {}: {error}", path.display());
     }
+}
+
+fn write_batch(
+    mut file: File,
+    batch: Vec<(u64, Option<Fragment>)>,
+    mut wrote_any: bool,
+) -> (File, bool, Vec<Event>, Option<(u64, io::Error)>) {
+    let mut events = Vec::with_capacity(batch.len());
+    for (seq, entry) in batch {
+        let Some(frag) = entry else {
+            events.push(Event::Gap(seq));
+            continue;
+        };
+        let written = match &frag.data {
+            FragData::Memory(raw) => write_for_concat(&mut file, raw, frag.mime_type.is_mp4(), !wrote_any),
+            FragData::File(path) => {
+                let res = fs::read(path)
+                    .and_then(|raw| write_for_concat(&mut file, &raw, frag.mime_type.is_mp4(), !wrote_any));
+                delete_frag_path(path);
+                res
+            }
+        };
+        match written {
+            Ok(bytes) => {
+                wrote_any = true;
+                events.push(Event::Wrote(bytes));
+            }
+            Err(error) => return (file, wrote_any, events, Some((seq, error))),
+        }
+    }
+    (file, wrote_any, events, None)
 }
 
 impl TsSink {
     /// Continues the file from `state` if it is consistent, else returns
     /// `None` so the caller starts fresh.
     pub async fn resume(path: &Path, state: &DownloadState, name: &str) -> io::Result<Option<(Self, u64)>> {
-        match tokio::fs::OpenOptions::new().read(true).write(true).open(path).await {
-            Ok(mut file) => {
-                if file.metadata().await?.len() < state.size {
-                    log_warn!(
-                        "{name}: {} is smaller than the saved state; starting from the beginning",
-                        path.display()
-                    );
+        let size = state.size;
+        let opened = spawn_blocking({
+            let path = path.to_path_buf();
+            move || -> io::Result<Option<File>> {
+                let mut file = match OpenOptions::new().write(true).open(&path) {
+                    Ok(file) => file,
+                    Err(error) => return Err(error),
+                };
+                let len = file.metadata()?.len();
+                if len < size {
                     return Ok(None);
                 }
-                // Drop anything written after the last saved state.
-                file.set_len(state.size).await?;
-                file.seek(SeekFrom::End(0)).await?;
+                if len > size {
+                    // Drop anything written after the last saved state.
+                    file.set_len(size)?;
+                }
+                file.seek(SeekFrom::End(0))?;
+                Ok(Some(file))
+            }
+        })
+        .await
+        .unwrap_or_else(|error| Err(io::Error::other(error)));
+
+        match opened {
+            Ok(Some(file)) => {
                 let cur = state.start_frag + state.fragments + state.skipped;
                 log_info!("{name}: Resuming download from sequence {cur}");
                 Ok(Some((Self::new(file, path, cur, state.fragments > 0), cur)))
+            }
+            Ok(None) => {
+                log_warn!("{name}: {} is smaller than the saved state; starting from the beginning", path.display());
+                Ok(None)
             }
             Err(error) => {
                 log_warn!("{name}: Failed to open {} to resume download: {error}", path.display());
@@ -118,13 +172,28 @@ impl TsSink {
     }
 
     pub async fn create(path: &Path, start: u64, mode: u32) -> io::Result<Self> {
-        let file = tokio::fs::File::create(path).await?;
-        apply_mode(path, mode);
+        let file = spawn_blocking({
+            let path = path.to_path_buf();
+            move || -> io::Result<File> {
+                let file = File::create(&path)?;
+                apply_file_mode(&file, &path, mode);
+                Ok(file)
+            }
+        })
+        .await
+        .unwrap_or_else(|error| Err(io::Error::other(error)))?;
         Ok(Self::new(file, path, start, false))
     }
 
-    fn new(file: tokio::fs::File, path: &Path, next_write: u64, wrote_any: bool) -> Self {
-        Self { file, path: path.to_path_buf(), next_write, wrote_any, pending: BTreeMap::new(), waiting_bytes: 0 }
+    fn new(file: File, path: &Path, next_write: u64, wrote_any: bool) -> Self {
+        Self {
+            file: Some(file),
+            path: path.to_path_buf(),
+            next_write,
+            wrote_any,
+            pending: BTreeMap::new(),
+            waiting_bytes: 0,
+        }
     }
 
     /// Only before anything is pushed.
@@ -133,58 +202,58 @@ impl TsSink {
     }
 
     /// Queues `frag` (`None` = given up) and writes everything now in order.
+    #[cfg(test)]
     pub async fn push(&mut self, seq: u64, frag: Option<Fragment>) -> io::Result<Vec<Event>> {
-        self.waiting_bytes += memory_bytes(frag.as_ref());
-        if let Some(replaced) = self.pending.insert(seq, frag) {
-            self.waiting_bytes = self.waiting_bytes.saturating_sub(memory_bytes(replaced.as_ref()));
-        }
-        let mut events = Vec::new();
-        while let Some(entry) = self.pending.remove(&self.next_write) {
-            self.waiting_bytes = self.waiting_bytes.saturating_sub(memory_bytes(entry.as_ref()));
-            let Some(frag) = entry else {
-                events.push(Event::Gap(self.next_write));
+        self.push_batch(vec![(seq, frag)]).await
+    }
+
+    /// Queues `items` and writes all contiguous in-order fragments in a single
+    /// blocking I/O hop.
+    pub async fn push_batch(&mut self, items: Vec<(u64, Option<Fragment>)>) -> io::Result<Vec<Event>> {
+        let mut batch = Vec::with_capacity(items.len());
+        for (seq, frag) in items {
+            // Fast path: in-order arrival with nothing queued skips BTreeMap entirely.
+            if seq == self.next_write && self.pending.is_empty() {
+                batch.push((seq, frag));
                 self.next_write += 1;
                 continue;
-            };
-            let written = async {
-                let raw = fragment_bytes(&frag.data).await?;
-                let data = if frag.mime_type.is_mp4() {
-                    strip_for_concat(&raw, frag.mime_type.as_str(), !self.wrote_any).map_or(raw, Bytes::from)
-                } else {
-                    raw
-                };
-                self.file.write_all(&data).await?;
-                // tokio writes in the background and reports a failure only
-                // on the next call; without this a fragment that never
-                // reached the file (full disk) is counted in the saved
-                // state, and the next run can't resume from it.
-                self.file.flush().await?;
-                Ok::<_, io::Error>(data.len() as u64)
             }
-            .await;
-            remove_frag_file(&frag.data).await;
-            match written {
-                Ok(bytes) => {
-                    self.wrote_any = true;
-                    events.push(Event::Wrote(bytes));
-                }
-                Err(error) => {
-                    log_warn!("Error writing fragment {} to {}: {error}", self.next_write, self.path.display());
-                    return Err(error);
-                }
+            self.waiting_bytes += memory_bytes(frag.as_ref());
+            if let Some(replaced) = self.pending.insert(seq, frag) {
+                self.waiting_bytes = self.waiting_bytes.saturating_sub(memory_bytes(replaced.as_ref()));
             }
-            self.next_write += 1;
+            while let Some(entry) = self.pending.remove(&self.next_write) {
+                self.waiting_bytes = self.waiting_bytes.saturating_sub(memory_bytes(entry.as_ref()));
+                batch.push((self.next_write, entry));
+                self.next_write += 1;
+            }
+        }
+        if batch.is_empty() {
+            return Ok(Vec::new());
+        }
+        if batch.iter().all(|(_, entry)| entry.is_none()) {
+            return Ok(batch.into_iter().map(|(seq, _)| Event::Gap(seq)).collect());
+        }
+        let file = self.file.take().ok_or_else(|| io::Error::other("ts file already closed"))?;
+        let wrote_any = self.wrote_any;
+        let (file, wrote_any, events, err) =
+            spawn_blocking(move || write_batch(file, batch, wrote_any)).await.map_err(io::Error::other)?;
+        self.file = Some(file);
+        self.wrote_any = wrote_any;
+        if let Some((failed_seq, error)) = err {
+            log_warn!("Error writing fragment {failed_seq} to {}: {error}", self.path.display());
+            return Err(error);
         }
         Ok(events)
     }
 
-    /// Flushes; returns how many downloaded fragments never got written
-    /// (stuck behind a gap when the download stopped).
+    /// Finishes writing; returns how many downloaded fragments never got
+    /// written (stuck behind a gap when the download stopped).
     pub async fn finish(mut self) -> io::Result<usize> {
         let leftover: Vec<Fragment> = mem::take(&mut self.pending).into_values().flatten().collect();
         let count = leftover.len();
         remove_frag_files(leftover).await;
-        self.file.flush().await?;
+        drop(self.file);
         Ok(count)
     }
 }

@@ -79,6 +79,11 @@ impl FragmentMime {
         }
     }
 
+    /// Whether a raw `Content-Type` string should have MP4 boxes stripped on concat.
+    pub fn is_mp4_str(raw: &str) -> bool {
+        raw.ends_with("/mp4") || raw.is_empty()
+    }
+
     pub fn is_known_media(&self) -> bool {
         match self {
             Self::VideoMp4 | Self::AudioMp4 | Self::VideoWebm | Self::AudioWebm => true,
