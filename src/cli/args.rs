@@ -106,13 +106,25 @@ pub fn normalize_args<I>(args: I) -> Vec<OsString>
 where
     I: IntoIterator<Item = OsString>,
 {
+    let collected: Vec<OsString> = args.into_iter().collect();
+    // Fast path: skip building clap's Command metadata unless a single-dash
+    // multi-character flag actually appears before `--`.
+    let needs_rewrite = collected.iter().skip(1).take_while(|arg| arg.to_str() != Some("--")).any(|arg| {
+        arg.to_str()
+            .and_then(|text| text.strip_prefix('-'))
+            .is_some_and(|rest| rest.len() > 1 && !rest.starts_with('-'))
+    });
+    if !needs_rewrite {
+        return collected;
+    }
+
     let cmd = Cli::command();
-    let mut long_takes_value = HashMap::new();
+    let mut long_takes_value: HashMap<&str, bool> = HashMap::new();
     let mut short_takes_value = HashSet::new();
     for arg in cmd.get_arguments() {
         let takes = arg.get_action().takes_values();
         if let Some(line) = arg.get_long() {
-            long_takes_value.insert(line.to_string(), takes);
+            long_takes_value.insert(line, takes);
         }
         if let Some(character) = arg.get_short()
             && takes
@@ -121,8 +133,8 @@ where
         }
     }
 
-    let mut out = Vec::new();
-    let mut iter = args.into_iter();
+    let mut out = Vec::with_capacity(collected.len());
+    let mut iter = collected.into_iter();
     if let Some(prog) = iter.next() {
         out.push(prog);
     }
@@ -174,7 +186,7 @@ where
         let final_arg = rewritten.unwrap_or_else(|| text.to_string());
         if let Some(name) = name {
             let has_inline_value = final_arg.contains('=');
-            if !has_inline_value && long_takes_value.get(&name).copied().unwrap_or(false) {
+            if !has_inline_value && long_takes_value.get(name.as_str()).copied().unwrap_or(false) {
                 skip_next = true;
             }
         }
