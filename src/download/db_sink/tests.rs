@@ -1,7 +1,7 @@
-use std::env;
-use std::process;
+use std::fs;
 
 use super::*;
+use crate::test_http::TestDir;
 use crate::types::{FragData, FragmentMime};
 
 fn frag(seq: u64, body: &[u8]) -> Fragment {
@@ -15,8 +15,7 @@ fn frag(seq: u64, body: &[u8]) -> Fragment {
 
 #[tokio::test]
 async fn stores_out_of_order_and_exports_in_order() {
-    let dir = env::temp_dir().join(format!("ytarchive-rs-db-{}", process::id()));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("db");
     let database_path = db_path(&dir.join("x.f140.ts"));
     assert!(database_path.ends_with("x.f140.sqlite"));
 
@@ -47,15 +46,11 @@ async fn stores_out_of_order_and_exports_in_order() {
     sink.set_meta("head", "9").unwrap();
     sink.set_meta("head", "10").unwrap();
     assert_eq!(sink.meta("head").unwrap().as_deref(), Some("10"));
-    // Windows can't delete the database while the connection is open.
-    drop(sink);
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
 async fn empty_meta_update_keeps_saved_meta() {
-    let dir = env::temp_dir().join(format!("ytarchive-rs-db-meta-{}", process::id()));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("db-meta");
     let mut sink = DbSink::open(&dir.join("x.f140.sqlite"), 0o644).unwrap();
     let url = FragmentUrl::with_sq_param("https://r1/videoplayback?itag=140");
 
@@ -65,13 +60,11 @@ async fn empty_meta_update_keeps_saved_meta() {
     sink.push_with_meta(2, Some(frag(2, b"<2>")), MetaUpdate::default()).await.unwrap();
     assert_eq!(sink.meta("head").unwrap().as_deref(), Some("42"));
     assert_eq!(sink.urls().unwrap(), [url]);
-    drop(sink);
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn read_kept_recovers_wal_without_shm() {
-    let base = env::temp_dir().join(format!("ytarchive-rs-db-wal-{}", process::id()));
+    let base = TestDir::new("db-wal");
     let live_dir = base.join("live");
     let crash_dir = base.join("crash");
     fs::create_dir_all(&live_dir).unwrap();
@@ -94,5 +87,4 @@ fn read_kept_recovers_wal_without_shm() {
     assert_eq!(kept.info.video_id, "vid123");
     assert_eq!(kept.head, Some(42));
     assert_eq!(kept.urls, [url]);
-    fs::remove_dir_all(&base).unwrap();
 }

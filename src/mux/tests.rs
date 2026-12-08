@@ -1,12 +1,7 @@
 use std::fs;
 
 use super::*;
-
-/// One folder per test with no shared parent, so removing it leaves nothing
-/// behind and can't touch a test running in parallel.
-fn dir(test: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("ytarchive-rs-mux-{}-{test}", std::process::id()))
-}
+use crate::test_http::TestDir;
 
 #[test]
 fn thumbnail_and_container_per_output() {
@@ -37,7 +32,7 @@ fn thumbnail_and_container_per_output() {
             &["-attach", "-movflags"][..],
         ),
     ] {
-        let out_dir = dir(case);
+        let out_dir = TestDir::new(&format!("mux-{case}"));
         let cmd = ffmpeg_args(&MuxInput {
             audio: Some(Path::new("a.ts")),
             video: video.then(|| Path::new("v.ts")),
@@ -57,18 +52,8 @@ fn thumbnail_and_container_per_output() {
 }
 
 #[test]
-fn avoids_existing_output() {
-    let out_dir = dir("exists");
-    fs::create_dir_all(&out_dir).unwrap();
-    fs::write(out_dir.join("out.mp4"), b"").unwrap();
-    assert_eq!(unused_output(&out_dir, "out", "mp4"), out_dir.join("out-1.mp4"));
-    fs::remove_dir_all(&out_dir).unwrap();
-}
-
-#[test]
-fn output_name_is_picked_again_before_muxing() {
-    let out_dir = dir("taken-later");
-    fs::create_dir_all(&out_dir).unwrap();
+fn avoids_existing_output_and_refreshes_before_muxing() {
+    let out_dir = TestDir::new("mux-taken-later");
     let cmd = ffmpeg_args(&MuxInput {
         audio: Some(Path::new("a.ts")),
         video: Some(Path::new("v.ts")),
@@ -81,11 +66,11 @@ fn output_name_is_picked_again_before_muxing() {
     assert_eq!(cmd.with_unused_output().args, cmd.args);
 
     fs::write(&cmd.output, b"").unwrap();
+    assert_eq!(unused_output(&out_dir, "out", "mp4"), out_dir.join("out-1.mp4"));
     let later = cmd.with_unused_output();
     assert_eq!(later.output, out_dir.join("out-1.mp4"));
     assert_eq!(later.args.last(), Some(&path_text(&later.output)));
     assert_eq!(later.args[..later.args.len() - 1], cmd.args[..cmd.args.len() - 1]);
-    fs::remove_dir_all(&out_dir).unwrap();
 }
 
 #[test]

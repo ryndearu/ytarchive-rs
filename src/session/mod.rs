@@ -264,7 +264,11 @@ impl Session {
             audio_url: audio,
             video_url: None,
         };
-        let http = Http::new(&opts, Default::default()).unwrap();
+        let http = if opts.proxy.is_none() && opts.ip_version == crate::types::IpVersion::Any {
+            crate::test_http::client()
+        } else {
+            Http::new(&opts, Default::default()).unwrap()
+        };
         let session = Self {
             opts: Arc::new(opts),
             http,

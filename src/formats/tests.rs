@@ -1,6 +1,7 @@
+use VideoCodec::*;
+
 use super::*;
 use crate::types::complete_codec_order;
-use VideoCodec::*;
 
 fn urls(itags: &[u32]) -> UrlMap {
     itags
@@ -14,73 +15,50 @@ fn sel(items: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn parse_selection() {
+fn parse_and_available_qualities() {
     assert_eq!(parse_quality_selection(" 1080P60 / bogus/720p/best"), ["1080p60", "720p", "best"]);
     assert_eq!(parse_quality_selection("audio"), ["audio"]);
     assert!(parse_quality_selection("nope").is_empty());
     assert_eq!(quality_list_string(&["audio_only", "720p"]), "audio_only, 720p, best");
-}
 
-#[test]
-fn available_list() {
-    // 720p h264+vp9, 1080p60 vp9; 399 AV1 also present.
-    let offered = urls(&[140, 136, 247, 303, 399]);
-    assert_eq!(available_qualities(&offered), ["audio_only", "720p", "1080p", "1080p60"]);
-    // 399 alone (no base 1080p h264/vp9) counts for 1080p60 too.
-    let offered = urls(&[140, 399]);
-    assert_eq!(available_qualities(&offered), ["audio_only", "1080p", "1080p60"]);
-}
+    // 720p h264+vp9, 1080p60 vp9, 399 AV1; 399 alone also counts for 1080p60.
+    assert_eq!(available_qualities(&urls(&[140, 136, 247, 303, 399])), ["audio_only", "720p", "1080p", "1080p60"]);
+    assert_eq!(available_qualities(&urls(&[140, 399])), ["audio_only", "1080p", "1080p60"]);
 
-#[test]
-fn codecs_offered_per_label() {
     let offered = urls(&[140, 136, 247, 398, 303]);
     assert_eq!(codecs_for_label(&offered, "720p"), [Av1, Vp9, H264]);
-    // 398 is the 720p AV1 itag; with base 720p in H264/VP9 it isn't 720p60.
     assert_eq!(codecs_for_label(&offered, "720p60"), Vec::<VideoCodec>::new());
     assert_eq!(codecs_for_label(&offered, "1080p60"), [Vp9]);
     assert!(codecs_for_label(&offered, "nope").is_empty());
 }
 
 #[test]
-fn best_picks_the_quality_and_codec_picks_the_codec() {
-    // --codec h264 with best: the highest quality, in H.264.
+fn quality_and_codec_selection() {
     let h264 = complete_codec_order(&[H264]);
-    let selection = try_select(&urls(&[140, 136, 247, 398]), &sel(&["best"]), Some(&h264), false).unwrap();
-    assert_eq!((selection.label.as_str(), selection.codec), ("720p", Some(H264)));
-    // H.264 not offered at the best quality: that quality in the next codec,
-    // not a lower quality in H.264 (as in Go).
-    let selection = try_select(&urls(&[140, 136, 248]), &sel(&["best"]), Some(&h264), false).unwrap();
-    assert_eq!((selection.label.as_str(), selection.codec), ("1080p", Some(Vp9)));
+    for (case, itags, wanted, codecs, expected) in [
+        ("best+h264", &[140u32, 136, 247, 398][..], &["best"][..], Some(h264), Some(("720p", Some(H264)))),
+        ("best+fallback-codec", &[140, 136, 248], &["best"], Some(h264), Some(("1080p", Some(Vp9)))),
+        ("default-vp9", &[140, 136, 247], &["720p"], None, Some(("720p", Some(Vp9)))),
+        ("default-h264", &[140, 136], &["720p"], None, Some(("720p", Some(H264)))),
+        ("av1-no-60fps-when-base", &[140, 136, 398], &["720p60"], None, None),
+        ("av1-60fps-fallback", &[140, 136, 398], &["720p60", "720p"], None, Some(("720p", Some(Av1)))),
+    ] {
+        let got = try_select(&urls(itags), &sel(wanted), codecs.as_ref().map(<[VideoCodec; 3]>::as_slice), false)
+            .map(|selection| (selection.label, selection.codec));
+        assert_eq!(got, expected.map(|(label, codec)| (label.to_string(), codec)), "{case}");
+    }
 }
 
 #[test]
-fn default_codec_order_is_av1_vp9_h264() {
-    let selection = try_select(&urls(&[140, 136, 247]), &sel(&["720p"]), None, false).unwrap();
-    assert_eq!(selection.codec, Some(Vp9));
-    let selection = try_select(&urls(&[140, 136]), &sel(&["720p"]), None, false).unwrap();
-    assert_eq!(selection.codec, Some(H264));
-}
-
-#[test]
-fn av1_not_used_for_60fps_when_base_has_other_codecs() {
-    let offered = urls(&[140, 136, 398]);
-    assert!(try_select(&offered, &sel(&["720p60"]), None, false).is_none());
-    let selection = try_select(&offered, &sel(&["720p60", "720p"]), None, false).unwrap();
-    assert_eq!(selection.label, "720p");
-}
-
-#[test]
-fn audio_only_and_video_only() {
+fn audio_only_video_only_and_fixed_selection() {
     let offered = urls(&[140, 136]);
     let selection = try_select(&offered, &sel(&["audio"]), None, false).unwrap();
-    assert!(selection.is_audio_only());
-    assert!(selection.audio_url.is_some());
-    assert!(validate(&selection, false).is_ok());
+    assert!(selection.is_audio_only() && selection.audio_url.is_some() && validate(&selection, false).is_ok());
 
     let selection = try_select(&offered, &sel(&["720p"]), None, true).unwrap();
-    assert!(selection.audio_url.is_none());
-    assert!(validate(&selection, true).is_ok());
-    assert!(validate(&selection, false).is_err());
+    assert!(
+        selection.audio_url.is_none() && validate(&selection, true).is_ok() && validate(&selection, false).is_err()
+    );
 
     // --no-audio skips audio_only and fails if no video formats are offered.
     assert!(try_select(&offered, &sel(&["audio_only"]), None, true).is_none());
@@ -88,42 +66,28 @@ fn audio_only_and_video_only() {
     assert_eq!(selection.label, "720p");
     assert!(selection.audio_url.is_none());
     assert!(try_select(&urls(&[140]), &sel(&["best"]), None, true).is_none());
-    let audio_only = try_select(&urls(&[140]), &sel(&["audio"]), None, false).unwrap();
-    assert!(validate(&audio_only, true).is_err());
-}
+    assert!(validate(&try_select(&urls(&[140]), &sel(&["audio"]), None, false).unwrap(), true).is_err());
 
-#[test]
-fn fixed_selection() {
     let offered = urls(&[140, 299]);
-    let selection = select_fixed(&offered, Some(299), false);
-    assert!(selection.video_url.is_some() && selection.audio_url.is_some());
-    assert!(validate(&selection, false).is_ok());
-    let selection = select_fixed(&offered, Some(137), false);
-    assert!(validate(&selection, false).is_err());
-    let selection = select_fixed(&offered, None, false);
-    assert!(selection.is_audio_only() && validate(&selection, false).is_ok());
+    let fixed = select_fixed(&offered, Some(299), false);
+    assert!(fixed.video_url.is_some() && fixed.audio_url.is_some() && validate(&fixed, false).is_ok());
+    assert!(validate(&select_fixed(&offered, Some(137), false), false).is_err());
+    let audio_fixed = select_fixed(&offered, None, false);
+    assert!(audio_fixed.is_audio_only() && validate(&audio_fixed, false).is_ok());
 }
 
 #[tokio::test]
-async fn codec_is_not_asked_for() {
+async fn interactive_selection_and_fallbacks() {
     let offered = urls(&[140, 136, 247, 398]);
     let selection = select_interactive(&offered, sel(&["720p"]), None, false).await.unwrap();
     assert_eq!(selection.video_itag, Some(398));
     let codecs = complete_codec_order(&[Vp9]);
     let selection = select_interactive(&offered, sel(&["720p"]), Some(&codecs), false).await.unwrap();
     assert_eq!(selection.codec, Some(Vp9));
-}
 
-/// Would block on stdin if it prompted.
-#[tokio::test]
-async fn no_known_video_with_no_audio_fails_without_prompting() {
-    let offered = urls(&[140, 9999]);
-    assert!(matches!(select_interactive(&offered, Vec::new(), None, true).await, Err(Error::NoUrls(_))));
-}
+    // Would block on stdin if it prompted.
+    assert!(matches!(select_interactive(&urls(&[140, 9999]), Vec::new(), None, true).await, Err(Error::NoUrls(_))));
 
-#[tokio::test]
-async fn unavailable_quality_falls_back_to_best() {
-    let offered = urls(&[140, 136, 247]);
-    let selection = select_interactive(&offered, sel(&["1080p"]), None, false).await.unwrap();
+    let selection = select_interactive(&urls(&[140, 136, 247]), sel(&["1080p"]), None, false).await.unwrap();
     assert_eq!((selection.label.as_str(), selection.codec), ("720p", Some(Vp9)));
 }

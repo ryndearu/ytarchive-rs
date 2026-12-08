@@ -50,7 +50,6 @@ async fn sqlite_resume_fills_gap() {
 
         second.pending_export.unwrap().export().await.unwrap();
         assert_output(&dir.join(format!("{new_name}.f140.ts")), 0..10);
-        fs::remove_dir_all(&dir).unwrap();
     }
 }
 
@@ -71,7 +70,6 @@ async fn resumed_capture_finishes_when_its_last_missing_fragment_is_stuck() {
     assert_eq!(out.skipped, [5]);
     out.pending_export.unwrap().export().await.unwrap();
     assert_output(&dir.join("out.f140.ts"), (0..10).filter(|sequence| *sequence != 5));
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
@@ -88,7 +86,6 @@ async fn sqlite_resumes_a_ts_download_as_ts() {
     assert_output(&dir.join("out.f140.ts"), 0..8);
     assert_eq!(out.state.fragments, 8);
     assert!(!dir.join("out.f140.sqlite").exists());
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
@@ -106,7 +103,6 @@ async fn sqlite_sets_aside_unresumable_database_when_state_is_empty() {
 
     out.pending_export.unwrap().export().await.unwrap();
     assert_output(&dir.join("out.f140.ts"), 4..6);
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
@@ -144,9 +140,6 @@ async fn keep_existing_db_preserves_uncheckpointed_wal() {
     let old_conn = Connection::open(dir.join("out.f140.sqlite.old")).unwrap();
     let data: Vec<u8> = old_conn.query_row("SELECT data FROM segments WHERE seq = 7", [], |row| row.get(0)).unwrap();
     assert_eq!(data, [0xDE, 0xAD, 0xBE, 0xEF]);
-    drop(old_conn);
-
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
@@ -179,7 +172,6 @@ async fn sqlite_mid_download_write_failure_resumes_cleanly() {
 
     resumed.pending_export.unwrap().export().await.unwrap();
     assert_output(&dir.join("out.f140.ts"), 0..6);
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
@@ -199,9 +191,7 @@ async fn sqlite_failed_export_keeps_database_for_retry() {
     let database = DbSink::open(&dir.join("out.f140.sqlite"), 0o644).unwrap();
     let (count, _) = database.export(&blocked, 0o644).unwrap();
     assert_eq!(count, 4);
-    drop(database);
     assert_output(&blocked, 0..4);
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
@@ -230,6 +220,4 @@ async fn stopping_reports_fragments_still_in_flight() {
     session.stop();
     let out = timeout(Duration::from_secs(10), download).await.expect("download hangs").unwrap().unwrap();
     assert_eq!(out.skipped, [2]);
-    drop(out.pending_export);
-    fs::remove_dir_all(&dir).unwrap();
 }

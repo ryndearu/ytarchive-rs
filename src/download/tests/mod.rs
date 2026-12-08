@@ -7,7 +7,7 @@ mod sqlite;
 
 use std::fs;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -18,6 +18,7 @@ use super::*;
 use crate::error::Error;
 use crate::http::Http;
 use crate::session::Session;
+use crate::test_http::TestDir;
 use crate::types::{DataType, DownloadState, FragmentUrl, Options, ProgressInfo};
 use crate::{mp4_atoms, test_http, ytdlp};
 
@@ -126,13 +127,8 @@ fn fragment_url(addr: SocketAddr) -> String {
     format!("http://{addr}/videoplayback?itag=140&noclen=1")
 }
 
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ytarchive-rs-dl-{tag}-{}", std::process::id()));
-    if dir.exists() {
-        fs::remove_dir_all(&dir).unwrap();
-    }
-    fs::create_dir_all(&dir).unwrap();
-    dir
+fn temp_dir(tag: &str) -> TestDir {
+    TestDir::new(&format!("dl-{tag}"))
 }
 
 fn params(dir: &Path, last_sq: u64, state: DownloadState) -> (StreamParams, mpsc::UnboundedReceiver<ProgressInfo>) {
@@ -274,7 +270,6 @@ async fn downloads_ended_stream_in_order() {
             .filter(|entry| entry.file_name().to_string_lossy().contains(".frag"))
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
-        fs::remove_dir_all(&dir).unwrap();
     }
 }
 
@@ -288,7 +283,6 @@ async fn skips_permanently_failing_fragment() {
         let out = download_stream(session_for(opts(3, false), &url, false), stream_params).await.unwrap();
         assert_eq!(out.skipped, [failing]);
         assert_output(&dir.join("out.f140.ts"), (0..15).filter(|sequence| *sequence != failing));
-        fs::remove_dir_all(&dir).unwrap();
     }
 }
 
@@ -301,7 +295,6 @@ async fn unopenable_storage_is_reported_as_such() {
     stream_params.data_file = dir.join("missing").join("out.f140.ts");
     let err = download_stream(session, stream_params).await.unwrap_err();
     assert!(matches!(err, Error::OpenStorage(_)), "{err}");
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// `/dev/full` takes no data, like a full disk; only Linux has it.
@@ -315,7 +308,7 @@ async fn a_fragment_that_does_not_reach_a_full_disk_is_not_counted() {
     options.file_mode = 0o666;
     let session = session_for(options, &url, false);
     let (mut stream_params, mut receiver) = params(&dir, 10, DownloadState::default());
-    stream_params.data_file = PathBuf::from("/dev/full");
+    stream_params.data_file = Path::new("/dev/full").to_path_buf();
     let err = download_stream(session.clone(), stream_params).await.unwrap_err();
 
     // Nothing was stored, so the run doesn't keep the folder for a resume.
@@ -324,7 +317,6 @@ async fn a_fragment_that_does_not_reach_a_full_disk_is_not_counted() {
     assert!(receiver.try_recv().is_err(), "progress was reported for an unwritten fragment");
     let saved = load_state(&dir.join("out.f140.state")).unwrap();
     assert_eq!((saved.fragments, saved.size), (0, 0));
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Hits YouTube: downloads 3 real audio fragments from a 24/7 stream.
@@ -356,7 +348,6 @@ async fn live_fragments() {
     let names: Vec<_> = mp4_atoms::atoms(&data).iter().map(|atom| atom.0.to_string()).collect();
     assert!(!names.contains(&"sidx".to_string()), "{names:?}");
     assert_eq!(names.iter().filter(|name| *name == "ftyp").count(), 1, "{names:?}");
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
@@ -370,7 +361,6 @@ async fn capture_duration_and_start_sq() {
     let out = download_stream(session_for(opts(2, false), &url, true), stream_params).await.unwrap();
     assert_output(&dir.join("out.f140.ts"), 50..55);
     assert_eq!(out.state.start_frag, 50);
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
@@ -385,5 +375,4 @@ async fn start_sq_older_than_seek_window_is_clamped() {
     let out = download_stream(session_for(opts(2, false), &url, true), stream_params).await.unwrap();
     assert_eq!(out.state.start_frag, 3);
     assert_output(&dir.join("out.f140.ts"), 3..5);
-    fs::remove_dir_all(&dir).unwrap();
 }

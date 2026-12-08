@@ -9,7 +9,6 @@ use tokio_util::sync::CancellationToken;
 use super::player::Outcome;
 use super::*;
 use crate::error::Error;
-use crate::http::Http;
 use crate::input_url::InputUrl;
 use crate::test_http;
 use crate::types::{Action, Options};
@@ -74,7 +73,7 @@ fn channel_extractor(base: &str) -> Extractor {
         retry_stream: Some(Duration::ZERO),
         ..Default::default()
     });
-    let http = Http::new(&opts, Default::default()).unwrap();
+    let http = test_http::client();
     let input = InputUrl::Channel { live_url: format!("{base}/@chan/live") };
     let mut extractor = Extractor::new(opts, http, CancellationToken::new(), &input, &HashSet::new());
     extractor.retry_secs = Some(0);
@@ -246,7 +245,7 @@ async fn ytdlp_mode_mid_download_refresh_skips_head_probe_while_start_delay_prob
         ]}}"#
     );
     let opts = Arc::new(Options { ytdlp_info: true, test_ytdlp_stdout: Some(stdout), ..Default::default() });
-    let http = Http::new(&opts, Default::default()).unwrap();
+    let http = test_http::client();
     let input = InputUrl::Video { id: "vid1".into() };
     let mut extractor = Extractor::new(opts, http, CancellationToken::new(), &input, &HashSet::new());
     extractor.in_progress = true;

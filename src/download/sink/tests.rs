@@ -1,13 +1,13 @@
 use std::fs;
 
 use super::*;
+use crate::test_http::TestDir;
 
 /// A `.ts` resumed after YouTube stopped serving its next fragments starts
 /// at the oldest one it still serves, counting the rest as skipped.
 #[tokio::test]
 async fn resumed_start_skips_expired_fragments() {
-    let dir = std::env::temp_dir().join(format!("ytarchive-rs-sink-skip-{}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("sink-skip");
     let data_file = dir.join("out.f140.ts");
     fs::write(&data_file, b"abc").unwrap();
     let state = DownloadState { start_frag: 0, fragments: 3, size: 3, ..Default::default() };
@@ -18,6 +18,4 @@ async fn resumed_start_skips_expired_fragments() {
     assert_eq!(opened.skip_before(5), None);
     let Sink::Ts(sink) = &mut opened.sink else { panic!("expected a .ts sink") };
     assert_eq!(sink.push(10, None).await.unwrap(), [Event::Gap(10)]);
-    drop(opened);
-    fs::remove_dir_all(&dir).unwrap();
 }

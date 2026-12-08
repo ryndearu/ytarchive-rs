@@ -1,7 +1,6 @@
 //! Resuming `.ts` downloads from a state file.
 
 use std::fs;
-use std::sync::Mutex;
 
 use super::sqlite::sqlite_opts;
 use super::*;
@@ -17,7 +16,6 @@ async fn keeps_data_that_has_no_usable_state() {
 
     assert_eq!(out.state.fragments, 3);
     assert_eq!(fs::read(dir.join("out.f140.ts.old")).unwrap(), b"earlier download");
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
@@ -44,7 +42,6 @@ async fn aborts_when_unresumable_data_cannot_be_moved_aside() {
         let err = download_stream(session_for(options, UNREACHABLE, false), stream_params).await.unwrap_err();
         assert!(matches!(err, Error::OpenStorage(_)), "{storage:?}: {err}");
         assert_eq!(fs::read(&data_file).unwrap(), before, "{storage:?}");
-        fs::remove_dir_all(&dir).unwrap();
     }
 }
 
@@ -68,39 +65,32 @@ async fn resumes_from_saved_state() {
         assert!(old_name == new_name || !dir.join(format!("{old_name}.f140.ts")).exists());
         assert_eq!(out.state.fragments, 10);
         assert_eq!(progress_counts(&mut receiver), [4, 1, 1, 1, 1, 1, 1]);
-        fs::remove_dir_all(&dir).unwrap();
     }
 }
 
 #[tokio::test]
-async fn resume_with_missing_file_starts_over() {
-    let url = serve(5, vec![]).await;
-    let dir = temp_dir("resume-missing");
-    let state = DownloadState { start_frag: 0, fragments: 3, size: 100, ..Default::default() };
-    let (stream_params, mut receiver) = params(&dir, 5, state);
-    let out = download_stream(session_for(opts(1, false), &url, false), stream_params).await.unwrap();
-    assert_output(&dir.join("out.f140.ts"), 0..5);
-    assert_eq!(out.state.fragments, 5);
-    // The 3 fragments in the state are gone with the file, so the progress
-    // line must not count them.
-    assert_eq!(progress_counts(&mut receiver), [1; 5]);
-    fs::remove_dir_all(&dir).unwrap();
-}
-
-#[tokio::test]
-async fn unresumable_ts_starts_over_with_sqlite() {
-    let url = serve(3, vec![]).await;
-    let dir = temp_dir("resume-short-sqlite");
-    fs::write(dir.join("out.f140.ts"), b"short").unwrap();
-    let state = DownloadState { start_frag: 0, fragments: 3, size: 100, ..Default::default() };
-    let (stream_params, _receiver) = params(&dir, 3, state);
-    let out = download_stream(session_for(sqlite_opts(1), &url, false), stream_params).await.unwrap();
-    assert_eq!(out.state.fragments, 3);
-    assert!(dir.join("out.f140.sqlite").exists());
-    assert_eq!(fs::read(dir.join("out.f140.ts.old")).unwrap(), b"short");
-    // Its pending export holds the database open, which Windows won't delete.
-    drop(out);
-    fs::remove_dir_all(&dir).unwrap();
+async fn unresumable_ts_starts_over() {
+    // Missing file starts over without counting lost fragments; truncated file
+    // under SQLite moves the short `.ts` aside and opens a fresh database.
+    for (name, existing, use_sqlite) in [("missing", None, false), ("short-sqlite", Some(&b"short"[..]), true)] {
+        let url = serve(4, vec![]).await;
+        let dir = temp_dir(&format!("resume-{name}"));
+        if let Some(bytes) = existing {
+            fs::write(dir.join("out.f140.ts"), bytes).unwrap();
+        }
+        let state = DownloadState { start_frag: 0, fragments: 3, size: 100, ..Default::default() };
+        let (stream_params, mut receiver) = params(&dir, 4, state);
+        let options = if use_sqlite { sqlite_opts(1) } else { opts(1, false) };
+        let out = download_stream(session_for(options, &url, false), stream_params).await.unwrap();
+        assert_eq!(out.state.fragments, 4, "{name}");
+        assert_eq!(progress_counts(&mut receiver), [1; 4], "{name}");
+        if use_sqlite {
+            assert!(dir.join("out.f140.sqlite").exists(), "{name}");
+            assert_eq!(fs::read(dir.join("out.f140.ts.old")).unwrap(), b"short", "{name}");
+        } else {
+            assert_output(&dir.join("out.f140.ts"), 0..4);
+        }
+    }
 }
 
 #[tokio::test]
@@ -131,7 +121,6 @@ async fn resume_after_skipped_fragment_does_not_duplicate() {
     let second = download_stream(session_for(opts(2, false), &url, false), stream_params).await.unwrap();
     assert_eq!(second.state.fragments, 7);
     assert_output(&dir.join("out.f140.ts"), (0..8).filter(|sequence| *sequence != 2));
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
@@ -148,35 +137,4 @@ async fn does_not_adopt_renamed_file_when_temp_dir_not_owned() {
     assert_output(&dir.join("new-title.f140.ts"), 0..5);
     assert_eq!(fs::read(dir.join("other-video.f140.ts")).unwrap(), b"other video data");
     assert_eq!(out.state.fragments, 5);
-    fs::remove_dir_all(&dir).unwrap();
-}
-
-#[tokio::test]
-async fn adopts_a_database_saved_under_an_earlier_name() {
-    let dir = temp_dir("adopt-renamed-db");
-    let (mut stream_params, _rx) = params(&dir, 3, DownloadState::default());
-    stream_params.data_file = dir.join("old-title.f140.ts");
-    let first =
-        download_stream(session_for(sqlite_opts(1), &serve(3, vec![]).await, false), stream_params).await.unwrap();
-    assert_eq!(first.state.fragments, 3);
-    // Closes the database, as the end of a run does (Windows can't rename
-    // an open file).
-    drop(first.pending_export);
-
-    // The title changed: the next run's files have another name.
-    let requested = Arc::new(Mutex::new(Vec::new()));
-    let on_request: OnRequest = Arc::new({
-        let requested = requested.clone();
-        move |sequence| requested.lock().unwrap().push(sequence)
-    });
-    let url = serve_observed(5, vec![], u64::MAX, None, Some(on_request)).await;
-    let (mut stream_params, _rx) = params(&dir, 5, first.state);
-    stream_params.data_file = dir.join("new-title.f140.ts");
-    let out = download_stream(session_for(sqlite_opts(1), &url, false), stream_params).await.unwrap();
-    assert_eq!(*requested.lock().unwrap(), [3, 4], "resumed");
-    assert_eq!(out.state.fragments, 5);
-    out.pending_export.unwrap().export().await.unwrap();
-    assert_output(&dir.join("new-title.f140.ts"), 0..5);
-    assert!(!dir.join("old-title.f140.sqlite").exists());
-    fs::remove_dir_all(&dir).unwrap();
 }

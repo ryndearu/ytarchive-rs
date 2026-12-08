@@ -1,9 +1,8 @@
-use std::env;
 use std::fs;
 use std::path;
-use std::process;
 
 use super::*;
+use crate::test_http::TestDir;
 use crate::types::new_format_info;
 
 fn format_info(title: &str) -> FormatInfo {
@@ -110,10 +109,10 @@ fn temp_paths() {
 
 #[test]
 fn cleanup_keeps_data_set_aside_from_an_earlier_run() {
-    let base = env::temp_dir().join(format!("ytarchive-rs-cleanup-{}", process::id()));
+    let base = TestDir::new("cleanup");
     let temp_dir = base.join("vid__ab12");
     fs::create_dir_all(&temp_dir).unwrap();
-    let plan = OutputPlan { final_dir: base.clone(), file_name: "n".into(), temp_dir: temp_dir.clone() };
+    let plan = OutputPlan { final_dir: base.path().to_path_buf(), file_name: "n".into(), temp_dir: temp_dir.clone() };
     fs::write(plan.temp(".f140.ts"), b"new").unwrap();
     fs::write(plan.temp(".f140.ts.old"), b"earlier").unwrap();
     fs::write(plan.temp(".f140.sqlite.old"), b"db").unwrap();
@@ -131,24 +130,22 @@ fn cleanup_keeps_data_set_aside_from_an_earlier_run() {
     }
     plan.remove_temp_dir("vid");
     assert!(!temp_dir.exists());
-    fs::remove_dir_all(&base).unwrap();
 }
 
 #[test]
 fn state_paths_and_loading() {
-    let dir = env::temp_dir().join(format!("ytarchive-rs-out-{}", process::id()));
-    fs::create_dir_all(&dir).unwrap();
-    let options = Options { temp_dir: Some(dir.clone()), ..Default::default() };
+    let dir = TestDir::new("out");
+    let options = Options { temp_dir: Some(dir.path().to_path_buf()), ..Default::default() };
     let path = state_file(&options, "vid", 140);
     assert_eq!(path, dir.join("vid.f140.state"));
     // serde_json escapes Windows backslashes in the path.
-    let json = serde_json::json!({"StartFrag": 5, "Fragments": 2, "Size": 10, "TempDir": dir});
+    let json = serde_json::json!({"StartFrag": 5, "Fragments": 2, "Size": 10, "TempDir": dir.path()});
     fs::write(&path, json.to_string()).unwrap();
     let (states, prev) = load_states(&options, "vid", &[140, 299]);
     assert_eq!(states[0].start_frag, 5);
     assert_eq!(states[0].file, path);
     assert_eq!(states[1].fragments, 0);
-    assert_eq!(prev.as_deref(), Some(dir.as_path()));
+    assert_eq!(prev.as_deref(), Some(dir.path()));
     assert!(read_state(&state_file(&options, "vid", 299)).unwrap().is_none());
 
     // A corrupt state is an error to warn about, then a fresh start.
@@ -159,7 +156,6 @@ fn state_paths_and_loading() {
 
     let disabled = Options { disable_save_state: true, ..options };
     assert_eq!(load_states(&disabled, "vid", &[140]).0[0].fragments, 0);
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[cfg(unix)]
@@ -167,11 +163,7 @@ fn state_paths_and_loading() {
 fn ensure_dir_sets_mode_on_newly_created_parents() {
     use std::os::unix::fs::PermissionsExt;
 
-    let base = env::temp_dir().join(format!("ytarchive-rs-ensure-dir-{}", process::id()));
-    if base.exists() {
-        fs::remove_dir_all(&base).unwrap();
-    }
-    fs::create_dir_all(&base).unwrap();
+    let base = TestDir::new("ensure-dir");
     fs::set_permissions(&base, fs::Permissions::from_mode(0o755)).unwrap();
 
     let parent = base.join("new-parent");
@@ -183,5 +175,4 @@ fn ensure_dir_sets_mode_on_newly_created_parents() {
     assert_eq!(mode(&base), 0o755);
     assert_eq!(mode(&parent), 0o700);
     assert_eq!(mode(&leaf), 0o700);
-    fs::remove_dir_all(&base).unwrap();
 }

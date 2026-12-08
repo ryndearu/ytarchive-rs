@@ -3,13 +3,15 @@ use std::path::Path;
 
 use super::*;
 use crate::mux::{self, MuxInput};
+use crate::test_http::TestDir;
 
 mod retry;
 
 /// A finished audio download with a thumbnail in a temp folder, and its
 /// state file.
-fn downloaded(name: &str) -> (OutputPlan, PathBuf) {
-    let final_dir = std::env::temp_dir().join(format!("ytarchive-rs-finish-{name}-{}", std::process::id()));
+fn downloaded(name: &str) -> (TestDir, OutputPlan, PathBuf) {
+    let dir = TestDir::new(&format!("finish-{name}"));
+    let final_dir = dir.path().to_path_buf();
     let temp_dir = final_dir.join("vid__1a2b");
     fs::create_dir_all(&temp_dir).unwrap();
     let plan = OutputPlan { final_dir: final_dir.clone(), file_name: "out".into(), temp_dir };
@@ -17,7 +19,7 @@ fn downloaded(name: &str) -> (OutputPlan, PathBuf) {
     fs::write(&state_file, b"{}").unwrap();
     fs::write(plan.temp(".f140.ts"), b"audio").unwrap();
     fs::write(plan.temp(".jpg"), b"thumbnail").unwrap();
-    (plan, state_file)
+    (dir, plan, state_file)
 }
 
 fn finish_of<'a>(opts: &'a Options, plan: &'a OutputPlan, state_file: &Path) -> Finish<'a> {
@@ -61,7 +63,7 @@ fn finish_of<'a>(opts: &'a Options, plan: &'a OutputPlan, state_file: &Path) -> 
 /// the temp folder and state file are removed.
 #[tokio::test]
 async fn cancel_keeping_files_moves_them_and_cleans_up() {
-    let (plan, state_file) = downloaded("cancel");
+    let (_dir, plan, state_file) = downloaded("cancel");
     let opts = Options { merge_on_cancel: Action::DoNot, save_files_on_cancel: Action::Do, ..Default::default() };
     let mut finish = finish_of(&opts, &plan, &state_file);
 
@@ -71,14 +73,13 @@ async fn cancel_keeping_files_moves_them_and_cleans_up() {
     assert!(!plan.final_path(".f299.ts").exists());
     assert!(!plan.temp_dir.exists());
     assert!(!state_file.exists());
-    fs::remove_dir_all(&plan.final_dir).unwrap();
 }
 
 /// A storage error after data was stored leaves the data and its state
 /// where a later run resumes from; with nothing stored, both are removed.
 #[test]
 fn storage_error_keeps_what_can_be_resumed() {
-    let (plan, state_file) = downloaded("storage");
+    let (_dir, plan, state_file) = downloaded("storage");
     let opts = Options::default();
     let mut finish = finish_of(&opts, &plan, &state_file);
 
@@ -90,7 +91,6 @@ fn storage_error_keeps_what_can_be_resumed() {
     assert_eq!(finish.on_storage_error(false), 1);
     assert!(!plan.temp_dir.exists());
     assert!(!state_file.exists());
-    fs::remove_dir_all(&plan.final_dir).unwrap();
 }
 
 /// With the temp dir fallen back to `final_dir`, cleanup deletes only this
@@ -98,7 +98,7 @@ fn storage_error_keeps_what_can_be_resumed() {
 #[tokio::test]
 async fn cleanup_in_final_dir_deletes_only_our_files() {
     for merged in [true, false] {
-        let (mut plan, state_file) = downloaded(&format!("final-dir-{merged}"));
+        let (_dir, mut plan, state_file) = downloaded(&format!("final-dir-{merged}"));
         fs::remove_dir_all(&plan.temp_dir).unwrap();
         plan.temp_dir = plan.final_dir.clone();
         for suffix in [".f140.ts", ".f140.sqlite", ".f140.sqlite-wal", ".jpg", ".ffmpeg.txt"] {
@@ -115,13 +115,12 @@ async fn cleanup_in_final_dir_deletes_only_our_files() {
         assert_eq!(plan.temp(".f140.ts").exists(), merged, "merged {merged}");
         assert_eq!(plan.temp(".jpg").exists(), merged, "merged {merged}");
         assert!(plan.final_dir.join("other.mp4").exists(), "merged {merged}");
-        fs::remove_dir_all(&plan.final_dir).unwrap();
     }
 }
 
 #[tokio::test]
 async fn cancel_discard_skips_pending_sqlite_export() {
-    let (plan, state_file) = downloaded("cancel-discard-db");
+    let (_dir, plan, state_file) = downloaded("cancel-discard-db");
     fs::remove_file(plan.temp(".f140.ts")).unwrap();
     let pending = PendingExport::for_test(&plan.temp(".f140.sqlite"), plan.temp(".f140.ts")).await;
     let opts = Options {
@@ -138,12 +137,11 @@ async fn cancel_discard_skips_pending_sqlite_export() {
     assert!(!plan.final_path(".f140.ts").exists());
     assert!(!plan.temp_dir.exists());
     assert!(!state_file.exists());
-    fs::remove_dir_all(&plan.final_dir).unwrap();
 }
 
 #[tokio::test]
 async fn terminate_keeps_temp_files_and_state_files() {
-    let (plan, state_file) = downloaded("terminate");
+    let (_dir, plan, state_file) = downloaded("terminate");
     let pending = PendingExport::for_test(&plan.temp(".f140.sqlite"), plan.temp(".f140.ts.exported")).await;
     let opts = Options::default();
     let mut finish = finish_of(&opts, &plan, &state_file);
@@ -155,12 +153,11 @@ async fn terminate_keeps_temp_files_and_state_files() {
     assert!(state_file.exists());
     assert!(!plan.temp(".f140.ts.exported").exists());
     assert!(!plan.final_path(".f140.ts").exists());
-    fs::remove_dir_all(&plan.final_dir).unwrap();
 }
 
 #[tokio::test]
 async fn write_mux_file_updates_separate_audio_command() {
-    let (plan, state_file) = downloaded("mux-separate-audio");
+    let (_dir, plan, state_file) = downloaded("mux-separate-audio");
     fs::write(plan.temp(".f299.ts"), b"video").unwrap();
     let audio = plan.final_path(".f140.ts");
     let video = plan.final_path(".f299.ts");
@@ -204,12 +201,11 @@ async fn write_mux_file_updates_separate_audio_command() {
     assert_eq!(lines.len(), 2, "{written}");
     assert!(lines[0].contains("out.mp4"), "{written}");
     assert!(lines[1].contains("out-1.m4a"), "{written}");
-    fs::remove_dir_all(&plan.final_dir).unwrap();
 }
 
 #[tokio::test]
 async fn failed_second_sqlite_export_removes_first_exported_ts() {
-    let (plan, state_file) = downloaded("export-partial-cleanup");
+    let (_dir, plan, state_file) = downloaded("export-partial-cleanup");
     fs::remove_file(plan.temp(".f140.ts")).unwrap();
     let first_out = plan.temp(".f140.ts");
     let blocked_out = plan.temp(".f299.ts");
@@ -228,12 +224,11 @@ async fn failed_second_sqlite_export_removes_first_exported_ts() {
     assert!(plan.temp(".f140.sqlite").exists());
     assert!(plan.temp(".f299.sqlite").exists());
     assert!(state_file.exists());
-    fs::remove_dir_all(&plan.final_dir).unwrap();
 }
 
 #[tokio::test]
 async fn finish_skips_muxing_when_move_fails() {
-    let (plan, state_file) = downloaded("move-fail-skip-mux");
+    let (_dir, plan, state_file) = downloaded("move-fail-skip-mux");
     // Block moving .f140.ts by placing a non-empty directory at its destination.
     fs::create_dir(plan.final_path(".f140.ts")).unwrap();
     fs::write(plan.final_path(".f140.ts").join("blocker"), b"x").unwrap();
@@ -245,7 +240,6 @@ async fn finish_skips_muxing_when_move_fails() {
     assert!(plan.temp(".f140.ts").exists(), "temp file must remain intact after failed move");
     assert!(state_file.exists(), "state file must remain intact after failed move");
     assert!(!finish.saved, "a later run must resume");
-    fs::remove_dir_all(&plan.final_dir).unwrap();
 }
 
 /// A failed mux after the data moved is still saved, also when it was kept
@@ -254,7 +248,7 @@ async fn finish_skips_muxing_when_move_fails() {
 async fn failed_mux_after_moving_counts_as_saved() {
     for keep_for_retry in [None, Some(u64::MAX)] {
         let name = format!("mux-fail-saved-{}", keep_for_retry.is_some());
-        let (plan, state_file) = downloaded(&name);
+        let (_dir, plan, state_file) = downloaded(&name);
         let opts = Options { ffmpeg_path: "nonexistent-ffmpeg-binary".into(), ..Default::default() };
         let mut finish = finish_of(&opts, &plan, &state_file);
         finish.keep_for_retry = keep_for_retry;
@@ -263,6 +257,5 @@ async fn failed_mux_after_moving_counts_as_saved() {
         assert!(finish.saved, "{name}");
         assert_eq!(fs::read(plan.final_path(".f140.ts")).unwrap(), b"audio", "{name}");
         assert_eq!(state_file.exists(), keep_for_retry.is_some(), "{name}: state kept only for a retry");
-        fs::remove_dir_all(&plan.final_dir).unwrap();
     }
 }
