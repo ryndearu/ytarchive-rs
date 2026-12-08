@@ -99,43 +99,35 @@ fn kept(line: &str) -> Option<&str> {
     if line.starts_with('#') || line.trim().is_empty() {
         return Some(line);
     }
-    let fields: Vec<&str> = line.split('\t').collect();
-    match fields.as_slice() {
-        [_, _, _, _, expiry, _, _] if expiry.is_empty() || valid_expiry(expiry) => Some(line),
-        _ => None,
-    }
+    let mut fields = line.split('\t');
+    let _domain = fields.next()?;
+    let _subdomains = fields.next()?;
+    let _path = fields.next()?;
+    let _secure = fields.next()?;
+    let expiry = fields.next()?;
+    let _name = fields.next()?;
+    let _value = fields.next()?;
+    (fields.next().is_none() && (expiry.is_empty() || valid_expiry(expiry))).then_some(line)
 }
 
 /// For a cookie line Python would reject (`assert domain_specified ==
 /// initial_dot`), the include-subdomains value that matches its domain.
-fn fixed_flag(line: &str) -> Option<&'static str> {
-    let line = kept(line)?;
-    let trimmed = line.trim();
+fn fixed_flag_kept(kept_line: &str) -> Option<&'static str> {
+    let trimmed = kept_line.trim();
     if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('$') {
         return None;
     }
-    let mut fields = line.split('\t');
+    let mut fields = kept_line.split('\t');
     let dot = fields.next()?.starts_with('.');
     ((fields.next()? == "TRUE") != dot).then_some(if dot { "TRUE" } else { "FALSE" })
-}
-
-/// A line yt-dlp would skip that starts like JSON: yt-dlp then stops with
-/// "Cookies file must be Netscape formatted, not JSON" instead of skipping it.
-fn json_like(line: &str) -> bool {
-    kept(line).is_none() && line.trim().starts_with(['[', '{', '"'])
 }
 
 /// A whole JSON cookie export. It isn't repaired: ytarchive can't read it
 /// either, and yt-dlp's "not JSON" error explains the problem.
 fn is_json_file(data: &[u8]) -> bool {
-    let text = String::from_utf8_lossy(data);
-    let text = text.trim_start_matches('\u{feff}').trim_start();
-    text.starts_with(['[', '{'])
-}
-
-/// Python checks the header on the first line yt-dlp keeps.
-fn has_header(text: &str) -> bool {
-    lines(text).find_map(kept).is_some_and(is_header)
+    let rest = data.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(data);
+    let first = rest.iter().find(|byte| !byte.is_ascii_whitespace());
+    matches!(first, Some(b'[' | b'{'))
 }
 
 /// Why yt-dlp would refuse `data`, or `None` if it reads it fine.
@@ -146,47 +138,65 @@ pub fn problem(data: &[u8]) -> Option<&'static str> {
     let Ok(text) = std::str::from_utf8(data) else {
         return Some("it isn't valid UTF-8");
     };
-    if !has_header(text) {
+    let mut saw_first_kept = false;
+    let mut bad_flag = false;
+    for line in lines(text) {
+        if let Some(kept_line) = kept(line) {
+            if !saw_first_kept {
+                saw_first_kept = true;
+                if !is_header(kept_line) {
+                    return Some("it doesn't start with \"# Netscape HTTP Cookie File\"");
+                }
+            } else if !bad_flag && fixed_flag_kept(kept_line).is_some() {
+                bad_flag = true;
+            }
+        } else if line.trim().starts_with(['[', '{', '"']) {
+            return Some("a line looks like JSON");
+        }
+    }
+    if !saw_first_kept {
         return Some("it doesn't start with \"# Netscape HTTP Cookie File\"");
     }
-    if lines(text).any(json_like) {
-        return Some("a line looks like JSON");
-    }
-    lines(text)
-        .filter(|line| kept(line).is_some())
-        .skip(1)
-        .any(|line| fixed_flag(line).is_some())
-        .then_some("a cookie's include-subdomains column doesn't match its domain")
+    bad_flag.then_some("a cookie's include-subdomains column doesn't match its domain")
 }
 
 /// `data` with invalid UTF-8, a byte-order mark, and JSON-like lines
 /// dropped, the header added if missing, and include-subdomains columns
 /// matched to the domains' leading dots.
 pub fn repair(data: &[u8]) -> String {
-    let text: String = data.utf8_chunks().map(|chunk| chunk.valid()).collect();
+    let text: Cow<'_, str> = match std::str::from_utf8(data) {
+        Ok(valid) => Cow::Borrowed(valid),
+        Err(_) => Cow::Owned(data.utf8_chunks().map(|chunk| chunk.valid()).collect()),
+    };
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let mut all: Vec<&str> = lines(text).collect();
-    if all.last() == Some(&"") {
-        all.pop();
-    }
-    let mut out = String::new();
-    if !has_header(text) {
+    let has_header = lines(text).find_map(kept).is_some_and(is_header);
+    let mut out = String::with_capacity(text.len() + HEADER.len() + 8);
+    if !has_header {
         out.push_str(HEADER);
         out.push('\n');
     }
-    for line in all.into_iter().filter(|candidate| !json_like(candidate)) {
-        let line: Cow<str> = match fixed_flag(line) {
-            Some(flag) => {
-                let fields: Vec<&str> = line
-                    .split('\t')
-                    .enumerate()
-                    .map(|(column, field)| if column == 1 { flag } else { field })
-                    .collect();
-                fields.join("\t").into()
-            }
-            None => line.into(),
-        };
-        out.push_str(&line);
+    let mut iter = lines(text).peekable();
+    while let Some(line) = iter.next() {
+        // Drop a trailing empty slice after a final newline.
+        if line.is_empty() && iter.peek().is_none() {
+            break;
+        }
+        let kept_line = kept(line);
+        if kept_line.is_none() && line.trim().starts_with(['[', '{', '"']) {
+            continue;
+        }
+        if let Some(flag) = kept_line.and_then(fixed_flag_kept)
+            && let Some((first, after_first)) = line.split_once('\t')
+            && let Some((_, rest)) = after_first.split_once('\t')
+        {
+            out.push_str(first);
+            out.push('\t');
+            out.push_str(flag);
+            out.push('\t');
+            out.push_str(rest);
+        } else {
+            out.push_str(line);
+        }
         out.push('\n');
     }
     out
@@ -253,7 +263,7 @@ pub fn prepare(original: &Path, data: &[u8]) -> io::Result<Option<PathBuf>> {
 
 fn cleanup_stale_cookie_files(dir: &Path, current: &Path, cutoff: SystemTime) {
     #[cfg(unix)]
-    let owner_uid = fs::symlink_metadata(current).ok().map(|meta| meta.uid());
+    let mut owner_uid: Option<Option<u32>> = None;
     let current_lock = lock_path_for(current);
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -280,8 +290,11 @@ fn cleanup_stale_cookie_files(dir: &Path, current: &Path, cutoff: SystemTime) {
             continue;
         }
         #[cfg(unix)]
-        if owner_uid != Some(meta.uid()) {
-            continue;
+        {
+            let owner = *owner_uid.get_or_insert_with(|| fs::symlink_metadata(current).ok().map(|meta| meta.uid()));
+            if owner != Some(meta.uid()) {
+                continue;
+            }
         }
         if !meta.modified().is_ok_and(|mtime| mtime <= cutoff) {
             continue;

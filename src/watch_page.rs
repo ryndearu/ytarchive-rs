@@ -3,6 +3,9 @@
 
 use std::collections::HashSet;
 
+use bytes::Bytes;
+use serde::de::DeserializeOwned;
+#[cfg(test)]
 use serde::de::IgnoredAny;
 use tokio_util::sync::CancellationToken;
 
@@ -13,7 +16,7 @@ use crate::types::{PlayerResponse, RichItemContent, YtInitialData};
 
 pub const PLAYER_RESPONSE_DECL: &str = "var ytInitialPlayerResponse =";
 pub const INITIAL_DATA_DECL: &str = "var ytInitialData =";
-const CANONICAL_WATCH_LINK: &str = r#"<link rel="canonical" href="https://www.youtube.com/watch?v="#;
+const CANONICAL_WATCH_LINK: &[u8] = br#"<link rel="canonical" href="https://www.youtube.com/watch?v="#;
 /// Membership streams are near the top; don't scan the whole /streams tab.
 const MAX_STREAM_ITEM_CHECK: usize = 5;
 
@@ -27,7 +30,36 @@ pub enum MembersFilter {
     Any,
 }
 
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    let first = *needle.first()?;
+    let mut pos = 0;
+    while let Some(rest) = haystack.get(pos..) {
+        let offset = rest.iter().position(|&byte| byte == first)?;
+        let at = pos + offset;
+        if haystack.get(at..at + needle.len()) == Some(needle) {
+            return Some(at);
+        }
+        pos = at + 1;
+    }
+    None
+}
+
+/// Finds the JSON object assigned by `decl` in raw HTML bytes and deserializes
+/// it in a single pass without validating or copying the rest of the page.
+fn parse_assigned_json<T: DeserializeOwned>(html: &[u8], decl: &[u8]) -> Option<serde_json::Result<T>> {
+    let decl_at = find_bytes(html, decl)?;
+    let rest = html.get(decl_at + decl.len()..)?;
+    let start = rest.iter().position(|byte| !byte.is_ascii_whitespace())?;
+    let trimmed = rest.get(start..)?;
+    if trimmed.first() != Some(&b'{') {
+        return None;
+    }
+    let mut stream = serde_json::Deserializer::from_slice(trimmed).into_iter::<T>();
+    stream.next()
+}
+
 /// Returns the JSON object assigned by `decl` inside a `<script>`.
+#[cfg(test)]
 pub fn extract_json<'a>(html: &'a str, decl: &str) -> Option<&'a str> {
     let decl_at = html.find(decl)?;
     // The parser stops at the object's end, so the script's end needn't be found.
@@ -42,18 +74,30 @@ pub fn extract_json<'a>(html: &'a str, decl: &str) -> Option<&'a str> {
     }
 }
 
-pub fn parse_player_response(html: &str) -> Result<PlayerResponse> {
-    let json = extract_json(html, PLAYER_RESPONSE_DECL)
+pub fn parse_player_response_bytes(html: &[u8]) -> Result<PlayerResponse> {
+    let result = parse_assigned_json(html, PLAYER_RESPONSE_DECL.as_bytes())
         .ok_or_else(|| Error::InvalidFormat("unable to find the player response in the watch page".into()))?;
-    Ok(serde_json::from_str(json)?)
+    Ok(result?)
+}
+
+#[cfg(test)]
+pub fn parse_player_response(html: &str) -> Result<PlayerResponse> {
+    parse_player_response_bytes(html.as_bytes())
 }
 
 /// Video id from the page's canonical link (used when the page came from a
-/// channel's /live URL).
-pub fn video_id_from_watch_page(html: &str) -> Option<String> {
-    let (_, after_link) = html.split_once(CANONICAL_WATCH_LINK)?;
-    let (id, _) = after_link.split_once('"')?;
+/// channel's /live URL and `video_details.video_id` is empty).
+pub fn video_id_from_watch_page_bytes(html: &[u8]) -> Option<String> {
+    let start = find_bytes(html, CANONICAL_WATCH_LINK)? + CANONICAL_WATCH_LINK.len();
+    let rest = html.get(start..)?;
+    let end = rest.iter().position(|&byte| byte == b'"')?;
+    let id = std::str::from_utf8(rest.get(..end)?).ok()?;
     (!id.is_empty()).then(|| id.to_string())
+}
+
+#[cfg(test)]
+pub fn video_id_from_watch_page(html: &str) -> Option<String> {
+    video_id_from_watch_page_bytes(html.as_bytes())
 }
 
 /// Watch URL of the first currently-live item on a channel's /streams tab not
@@ -139,17 +183,16 @@ pub async fn fetch_newest_live_stream(
     let streams_url =
         live_url.strip_suffix("/live").map(|base| format!("{base}/streams")).unwrap_or_else(|| live_url.to_string());
     let html = http.get_bytes_cancellable(&streams_url, cancel).await?;
-    let html = String::from_utf8_lossy(&html);
     // Not "no stream": --members-only would wait on it silently forever.
-    let Some(json) = extract_json(&html, INITIAL_DATA_DECL) else {
+    let Some(parsed) = parse_assigned_json::<YtInitialData>(&html, INITIAL_DATA_DECL.as_bytes()) else {
         return Err(Error::BadPage(format!("{streams_url} has no channel data")));
     };
-    let data: YtInitialData = serde_json::from_str(json)
-        .map_err(|error| Error::BadPage(format!("could not read the channel data of {streams_url}: {error}")))?;
+    let data =
+        parsed.map_err(|error| Error::BadPage(format!("could not read the channel data of {streams_url}: {error}")))?;
     Ok(newest_live_stream(&data, members, skip_ids))
 }
 
-/// HTML for the stream's watch page, and whether it is one (`false` for a
+/// HTML bytes for the stream's watch page, and whether it is one (`false` for a
 /// channel's /live page). For channel URLs, a live item on the /streams tab
 /// is preferred; members-only mode never falls back to /live.
 pub async fn get_video_html(
@@ -159,12 +202,12 @@ pub async fn get_video_html(
     members: MembersFilter,
     skip_ids: &HashSet<String>,
     cancel: &CancellationToken,
-) -> Result<(String, bool)> {
+) -> Result<(Bytes, bool)> {
     let members_only = members == MembersFilter::Only;
     if is_channel {
         match fetch_newest_live_stream(http, page_url, members, skip_ids, cancel).await {
             Ok(Some(stream_url)) => match http.get_bytes_cancellable(&stream_url, cancel).await {
-                Ok(page) => return Ok((String::from_utf8_lossy(&page).into_owned(), true)),
+                Ok(page) => return Ok((page, true)),
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
                 Err(error) if members_only => {
                     log_debug!("Failed to retrieve {stream_url}: {error}");
@@ -185,7 +228,7 @@ pub async fn get_video_html(
         return Err(Error::NoMembersStream);
     }
     match http.get_bytes_cancellable(page_url, cancel).await {
-        Ok(page) => Ok((String::from_utf8_lossy(&page).into_owned(), !is_channel)),
+        Ok(page) => Ok((page, !is_channel)),
         Err(error) => {
             if !matches!(error, Error::Cancelled) {
                 log_debug!("Failed to retrieve {page_url}: {error}");
@@ -323,9 +366,9 @@ mod tests {
         )
         .await
         .unwrap();
-        let player_response = parse_player_response(&html).unwrap();
+        let player_response = parse_player_response_bytes(&html).unwrap();
         assert_eq!(player_response.playability_status.status, "OK", "{:?}", player_response.playability_status);
         assert!(!player_response.video_details.video_id.is_empty());
-        assert!(video_id_from_watch_page(&html).is_some());
+        assert!(video_id_from_watch_page_bytes(&html).is_some());
     }
 }

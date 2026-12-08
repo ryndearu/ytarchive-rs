@@ -7,6 +7,7 @@ mod offline;
 use std::collections::HashSet;
 use std::time::Duration;
 
+use self::channel::warn_once;
 use self::offline::{OfflineStep, OfflineWaitState};
 use super::{ENDED_MESSAGE, Extractor, MAX_RETRIES, RETRY_DELAY, sleep_until_unix};
 use crate::error::Error;
@@ -14,7 +15,7 @@ use crate::http::is_transient_status;
 use crate::types::player_response::{PLAYABLE_ERROR, PLAYABLE_OFFLINE, PLAYABLE_OK, PLAYABLE_UNPLAYABLE};
 use crate::types::{DEFAULT_POLL_SECS, PlayerResponse};
 use crate::util::{sleep_or_cancel, sleep_wall_clock};
-use crate::watch_page::{MembersFilter, get_video_html, parse_player_response, video_id_from_watch_page};
+use crate::watch_page::{MembersFilter, get_video_html, parse_player_response_bytes, video_id_from_watch_page_bytes};
 use crate::{log, log_debug, log_error, log_general, log_info, log_warn};
 
 pub enum Outcome {
@@ -51,18 +52,6 @@ fn log_unplayable(player_response: &PlayerResponse, ended: bool, in_progress: bo
     log_error!(
         "If this is a members only stream, you provided a cookies.txt file, and the above 'logged in' status is not True, please try updating your cookies file."
     );
-}
-
-/// Warns once per distinct error while waiting on a channel, so a broken
-/// wait isn't silent forever; repeats (and `quiet` ones) go to debug.
-fn warn_once(last_warned: &mut Option<String>, message: String, quiet: bool) {
-    if quiet || last_warned.as_deref() == Some(message.as_str()) {
-        log_debug!("{message}");
-    } else {
-        log::finish_inline();
-        log_warn!("{message}");
-        *last_warned = Some(message);
-    }
 }
 
 impl Extractor {
@@ -107,11 +96,14 @@ impl Extractor {
             {
                 Ok((html_page, is_watch_page)) => {
                     watch_page = is_watch_page;
-                    let page_id = if self.is_channel { video_id_from_watch_page(&html_page) } else { None };
-                    match parse_player_response(&html_page) {
+                    match parse_player_response_bytes(&html_page) {
                         Ok(player_response) => {
-                            if let Some(id) = page_id {
-                                self.video_id = id;
+                            if self.is_channel {
+                                if !player_response.video_details.video_id.is_empty() {
+                                    self.video_id = player_response.video_details.video_id.clone();
+                                } else if let Some(id) = video_id_from_watch_page_bytes(&html_page) {
+                                    self.video_id = id;
+                                }
                             }
                             (Ok(player_response), false)
                         }

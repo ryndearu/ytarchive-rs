@@ -14,6 +14,18 @@ use crate::{log, log_debug, log_error, log_general, log_warn};
 /// Channel polls that pass over a live stream with a status error.
 const UNUSABLE_SKIP_POLLS: u32 = 3;
 
+/// Warns once per distinct error while waiting on a channel, so a broken
+/// wait isn't silent forever; repeats (and `quiet` ones) go to debug.
+pub(super) fn warn_once(last_warned: &mut Option<String>, message: String, quiet: bool) {
+    if quiet || last_warned.as_deref() == Some(message.as_str()) {
+        log_debug!("{message}");
+    } else {
+        log::finish_inline();
+        log_warn!("{message}");
+        *last_warned = Some(message);
+    }
+}
+
 impl Extractor {
     /// IDs to pass over on `/streams` for this poll; counts down the
     /// temporary skips.
