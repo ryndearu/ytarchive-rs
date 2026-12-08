@@ -44,22 +44,34 @@ impl VideoCodec {
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        match text.trim().to_ascii_lowercase().as_str() {
-            "av1" | "av01" => Some(VideoCodec::Av1),
-            "vp9" | "vp09" => Some(VideoCodec::Vp9),
-            "h264" | "h.264" | "avc" | "avc1" => Some(VideoCodec::H264),
-            _ => None,
+        let trimmed = text.trim();
+        if trimmed.eq_ignore_ascii_case("av1") || trimmed.eq_ignore_ascii_case("av01") {
+            Some(VideoCodec::Av1)
+        } else if trimmed.eq_ignore_ascii_case("vp9") || trimmed.eq_ignore_ascii_case("vp09") {
+            Some(VideoCodec::Vp9)
+        } else if trimmed.eq_ignore_ascii_case("h264")
+            || trimmed.eq_ignore_ascii_case("h.264")
+            || trimmed.eq_ignore_ascii_case("avc")
+            || trimmed.eq_ignore_ascii_case("avc1")
+        {
+            Some(VideoCodec::H264)
+        } else {
+            None
         }
     }
 }
 
 /// `preferred` first, then the remaining codecs in default order, so a
 /// stream without the preferred codecs can still be downloaded.
-pub fn complete_codec_order(preferred: &[VideoCodec]) -> Vec<VideoCodec> {
-    let mut out: Vec<VideoCodec> = Vec::with_capacity(3);
-    for codec in preferred.iter().chain(BEST_CODEC_ORDER.iter()) {
-        if !out.contains(codec) {
-            out.push(*codec);
+pub fn complete_codec_order(preferred: &[VideoCodec]) -> [VideoCodec; 3] {
+    let mut out = BEST_CODEC_ORDER;
+    let mut len = 0usize;
+    for &codec in preferred.iter().chain(&BEST_CODEC_ORDER) {
+        if out.get(..len).is_some_and(|head| !head.contains(&codec))
+            && let Some(slot) = out.get_mut(len)
+        {
+            *slot = codec;
+            len += 1;
         }
     }
     out
@@ -67,20 +79,30 @@ pub fn complete_codec_order(preferred: &[VideoCodec]) -> Vec<VideoCodec> {
 
 /// Parses a slash-delimited codec list (`vp9/h264`); `best`/`any` mean the
 /// default order. `None` for an empty list, like an empty quality.
-pub fn parse_codec_list(text: &str) -> Option<Vec<VideoCodec>> {
-    let parts: Vec<&str> = text.split('/').map(str::trim).filter(|part| !part.is_empty()).collect();
-    if parts.is_empty() {
-        return None;
-    }
-    let mut preferred = Vec::new();
-    for part in parts {
+pub fn parse_codec_list(text: &str) -> Option<[VideoCodec; 3]> {
+    let mut preferred = [VideoCodec::Av1; 3];
+    let mut len = 0usize;
+    for part in text.split('/').map(str::trim).filter(|part| !part.is_empty()) {
         if part.eq_ignore_ascii_case("best") || part.eq_ignore_ascii_case("any") {
-            preferred.extend(BEST_CODEC_ORDER);
+            for codec in BEST_CODEC_ORDER {
+                if preferred.get(..len).is_some_and(|head| !head.contains(&codec))
+                    && let Some(slot) = preferred.get_mut(len)
+                {
+                    *slot = codec;
+                    len += 1;
+                }
+            }
         } else {
-            preferred.push(VideoCodec::parse(part)?);
+            let codec = VideoCodec::parse(part)?;
+            if preferred.get(..len).is_some_and(|head| !head.contains(&codec))
+                && let Some(slot) = preferred.get_mut(len)
+            {
+                *slot = codec;
+                len += 1;
+            }
         }
     }
-    Some(complete_codec_order(&preferred))
+    (len > 0).then(|| complete_codec_order(preferred.get(..len).unwrap_or_default()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -135,7 +157,7 @@ pub struct Options {
 
     /// Video codec preference order from the CLI; `None` = not given
     /// (`BEST_CODEC_ORDER`).
-    pub codecs: Option<Vec<VideoCodec>>,
+    pub codecs: Option<[VideoCodec; 3]>,
     pub mkv: bool,
     pub audio_only: bool,
     pub video_only: bool,

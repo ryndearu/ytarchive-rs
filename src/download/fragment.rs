@@ -13,7 +13,7 @@ use crate::http::{drain, is_transient_status, read_body, without_query};
 use crate::log;
 use crate::session::Session;
 use crate::types::{
-    DEFAULT_FRAG_MAX_TRIES, FragData, FragThreadState, Fragment, FragmentUrl, LogLevel, StreamProgress,
+    DEFAULT_FRAG_MAX_TRIES, FragData, FragThreadState, Fragment, FragmentMime, FragmentUrl, LogLevel, StreamProgress,
 };
 use crate::util::{sleep_or_cancel, write_file_with_mode};
 use crate::{log_debug, log_trace};
@@ -81,14 +81,14 @@ pub(super) fn header_u64(headers: &HeaderMap, name: &str) -> Option<u64> {
 pub(super) fn fragment_request(session: &Session, url: &FragmentUrl, seq: u64) -> reqwest::RequestBuilder {
     let mut req =
         session.http.client.get(url.for_seq(seq)).header(ORIGIN, HeaderValue::from_static("https://www.youtube.com"));
-    if let Some(host) = url.host() {
-        req = req.header(REFERER, format!("https://{host}/"));
+    if let Some(referer) = url.referer() {
+        req = req.header(REFERER, referer.clone());
     }
     req
 }
 
-pub(super) fn content_type(headers: &HeaderMap) -> String {
-    headers.get(CONTENT_TYPE).and_then(|value| value.to_str().ok()).unwrap_or("").to_string()
+pub(super) fn content_type(headers: &HeaderMap) -> FragmentMime {
+    FragmentMime::parse(headers.get(CONTENT_TYPE).and_then(|value| value.to_str().ok()).unwrap_or(""))
 }
 
 async fn sleep_or_stop(session: &Session, state: &FragThreadState) -> bool {
@@ -158,7 +158,7 @@ pub(super) async fn download_fragment(
                         None
                     }
                     Ok(body) => {
-                        if log::enabled(LogLevel::Trace) && !mime.ends_with("/mp4") && !mime.ends_with("/webm") {
+                        if log::enabled(LogLevel::Trace) && !mime.is_known_media() {
                             log_trace!("{}: fragment {} has unknown MIME type '{mime}'", state.name, state.seq);
                         }
                         let data = match &frag_file {

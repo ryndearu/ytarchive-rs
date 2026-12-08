@@ -2,14 +2,14 @@ use std::env;
 use std::process;
 
 use super::*;
-use crate::types::FragData;
+use crate::types::{FragData, FragmentMime};
 
 fn frag(seq: u64, body: &[u8]) -> Fragment {
     Fragment {
         seq,
         x_head_seqnum: None,
         data: FragData::Memory(bytes::Bytes::copy_from_slice(body)),
-        mime_type: "video/webm".into(),
+        mime_type: FragmentMime::VideoWebm,
     }
 }
 

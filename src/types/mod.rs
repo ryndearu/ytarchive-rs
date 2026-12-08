@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub use fragment::{
-    DataType, FragData, FragThreadState, Fragment, FragmentUrl, ProgressInfo, StreamProgress, gvideo_param,
-    is_fragmented,
+    DataType, FragData, FragThreadState, Fragment, FragmentMime, FragmentUrl, ProgressInfo, StreamProgress,
+    gvideo_param, is_fragmented,
 };
 pub use options::{
     Action, BEST_CODEC_ORDER, IpVersion, LogLevel, Options, StorageMode, VideoCodec, complete_codec_order,

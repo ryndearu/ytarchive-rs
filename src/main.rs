@@ -62,26 +62,29 @@ async fn main() -> ExitCode {
         eprintln!("ytarchive {VERSION}");
     }
 
-    // Validate the output template early, as Go does, before any network work.
-    let known_keys = types::new_format_info();
-    if let Err(error) = util::format_python_map(&options.output_format, &known_keys) {
-        log_error!("{error}");
-        return ExitCode::FAILURE;
-    }
     // Otherwise a missing yt-dlp shows only once the stream is live, maybe
     // hours into a wait, and the channel monitor gives up on every stream.
     let direct_download = options.video_url.is_some()
         || options.audio_url.is_some()
         || options.url.as_deref().is_some_and(cli::is_googlevideo);
+    // Validate the output template early, as Go does, before any network work.
     // A name that comes out empty or too long whatever the stream (`-o ""`,
     // `%(description)s`, which is blanked) would fail only after a wait.
     // Direct URLs fill in only the ID and URL.
-    let mut sample: types::FormatInfo = known_keys
-        .keys()
-        .map(|key| (key.clone(), if direct_download && key != "url" { "" } else { "x" }.to_string()))
+    let sample: types::FormatInfo = types::FORMAT_INFO_KEYS
+        .iter()
+        .map(|&key| {
+            let value = if key == "id" {
+                // A real video ID's length, for the `{id}__XXXX` temp dir's room.
+                "x".repeat(11)
+            } else if direct_download && key != "url" {
+                String::new()
+            } else {
+                "x".to_string()
+            };
+            (key.to_string(), value)
+        })
         .collect();
-    // A real video ID's length, for the `{id}__XXXX` temp dir's room.
-    sample.insert("id".into(), "x".repeat(11));
     // Its messages show placeholder values; they come again with the real
     // ones once the stream is known.
     let level = log::level();
@@ -93,7 +96,7 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     for (key, value) in &options.metadata_overrides {
-        if let Err(error) = util::format_python_map(value, &known_keys) {
+        if let Err(error) = util::format_python_map(value, &sample) {
             log_warn!("--metadata {key}: {error}; value will be kept literally");
         }
     }
