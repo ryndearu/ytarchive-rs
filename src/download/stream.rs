@@ -127,7 +127,7 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
     if params.state.fragments > 0 {
         report(&params, params.state.fragments, params.state.size, params.last_sq);
     }
-    let saver = params.state_file.clone().map(|path| StateSaver::start(path, mode));
+    let saver = params.state_file.clone().map(|path| StateSaver::start(path, &params.state.temp_dir, mode));
     if let Some(saver) = &saver {
         saver.save(&params.state);
     }

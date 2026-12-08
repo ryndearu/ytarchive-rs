@@ -14,3 +14,4 @@
 - **The default consent cookie from an EU/EEA address.**
 - **A Windows `-o` starting with `\` or `/`** landing on the current drive's root.
 - **A Windows console without ANSI support** (colors should turn off; also `winapi-util` VT enablement on Windows consoles).
+- **Cross-device file copies on Windows and macOS** (only Linux's `copy_file_range` path was run locally).

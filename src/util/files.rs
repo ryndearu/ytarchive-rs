@@ -2,7 +2,7 @@
 //! moves across filesystems.
 
 use std::fs;
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 #[cfg(windows)]
@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::{Error, Result};
 
+#[cfg(target_os = "linux")]
 const COPY_CHUNK: u64 = 16 << 20;
 
 /// Applies a unix permission mode. No-op on other platforms.
@@ -125,21 +126,18 @@ pub async fn rename_with_retry_async(from: PathBuf, to: PathBuf) -> io::Result<(
     spawn_blocking(move || rename_with_retry(&from, &to)).await.unwrap_or_else(|error| Err(io::Error::other(error)))
 }
 
-/// Replaces `path` with `data` in one step (a temporary file renamed over
+/// Replaces `path` with `data` in one step using `temp_path` (renamed over
 /// it), so a crash mid-write leaves the old contents instead of a partial
 /// file.
-pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
-    let mut temp_name = path.as_os_str().to_os_string();
-    temp_name.push(".tmp");
-    let temp_path = PathBuf::from(temp_name);
-    let res = fs::File::create(&temp_path).and_then(|mut file| {
+pub fn write_atomic_via(path: &Path, temp_path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
+    let res = fs::File::create(temp_path).and_then(|mut file| {
         file.write_all(data)?;
-        apply_file_mode(&file, &temp_path, mode);
+        apply_file_mode(&file, temp_path, mode);
         drop(file);
-        rename_with_retry(&temp_path, path)
+        rename_with_retry(temp_path, path)
     });
     if res.is_err()
-        && let Err(error) = remove_file_with_retry(&temp_path)
+        && let Err(error) = remove_file_with_retry(temp_path)
         && error.kind() != io::ErrorKind::NotFound
     {
         crate::log_debug!("Could not delete the partial file {}: {error}", temp_path.display());
@@ -147,17 +145,24 @@ pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
     res
 }
 
+/// Replaces `path` with `data` in one step via `{path}.tmp`.
+pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
+    let mut temp_name = path.as_os_str().to_os_string();
+    temp_name.push(".tmp");
+    write_atomic_via(path, Path::new(&temp_name), data, mode)
+}
+
 /// Copies `src` to `dst` with `mode`, without failing when setting Unix
 /// permissions is rejected (e.g. exFAT, FAT32, or SMB mounts). Not the
 /// source's mode: on such a mount it reads as 0755 or 0777.
 /// Stops with `Interrupted` once `cancel` fires: a copy to another drive can
 /// take minutes.
+#[cfg(target_os = "linux")]
 fn copy_file_data(src: &Path, dst: &Path, mode: u32, cancel: &CancellationToken) -> io::Result<()> {
     let mut reader = fs::File::open(src)?;
-    // io::copy copies in the kernel on Linux; elsewhere the BufWriter makes
-    // it read and write 1 MiB at a time instead of 8 KiB. Chunks keep the
-    // cancel check.
-    let mut writer = BufWriter::with_capacity(1 << 20, fs::File::create(dst)?);
+    let mut writer = fs::File::create(dst)?;
+    // Bare File lets std::io::copy use copy_file_range in the kernel; chunking
+    // keeps the cancel check responsive without allocating a userspace buffer.
     loop {
         if cancel.is_cancelled() {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
@@ -166,8 +171,31 @@ fn copy_file_data(src: &Path, dst: &Path, mode: u32, cancel: &CancellationToken)
             break;
         }
     }
-    let file = writer.into_inner().map_err(io::IntoInnerError::into_error)?;
-    apply_file_mode(&file, dst, mode);
+    apply_file_mode(&writer, dst, mode);
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn copy_file_data(src: &Path, dst: &Path, mode: u32, cancel: &CancellationToken) -> io::Result<()> {
+    let mut reader = fs::File::open(src)?;
+    let buf_size = reader
+        .metadata()
+        .ok()
+        .and_then(|meta| usize::try_from(meta.len()).ok())
+        .map_or(1 << 20, |len| len.clamp(4096, 1 << 20));
+    let mut writer = fs::File::create(dst)?;
+    let mut buf = vec![0u8; buf_size];
+    loop {
+        if cancel.is_cancelled() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
+        let read = reader.read(&mut buf)?;
+        if read == 0 {
+            break;
+        }
+        writer.write_all(buf.get(..read).unwrap_or_default())?;
+    }
+    apply_file_mode(&writer, dst, mode);
     Ok(())
 }
 

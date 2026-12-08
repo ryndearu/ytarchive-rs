@@ -1,7 +1,7 @@
 //! A stream's resume state file: saved on a blocking thread, so a slow disk
 //! doesn't hold up the download, and read back to resume.
 
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use tokio::sync::watch;
@@ -10,28 +10,66 @@ use tokio::task::{JoinHandle, spawn_blocking};
 use crate::error::Result;
 use crate::log_warn;
 use crate::types::DownloadState;
-use crate::util::write_atomic;
+use crate::util::write_atomic_via;
+
+#[derive(Clone, Copy)]
+struct Counters {
+    start_frag: u64,
+    fragments: u64,
+    skipped: u64,
+    size: u64,
+}
 
 /// Only the newest state is written: while one save runs, later ones replace
 /// each other. The file can be behind the stored data but never ahead of it,
 /// and resuming cuts the data file back to what the state says.
 pub struct StateSaver {
-    sender: watch::Sender<Option<Vec<u8>>>,
+    sender: watch::Sender<Option<Counters>>,
     task: JoinHandle<()>,
 }
 
 impl StateSaver {
-    pub fn start(path: PathBuf, mode: u32) -> Self {
-        let (sender, mut receiver) = watch::channel(None::<Vec<u8>>);
+    pub fn start(path: PathBuf, temp_dir: &Path, mode: u32) -> Self {
+        let mut temp_name = path.as_os_str().to_os_string();
+        temp_name.push(".tmp");
+        let temp_path = PathBuf::from(temp_name);
+        let temp_dir_json = serde_json::to_string(temp_dir).unwrap_or_else(|_| "\"\"".into());
+        let suffix = format!(r#","TempDir":{temp_dir_json}}}"#);
+        let (sender, mut receiver) = watch::channel(None::<Counters>);
         let task = tokio::spawn(async move {
+            let mut buf = Vec::with_capacity(96 + suffix.len());
             while receiver.changed().await.is_ok() {
-                let Some(data) = receiver.borrow_and_update().clone() else { continue };
-                let written = spawn_blocking({
+                let Some(counters) = *receiver.borrow_and_update() else { continue };
+                buf.clear();
+                // Keeps Go's exact PascalCase JSON layout, omitting "Skipped" when 0.
+                let formatted = if counters.skipped == 0 {
+                    write!(
+                        &mut buf,
+                        r#"{{"StartFrag":{},"Fragments":{},"Size":{}{suffix}"#,
+                        counters.start_frag, counters.fragments, counters.size
+                    )
+                } else {
+                    write!(
+                        &mut buf,
+                        r#"{{"StartFrag":{},"Fragments":{},"Skipped":{},"Size":{}{suffix}"#,
+                        counters.start_frag, counters.fragments, counters.skipped, counters.size
+                    )
+                };
+                if let Err(error) = formatted {
+                    log_warn!("Error when saving state: {error}");
+                    continue;
+                }
+                let (returned_buf, written) = spawn_blocking({
                     let path = path.clone();
-                    move || write_atomic(&path, &data, mode)
+                    let temp_path = temp_path.clone();
+                    move || {
+                        let res = write_atomic_via(&path, &temp_path, &buf, mode);
+                        (buf, res)
+                    }
                 })
                 .await
-                .unwrap_or_else(|error| Err(io::Error::other(error)));
+                .unwrap_or_else(|error| (Vec::new(), Err(io::Error::other(error))));
+                buf = returned_buf;
                 if let Err(error) = written {
                     log_warn!("Error when saving state: {error}");
                 }
@@ -41,12 +79,12 @@ impl StateSaver {
     }
 
     pub fn save(&self, state: &DownloadState) {
-        match serde_json::to_vec(state) {
-            Ok(data) => {
-                self.sender.send_replace(Some(data));
-            }
-            Err(error) => log_warn!("Error when saving state: {error}"),
-        }
+        self.sender.send_replace(Some(Counters {
+            start_frag: state.start_frag,
+            fragments: state.fragments,
+            skipped: state.skipped,
+            size: state.size,
+        }));
     }
 
     /// Waits until the last state given to `save` is on disk.
@@ -89,12 +127,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ytarchive-rs-state-saver-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("abc.f140.state");
-        let saver = StateSaver::start(path.clone(), 0o644);
+        let saver = StateSaver::start(path.clone(), &dir, 0o644);
         for fragments in 1..=1000 {
-            saver.save(&DownloadState { fragments, ..Default::default() });
+            saver.save(&DownloadState { fragments, temp_dir: dir.clone(), ..Default::default() });
         }
         saver.finish().await;
-        assert_eq!(load_state(&path).unwrap().fragments, 1000);
+        let loaded = load_state(&path).unwrap();
+        assert_eq!(loaded.fragments, 1000);
+        assert_eq!(loaded.temp_dir, dir);
         assert!(!dir.join("abc.f140.state.tmp").exists(), "no temporary file is left");
         fs::remove_dir_all(&dir).unwrap();
     }
