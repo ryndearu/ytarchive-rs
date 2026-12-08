@@ -1,25 +1,25 @@
 //! Stream info extraction by running yt-dlp and parsing its `--print` JSON.
 
 mod args;
+mod probe;
 
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
-use reqwest::Url;
-use reqwest::header::{ORIGIN, REFERER};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
 use self::args::build_args;
+use self::probe::PROBE_ATTEMPTS;
+pub use self::probe::{probe_x_head_seqnum_candidates, seq_boundary};
 use crate::error::{Error, Result};
 use crate::http::{Http, redact_proxy_args, redact_url_for_log};
 use crate::log;
 use crate::types::{
     FragmentUrl, LiveStatus, LogLevel, Options, YtdlpExtraction, YtdlpFormat, YtdlpRawInfo, is_fragmented,
 };
-use crate::util::{cancelled_soon, resolve_program, sleep_or_cancel};
+use crate::util::{cancelled_soon, resolve_program};
 use crate::{log_debug, log_trace, log_warn};
 
 // Go allowed 30 seconds. A run that also solves the JavaScript challenge on a
@@ -27,9 +27,6 @@ use crate::{log_debug, log_trace, log_warn};
 // the same way.
 const RUN_TIMEOUT: Duration = Duration::from_secs(60);
 const RETRY_DELAY: Duration = Duration::from_secs(2);
-const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
-const PROBE_ATTEMPTS: u32 = 3;
-const PROBE_RETRY_DELAY: Duration = Duration::from_secs(1);
 pub const DEFAULT_ATTEMPTS: u32 = 3;
 
 fn stderr_error_line(stderr: &str) -> &str {
@@ -230,8 +227,13 @@ pub fn is_adaptive_format(format: &YtdlpFormat) -> bool {
 }
 
 /// Converts raw yt-dlp output into an extraction, without network access.
-/// Returns the adaptive format URLs in encounter order for sequence probing.
+/// Returns up to `PROBE_ATTEMPTS` adaptive format URLs for sequence probing.
+#[cfg(test)]
 pub fn to_extraction(raw: YtdlpRawInfo) -> (YtdlpExtraction, Vec<String>) {
+    to_extraction_with_probes(raw, PROBE_ATTEMPTS as usize)
+}
+
+fn to_extraction_with_probes(raw: YtdlpRawInfo, max_probes: usize) -> (YtdlpExtraction, Vec<String>) {
     let live_status = LiveStatus::parse(raw.live_status.as_deref().unwrap_or(""));
     // An upcoming stream's `timestamp` is when it was created, not a start.
     let timestamp = raw.timestamp.filter(|_| live_status != LiveStatus::IsUpcoming);
@@ -251,8 +253,8 @@ pub fn to_extraction(raw: YtdlpRawInfo) -> (YtdlpExtraction, Vec<String>) {
         ..Default::default()
     };
 
-    let mut probe_urls = Vec::new();
-    let mut exact_itags = HashSet::new();
+    let mut probe_urls = Vec::with_capacity(max_probes);
+    let mut exact_itags: Vec<u32> = Vec::new();
     let mut fallback_target = 0u32;
     for format in raw.formats.unwrap_or_default() {
         let Some(itag) = format.itag() else { continue };
@@ -275,13 +277,16 @@ pub fn to_extraction(raw: YtdlpRawInfo) -> (YtdlpExtraction, Vec<String>) {
         }
         let exact = !format.format_id.contains('-');
         let url = format.url.unwrap_or_default();
-        if !probe_urls.contains(&url) {
+        if probe_urls.len() < max_probes && !probe_urls.contains(&url) {
             probe_urls.push(url.clone());
         }
         if exact {
-            exact_itags.insert(itag);
+            if !exact_itags.contains(&itag) {
+                exact_itags.push(itag);
+            }
             info.urls.insert(itag, FragmentUrl::with_sq_param(&url));
         } else if !exact_itags.contains(&itag) {
+            // Preserve last-suffixed-format-wins when no exact format_id exists.
             info.urls.insert(itag, FragmentUrl::with_sq_param(&url));
         }
     }
@@ -291,58 +296,8 @@ pub fn to_extraction(raw: YtdlpRawInfo) -> (YtdlpExtraction, Vec<String>) {
     (info, probe_urls)
 }
 
-/// Reads the `X-Head-Seqnum` header (latest available fragment) via HEAD,
-/// rotating across candidate adaptive format URLs on retry.
-pub async fn probe_x_head_seqnum_candidates(http: &Http, urls: &[String], cancel: &CancellationToken) -> Option<u64> {
-    if urls.is_empty() {
-        return None;
-    }
-    for attempt in 1..=PROBE_ATTEMPTS {
-        let url = urls.get((attempt as usize - 1) % urls.len())?;
-        let referer = Url::parse(url).ok().and_then(|parsed| Some(format!("https://{}/", parsed.host_str()?)));
-        let mut req = http.client.head(url).header(ORIGIN, "https://www.youtube.com").timeout(PROBE_TIMEOUT);
-        if let Some(value) = &referer {
-            req = req.header(REFERER, value);
-        }
-        let resp = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return None,
-            result = req.send() => result,
-        };
-        match resp {
-            Ok(response) => {
-                if let Some(head) = response
-                    .headers()
-                    .get("x-head-seqnum")
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|text| text.trim().parse().ok())
-                {
-                    return Some(head);
-                }
-                log_debug!(
-                    "X-Head-Seqnum probe returned HTTP {} without header (attempt {attempt}/{PROBE_ATTEMPTS})",
-                    response.status()
-                );
-            }
-            Err(error) => {
-                log_debug!("X-Head-Seqnum probe failed (attempt {attempt}/{PROBE_ATTEMPTS}): {}", error.without_url());
-            }
-        }
-        if attempt < PROBE_ATTEMPTS && !sleep_or_cancel(cancel, PROBE_RETRY_DELAY).await {
-            return None;
-        }
-    }
-    None
-}
-
-/// Sequence boundary for downloading. Post-live, the last couple of fragments
-/// tend to return 503, so stop one short of the head.
-pub fn seq_boundary(head: u64, post_live: bool) -> Option<u64> {
-    if post_live { (head > 1).then(|| head - 1) } else { Some(head) }
-}
-
 async fn finish_extraction(http: &Http, raw: YtdlpRawInfo, cancel: &CancellationToken) -> Result<YtdlpExtraction> {
-    let (mut info, probe_urls) = to_extraction(raw);
+    let (mut info, probe_urls) = to_extraction_with_probes(raw, PROBE_ATTEMPTS as usize);
     if !probe_urls.is_empty() {
         let post_live = info.live_status == LiveStatus::PostLive;
         info.last_sq = probe_x_head_seqnum_candidates(http, &probe_urls, cancel)
@@ -376,7 +331,7 @@ pub async fn extract_urls(
     cancel: &CancellationToken,
 ) -> Result<YtdlpExtraction> {
     let raw = run_with_retry(opts, url, ignore_no_formats, DEFAULT_ATTEMPTS, cancel).await?;
-    let (info, _) = to_extraction(raw);
+    let (info, _) = to_extraction_with_probes(raw, 0);
     if !info.urls.is_empty() {
         log_debug!("Loaded {} adaptive format URLs from yt-dlp", info.urls.len());
     }

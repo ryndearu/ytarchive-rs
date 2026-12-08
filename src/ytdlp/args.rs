@@ -31,6 +31,8 @@ pub fn build_args(opts: &Options, url: &str, ignore_no_formats: bool) -> Vec<Str
         "--no-write-comments".into(),
         "--no-sponsorblock".into(),
         "--no-mark-watched".into(),
+        "--no-check-formats".into(),
+        "--no-playlist".into(),
     ];
     if let Some(path) = opts.ytdlp_cookies_file.as_ref().or(opts.cookies_file.as_ref()) {
         // Not mixed with --cookies-from-browser from a yt-dlp config.
