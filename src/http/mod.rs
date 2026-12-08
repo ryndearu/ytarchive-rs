@@ -4,7 +4,7 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use reqwest::cookie::Jar;
@@ -30,7 +30,12 @@ const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 const TCP_KEEPALIVE: Duration = Duration::from_secs(30);
 /// YouTube sends ~20 KB of response headers to Firefox user agents, above
 /// hyper's 16 KB HTTP/2 default, which fails with PROTOCOL_ERROR.
-const HTTP2_MAX_HEADER_LIST_SIZE: u32 = 1 << 20;
+const HTTP2_MAX_HEADER_LIST_SIZE: u32 = 128 * 1024;
+/// Static HTTP/2 flow-control windows (avoiding hyper's adaptive window,
+/// which hurt throughput when tested); lifts the 64 KiB default cap on high-RTT links.
+const HTTP2_STREAM_WINDOW: u32 = 2 << 20;
+const HTTP2_CONN_WINDOW: u32 = 8 << 20;
+const HTTP2_MAX_FRAME_SIZE: u32 = 65_536;
 
 /// Error bodies up to this size are read before the response is dropped: an
 /// unread body closes an HTTP/1.1 connection (HTTP/2 only resets the stream).
@@ -91,8 +96,13 @@ impl Http {
             log_trace!("A TLS crypto provider is already installed");
         }
 
+        let now =
+            SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
         let jar = Arc::new(Jar::default());
         for cookie in &cookies.cookies {
+            if cookie.expires.is_some_and(|expiry| expiry <= now) || !is_relevant_cookie_domain(&cookie.domain) {
+                continue;
+            }
             if let Some(url) = cookies::cookie_url(cookie) {
                 jar.add_cookie_str(&cookies::to_set_cookie(cookie), &url);
             }
@@ -113,6 +123,9 @@ impl Http {
             // default keeps any number.
             .pool_max_idle_per_host(opts.threads.max(1) * 2)
             .tcp_keepalive(TCP_KEEPALIVE)
+            .http2_initial_stream_window_size(HTTP2_STREAM_WINDOW)
+            .http2_initial_connection_window_size(HTTP2_CONN_WINDOW)
+            .http2_max_frame_size(HTTP2_MAX_FRAME_SIZE)
             .http2_max_header_list_size(HTTP2_MAX_HEADER_LIST_SIZE);
 
         // Binding to the unspecified address of a family forces that family.
@@ -178,6 +191,15 @@ fn is_image(data: &[u8]) -> bool {
         || (data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP".as_slice()))
 }
 
+fn is_relevant_cookie_domain(domain: &str) -> bool {
+    let host = domain.trim_start_matches('.');
+    matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
+        || ["youtube.com", "googlevideo.com", "google.com", "youtu.be", "ytimg.com"].iter().any(|suffix| {
+            host == *suffix
+                || host.ends_with(suffix) && host.as_bytes().get(host.len() - suffix.len() - 1) == Some(&b'.')
+        })
+}
+
 /// Without a consent answer, EU/EEA requests are redirected to
 /// consent.youtube.com, which has no player response. Same rule as yt-dlp:
 /// not when signed in or already consented (`CAA` means rejected, which is
@@ -207,8 +229,11 @@ pub fn is_transient_status(status: u16) -> bool {
 pub fn without_query(mut error: reqwest::Error) -> reqwest::Error {
     if let Some(url) = error.url_mut() {
         url.set_query(None);
-        let path = redact_videoplayback_path(url.path()).to_string();
-        url.set_path(&path);
+        let trimmed = redact_videoplayback_path(url.path());
+        if trimmed.len() != url.path().len() {
+            let path = trimmed.to_string();
+            url.set_path(&path);
+        }
     }
     error
 }
@@ -220,15 +245,19 @@ fn redact_videoplayback_path(path: &str) -> &str {
     path.find(MARKER).and_then(|at| path.get(..at + MARKER.len() - 1)).unwrap_or(path)
 }
 
+fn strip_credentials(url: &mut Url) {
+    if !url.username().is_empty() && url.set_username("").is_err() {
+        log_trace!("Could not redact username from proxy URL");
+    }
+    if url.password().is_some() && url.set_password(None).is_err() {
+        log_trace!("Could not redact password from proxy URL");
+    }
+}
+
 /// Clears embedded credentials from a proxy URL before logging it.
 pub fn redact_proxy(url: &Url) -> Url {
     let mut redacted = url.clone();
-    if !redacted.username().is_empty() && redacted.set_username("").is_err() {
-        log_trace!("Could not redact username from proxy URL");
-    }
-    if redacted.password().is_some() && redacted.set_password(None).is_err() {
-        log_trace!("Could not redact password from proxy URL");
-    }
+    strip_credentials(&mut redacted);
     redacted
 }
 
@@ -239,10 +268,10 @@ pub fn redact_url_for_log(raw: &str) -> String {
     let Ok(mut url) = Url::parse(raw) else {
         return redact_query(raw);
     };
-    url = redact_proxy(&url);
-    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
-    let is_watch = matches!(host.as_str(), "youtube.com" | "www.youtube.com" | "m.youtube.com")
-        && url.path().to_ascii_lowercase().starts_with("/watch");
+    strip_credentials(&mut url);
+    let host = url.host_str().unwrap_or("");
+    let is_watch = matches!(host, "youtube.com" | "www.youtube.com" | "m.youtube.com")
+        && url.path().get(..6).is_some_and(|prefix| prefix.eq_ignore_ascii_case("/watch"));
     if is_watch {
         let video_id = url.query_pairs().find(|(key, _)| key == "v").map(|(_, value)| value.into_owned());
         url.set_query(None);
@@ -251,17 +280,21 @@ pub fn redact_url_for_log(raw: &str) -> String {
         }
     } else {
         url.set_query(None);
-        let path = redact_videoplayback_path(url.path()).to_string();
-        url.set_path(&path);
+        let trimmed = redact_videoplayback_path(url.path());
+        if trimmed.len() != url.path().len() {
+            let path = trimmed.to_string();
+            url.set_path(&path);
+        }
     }
     url.to_string()
 }
 
 fn redact_proxy_str(raw: &str) -> String {
     if raw.contains("://")
-        && let Ok(url) = Url::parse(raw)
+        && let Ok(mut url) = Url::parse(raw)
     {
-        return redact_proxy(&url).to_string();
+        strip_credentials(&mut url);
+        return url.to_string();
     }
     let (authority, rest) = match raw.find('/') {
         Some(pos) => raw.split_at(pos),

@@ -2,6 +2,7 @@
 //! (Go's SAPISIDHASH auth was only used by its unreachable InnerTube
 //! request, so it isn't ported.)
 
+use std::fmt::Write as _;
 use std::net::IpAddr;
 use std::str;
 
@@ -20,11 +21,15 @@ pub fn parse_netscape(data: &[u8]) -> CookieSet {
         .split(|&byte| byte == b'\n')
         .filter_map(|line| {
             let line = line.strip_suffix(b"\r").unwrap_or(line);
-            let parts: Vec<&[u8]> = line.split(|&byte| byte == b'\t').collect();
-            let [domain, _subdomains, path, secure, expires, name, value] = parts[..] else {
-                return None;
-            };
-            if value.contains(&b'"') {
+            let mut parts = line.split(|&byte| byte == b'\t');
+            let domain = parts.next()?;
+            let _subdomains = parts.next()?;
+            let path = parts.next()?;
+            let secure = parts.next()?;
+            let expires = parts.next()?;
+            let name = parts.next()?;
+            let value = parts.next()?;
+            if parts.next().is_some() || value.contains(&b'"') {
                 return None;
             }
             let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
@@ -47,7 +52,10 @@ pub fn parse_netscape(data: &[u8]) -> CookieSet {
                 domain,
                 path: if path.is_empty() { "/".into() } else { path },
                 secure: secure.eq_ignore_ascii_case(b"true"),
-                expires: text(expires).parse::<i64>().ok().filter(|expiry| *expiry > 0),
+                expires: str::from_utf8(expires)
+                    .ok()
+                    .and_then(|raw| raw.parse::<i64>().ok())
+                    .filter(|expiry| *expiry > 0),
                 value: sanitize_value(&name, value),
                 name,
                 http_only,
@@ -64,9 +72,11 @@ fn sanitize_value(name: &str, value: &[u8]) -> String {
     let valid = |byte: u8| (0x20..0x7f).contains(&byte) && !matches!(byte, b'"' | b';' | b'\\');
     if let Some(&bad) = value.iter().find(|&&byte| !valid(byte)) {
         log_warn!("Cookie {name}: invalid byte {bad:#04x} in its value; dropping invalid bytes");
+        let clean: String = value.iter().filter(|&&byte| valid(byte)).map(|&byte| byte as char).collect();
+        return if clean.contains([' ', ',']) { format!("\"{clean}\"") } else { clean };
     }
-    let clean: String = value.iter().filter(|&&byte| valid(byte)).map(|&byte| byte as char).collect();
-    if clean.contains([' ', ',']) { format!("\"{clean}\"") } else { clean }
+    let clean = str::from_utf8(value).unwrap_or("");
+    if clean.contains([' ', ',']) { format!("\"{clean}\"") } else { clean.to_string() }
 }
 
 /// URL the cookie belongs to, for inserting into a cookie jar.
@@ -78,15 +88,23 @@ pub fn cookie_url(cookie: &NetscapeCookie) -> Option<reqwest::Url> {
 /// Session cookies (expiry 0) get no `Expires`, unlike Go which set them to
 /// 1970 and so silently dropped them.
 pub fn to_set_cookie(cookie: &NetscapeCookie) -> String {
-    let mut text = format!("{}={}; Path={}", cookie.name, cookie.value, cookie.path);
+    let mut text =
+        String::with_capacity(cookie.name.len() + cookie.value.len() + cookie.path.len() + cookie.domain.len() + 64);
+    text.push_str(&cookie.name);
+    text.push('=');
+    text.push_str(&cookie.value);
+    text.push_str("; Path=");
+    text.push_str(&cookie.path);
     // Go always set the domain, which makes it a domain cookie unless the
     // domain is an IP address.
     if cookie.domain.parse::<IpAddr>().is_err() {
         text.push_str("; Domain=");
         text.push_str(cookie.domain.trim_start_matches('.'));
     }
-    if let Some(date_time) = cookie.expires.and_then(|expiry| chrono::DateTime::from_timestamp(expiry, 0)) {
-        text.push_str(&date_time.format("; Expires=%a, %d %b %Y %H:%M:%S GMT").to_string());
+    if let Some(date_time) = cookie.expires.and_then(|expiry| chrono::DateTime::from_timestamp(expiry, 0))
+        && write!(&mut text, "; Expires={}", date_time.format("%a, %d %b %Y %H:%M:%S GMT")).is_err()
+    {
+        return text;
     }
     if cookie.secure {
         text.push_str("; Secure");
