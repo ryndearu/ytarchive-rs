@@ -148,7 +148,11 @@ impl TsSink {
             };
             let written = async {
                 let raw = fragment_bytes(&frag.data).await?;
-                let data = strip_for_concat(&raw, &frag.mime_type, !self.wrote_any).map_or(raw, Bytes::from);
+                let data = if frag.mime_type.is_mp4() {
+                    strip_for_concat(&raw, frag.mime_type.as_str(), !self.wrote_any).map_or(raw, Bytes::from)
+                } else {
+                    raw
+                };
                 self.file.write_all(&data).await?;
                 // tokio writes in the background and reports a failure only
                 // on the next call; without this a fragment that never

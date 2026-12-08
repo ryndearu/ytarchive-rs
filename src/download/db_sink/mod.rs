@@ -187,13 +187,13 @@ impl DbSink {
             if meta.head.is_none() && meta.urls.is_empty() {
                 let mut insert =
                     conn.prepare_cached("INSERT OR REPLACE INTO segments (seq, mime, data) VALUES (?1, ?2, ?3)")?;
-                insert.execute(params![seq as i64, mime_type, &data[..]])?;
+                insert.execute(params![seq as i64, mime_type.as_str(), &data[..]])?;
             } else {
                 let tx = conn.transaction()?;
                 {
                     let mut insert =
                         tx.prepare_cached("INSERT OR REPLACE INTO segments (seq, mime, data) VALUES (?1, ?2, ?3)")?;
-                    insert.execute(params![seq as i64, mime_type, &data[..]])?;
+                    insert.execute(params![seq as i64, mime_type.as_str(), &data[..]])?;
                     if !meta.urls.is_empty() {
                         save_urls_with(&tx, &meta.urls)?;
                     }

@@ -203,12 +203,12 @@ fn assert_output(path: &Path, sequences: impl IntoIterator<Item = u64>) {
 
 /// A database already holding `sequences`, as an earlier run leaves it.
 async fn stored_database(path: &Path, sequences: impl IntoIterator<Item = u64>) {
-    use crate::types::{FragData, Fragment};
+    use crate::types::{FragData, Fragment, FragmentMime};
 
     let mut database = DbSink::open(path, 0o644).unwrap();
     for seq in sequences {
         let data = FragData::Memory(bytes::Bytes::from(fragment_body(seq)));
-        let fragment = Fragment { seq, x_head_seqnum: None, data, mime_type: "video/mp4".into() };
+        let fragment = Fragment { seq, x_head_seqnum: None, data, mime_type: FragmentMime::VideoMp4 };
         database.push(seq, Some(fragment)).await.unwrap();
     }
 }

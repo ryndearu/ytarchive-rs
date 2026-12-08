@@ -19,9 +19,9 @@ pub use ts::{TsSink, fragment_bytes, remove_frag_file, remove_frag_files};
 
 use super::db_sink::{DbSink, MetaUpdate, db_path};
 use crate::error::Result;
-#[cfg(test)]
-use crate::types::FragData;
 use crate::types::{DownloadState, Fragment};
+#[cfg(test)]
+use crate::types::{FragData, FragmentMime};
 use crate::util::{remove_file_with_retry, rename_with_retry, rename_with_retry_async};
 use crate::{log_debug, log_info, log_warn};
 
@@ -307,7 +307,7 @@ impl PendingExport {
             seq: 0,
             x_head_seqnum: None,
             data: FragData::Memory(Bytes::from_static(b"frag")),
-            mime_type: "video/webm".into(),
+            mime_type: FragmentMime::VideoWebm,
         };
         database.push(0, Some(frag)).await.unwrap();
         Self { database, out, name: "audio".into(), mode: 0o644 }
