@@ -4,8 +4,8 @@
 //! stored. At the end the table is exported in order to the `.ts` file.
 
 use std::collections::HashSet;
-use std::fs::{self, File};
-use std::io::{self, BufWriter, Write};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -14,15 +14,9 @@ use tokio::task::spawn_blocking;
 
 use super::sink::{Event, fragment_bytes, remove_frag_file};
 use crate::error::{Error, Result};
-use crate::log_debug;
-use crate::mp4_atoms::write_for_concat;
 use crate::session::Session;
 use crate::types::{DataType, Fragment, FragmentUrl, SavedDownload};
-use crate::util::{apply_mode, lock, remove_file_with_retry};
-
-/// Smaller than most fragments, so `BufWriter` writes them directly instead of
-/// copying them into its buffer first (1 MiB was 7–13% slower).
-const EXPORT_BUFFER: usize = 128 * 1024;
+use crate::util::{apply_mode, lock};
 
 pub struct DbSink {
     /// Shared so database operations can run on a blocking thread.
@@ -209,38 +203,6 @@ impl DbSink {
         .await?;
         Ok(vec![Event::Wrote(stored)])
     }
-
-    /// Writes all stored fragments in order to `out` (replacing it). The
-    /// first fragment keeps its `ftyp` box. Returns (fragments, bytes).
-    /// Deletes a partial `out` if writing fails.
-    pub fn export(&self, out: &Path, mode: u32) -> Result<(u64, u64)> {
-        let res = self.write_export(out, mode);
-        if res.is_err()
-            && let Err(error) = remove_file_with_retry(out)
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            log_debug!("Could not delete the partial export {}: {error}", out.display());
-        }
-        res
-    }
-
-    fn write_export(&self, out: &Path, mode: u32) -> Result<(u64, u64)> {
-        let mut file = BufWriter::with_capacity(EXPORT_BUFFER, File::create(out)?);
-        apply_mode(out, mode);
-        let conn = lock(&self.conn);
-        let mut stmt = conn.prepare("SELECT mime, data FROM segments ORDER BY seq")?;
-        let mut rows = stmt.query([])?;
-        let (mut count, mut bytes) = (0u64, 0u64);
-        while let Some(row) = rows.next()? {
-            // Borrowed from SQLite's row buffer: no copy per fragment.
-            let mime = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
-            let raw = row.get_ref(1)?.as_blob().map_err(rusqlite::Error::from)?;
-            bytes += write_for_concat(&mut file, raw, mime, count == 0)?;
-            count += 1;
-        }
-        file.flush()?;
-        Ok((count, bytes))
-    }
 }
 
 /// Stores what a later run needs to retry missing fragments, and adds the
@@ -370,5 +332,6 @@ pub fn read_kept(temp_dir: &Path, itag: u32) -> Option<KeptStream> {
     }
 }
 
+mod export;
 #[cfg(test)]
 mod tests;

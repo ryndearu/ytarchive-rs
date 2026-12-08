@@ -4,41 +4,64 @@
 
 use std::convert::Infallible;
 use std::io::{self, Write};
+use std::ops::Range;
 
 /// Offset and length of each top-level box, in file order.
+#[cfg(test)]
 pub fn atoms(data: &[u8]) -> Vec<(&str, usize, usize)> {
+    scan(data.len(), |ofs| data.get(ofs..ofs + 8)?.first_chunk().copied())
+        .into_iter()
+        .filter_map(|(_, ofs, len)| Some((std::str::from_utf8(data.get(ofs + 4..ofs + 8)?).unwrap_or(""), ofs, len)))
+        .collect()
+}
+
+/// Top-level boxes of `total` bytes, reading each 8-byte box header with
+/// `header_at`, so the data doesn't have to be in memory.
+fn scan(total: usize, mut header_at: impl FnMut(usize) -> Option<[u8; 8]>) -> Vec<([u8; 4], usize, usize)> {
     let mut out = Vec::new();
     let mut ofs = 0usize;
-    while let Some((size, name)) = data.get(ofs..ofs + 8).and_then(|header| header.split_first_chunk::<4>()) {
-        let len = u32::from_be_bytes(*size) as usize;
+    while ofs + 8 <= total
+        && let Some(header) = header_at(ofs)
+    {
+        let (size, name) = header.split_at(4);
+        let len = size.try_into().map_or(0, u32::from_be_bytes) as usize;
         // len 0 ("to end of file") and len 1 (64-bit size) aren't used in
         // these fragments; stop rather than loop forever as Go could.
-        if len < 8 || ofs + len > data.len() {
+        if len < 8 || ofs + len > total {
             break;
         }
         // A non-UTF-8 name (e.g. `©nam`) can't be one we strip, but the
         // boxes after it still can.
-        out.push((std::str::from_utf8(name).unwrap_or(""), ofs, len));
+        out.push((name.try_into().unwrap_or_default(), ofs, len));
         ofs += len;
     }
     out
 }
 
-/// Passes `data` to `write` in parts, without the named top-level boxes.
-fn write_without<E>(data: &[u8], names: &[&str], mut write: impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
-    if names.is_empty() {
-        return write(data);
-    }
+/// The byte ranges of `total` bytes that remain without the named top-level
+/// boxes.
+fn kept_ranges(total: usize, names: &[&str], header_at: impl FnMut(usize) -> Option<[u8; 8]>) -> Vec<Range<usize>> {
+    let mut kept = Vec::new();
     let mut pos = 0;
-    for (name, ofs, len) in atoms(data) {
-        if names.contains(&name) {
+    let boxes = if names.is_empty() { Vec::new() } else { scan(total, header_at) };
+    for (name, ofs, len) in boxes {
+        if names.iter().any(|wanted| wanted.as_bytes() == name) {
             if ofs > pos {
-                write(data.get(pos..ofs).unwrap_or_default())?;
+                kept.push(pos..ofs);
             }
             pos = ofs + len;
         }
     }
-    write(data.get(pos..).unwrap_or_default())
+    kept.push(pos..total);
+    kept
+}
+
+/// Passes `data` to `write` in parts, without the named top-level boxes.
+fn write_without<E>(data: &[u8], names: &[&str], mut write: impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
+    for range in kept_ranges(data.len(), names, |ofs| data.get(ofs..ofs + 8)?.first_chunk().copied()) {
+        write(data.get(range).unwrap_or_default())?;
+    }
+    Ok(())
 }
 
 /// Returns `data` without the named top-level boxes.
@@ -74,6 +97,17 @@ pub fn write_for_concat(out: &mut impl Write, data: &[u8], mime_type: &str, firs
         out.write_all(part)
     })?;
     Ok(written)
+}
+
+/// The byte ranges `write_for_concat` would write, for a fragment of `total`
+/// bytes read in parts through `header_at`.
+pub fn concat_ranges(
+    total: usize,
+    mime_type: &str,
+    first: bool,
+    header_at: impl FnMut(usize) -> Option<[u8; 8]>,
+) -> Vec<Range<usize>> {
+    kept_ranges(total, concat_strip(mime_type, first).unwrap_or_default(), header_at)
 }
 
 #[cfg(test)]

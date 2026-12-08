@@ -49,6 +49,30 @@ async fn stores_out_of_order_and_exports_in_order() {
 }
 
 #[tokio::test]
+async fn export_strips_boxes_from_small_and_streamed_rows() {
+    fn mp4_box(name: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        [&((payload.len() + 8) as u32).to_be_bytes()[..], name, payload].concat()
+    }
+    let large: Vec<u8> = (0..3 * 1024 * 1024 + 7).map(|index| (index % 251) as u8).collect();
+    let small = [mp4_box(b"ftyp", b"iso6"), mp4_box(b"sidx", b"s"), mp4_box(b"mdat", b"first")].concat();
+    let big =
+        [mp4_box(b"ftyp", b"iso6"), mp4_box(b"sidx", b"s"), mp4_box(b"moof", b"m"), mp4_box(b"mdat", &large)].concat();
+    let dir = TestDir::new("db-stream");
+    let mut sink = DbSink::open(&dir.join("x.sqlite"), 0o644).unwrap();
+    for (seq, body) in [(1, &small), (2, &big)] {
+        let fragment = Fragment { mime_type: FragmentMime::VideoMp4, ..frag(seq, body) };
+        sink.push(seq, Some(fragment)).await.unwrap();
+    }
+
+    let out = dir.join("x.ts");
+    let expected =
+        [mp4_box(b"ftyp", b"iso6"), mp4_box(b"mdat", b"first"), mp4_box(b"moof", b"m"), mp4_box(b"mdat", &large)]
+            .concat();
+    assert_eq!(sink.export(&out, 0o644).unwrap(), (2, expected.len() as u64));
+    assert!(fs::read(&out).unwrap() == expected);
+}
+
+#[tokio::test]
 async fn empty_meta_update_keeps_saved_meta() {
     let dir = TestDir::new("db-meta");
     let mut sink = DbSink::open(&dir.join("x.f140.sqlite"), 0o644).unwrap();

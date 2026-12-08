@@ -69,6 +69,7 @@ cargo clippy -q --all-targets -- -D warnings
 - No `sync_all` in `util::write_atomic` (tried, reverted): state saves went from ~0.03 to 0.6 ms per fragment for no safer resume, since `.ts` data isn't synced and `TsSink::resume` restarts when the file is shorter than its state.
 - Measure on a slow disk before changing `wal_autocheckpoint` (`db_sink/mod.rs`); larger values make single inserts pause longer.
 - Don't rename the SQLite `urls`/`meta` tables or keys without handling old databases; `--recover-private` reads them later.
+- No index on `segments` (tried `(seq, LENGTH(data))`): the resume scan wasn't faster even from a cold cache, since large rows keep little on the table's pages, and inserts were 7% slower.
 - A prompt where an empty answer means "go ahead" must tell closed stdin from an empty line (`prompt::get_user_input` returns `""` for both) and treat closed stdin as "no".
 
 ## Working in the repo
@@ -115,7 +116,7 @@ Flow: `main` → `cli` → `monitor` → `run` → `prepare` → `download` → 
 | `formats/` | Quality and codec selection |
 | `live_from.rs`, `duration.rs` | `--live-from`/`--start-delay` sequence math, duration parsing |
 | `session/` | Per-stream shared state: URLs, live/unavailable flags, refreshes (`periodic`: 5-hour refresh) |
-| `download/` | `stream` (workers → sink), `worker` (dispatch), `fragment` (one request), `retry`, `recovery` (`--recover-private`), `sink/` (`ts` writer), `db_sink/` (SQLite), `state_saver` |
+| `download/` | `stream` (workers → sink), `worker` (dispatch), `fragment` (one request), `retry`, `recovery` (`--recover-private`), `sink/` (`ts` writer), `db_sink/` (SQLite; `export` streams rows over 1 MiB in parts), `state_saver` |
 | `mp4_atoms.rs` | Strips `sidx`/`ftyp` so fragments concatenate |
 | `finish/` | Ctrl-C choices, moves, `merge` (normal end) |
 | `mux/` | ffmpeg command |
