@@ -326,55 +326,42 @@ fn redact_extractor_args(value: &str) -> String {
 /// Returns `args` with proxy credentials, passwords, and `po_token` values
 /// removed, for `--debug`/`--trace` logging.
 pub fn redact_proxy_args(args: &[String]) -> Vec<String> {
-    enum Expect {
-        None,
+    #[derive(Clone, Copy)]
+    enum Kind {
         Proxy,
         Secret,
         ExtractorArgs,
     }
+    const FLAGS: &[(&str, Kind)] = &[
+        ("--proxy", Kind::Proxy),
+        ("--geo-verification-proxy", Kind::Proxy),
+        ("--password", Kind::Secret),
+        ("-p", Kind::Secret),
+        ("--ap-password", Kind::Secret),
+        ("--client-certificate-password", Kind::Secret),
+        ("--extractor-args", Kind::ExtractorArgs),
+    ];
+    let redact = |kind: Kind, value: &str| match kind {
+        Kind::Proxy => redact_proxy_str(value),
+        Kind::Secret => "<redacted>".into(),
+        Kind::ExtractorArgs => redact_extractor_args(value),
+    };
     let mut out = Vec::with_capacity(args.len());
-    let mut expect = Expect::None;
+    let mut expect: Option<Kind> = None;
     for arg in args {
-        match expect {
-            Expect::Proxy => {
-                expect = Expect::None;
-                out.push(redact_proxy_str(arg));
-                continue;
-            }
-            Expect::Secret => {
-                expect = Expect::None;
-                out.push("<redacted>".into());
-                continue;
-            }
-            Expect::ExtractorArgs => {
-                expect = Expect::None;
-                out.push(redact_extractor_args(arg));
-                continue;
-            }
-            Expect::None => {}
+        if let Some(kind) = expect.take() {
+            out.push(redact(kind, arg));
+            continue;
         }
-        if matches!(arg.as_str(), "--proxy" | "--geo-verification-proxy") {
-            expect = Expect::Proxy;
+        if let Some((_, kind)) = FLAGS.iter().find(|&&(flag, _)| arg == flag) {
+            expect = Some(*kind);
             out.push(arg.clone());
-        } else if let Some(raw) = arg.strip_prefix("--proxy=") {
-            out.push(format!("--proxy={}", redact_proxy_str(raw)));
-        } else if let Some(raw) = arg.strip_prefix("--geo-verification-proxy=") {
-            out.push(format!("--geo-verification-proxy={}", redact_proxy_str(raw)));
-        } else if matches!(arg.as_str(), "--password" | "-p" | "--ap-password" | "--client-certificate-password") {
-            expect = Expect::Secret;
-            out.push(arg.clone());
-        } else if let Some((flag, _)) = arg
-            .split_once('=')
-            .filter(|(flag, _)| matches!(*flag, "--password" | "--ap-password" | "--client-certificate-password"))
+        } else if let Some((flag, value)) = arg.split_once('=')
+            && let Some((_, kind)) = FLAGS.iter().find(|&&(name, _)| name == flag && name != "-p")
         {
-            out.push(format!("{flag}=<redacted>"));
+            out.push(format!("{flag}={}", redact(*kind, value)));
         } else if arg.starts_with("-p") && arg.len() > 2 {
             out.push("-p<redacted>".into());
-        } else if arg == "--extractor-args" {
-            expect = Expect::ExtractorArgs;
-            out.push(arg.clone());
-        } else if let Some(raw) = arg.strip_prefix("--extractor-args=") {
-            out.push(format!("--extractor-args={}", redact_extractor_args(raw)));
         } else {
             out.push(arg.clone());
         }

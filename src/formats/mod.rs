@@ -34,7 +34,12 @@ pub fn selectable_qualities(video_only: bool) -> Vec<&'static str> {
 
 /// `a, b, c, best`
 pub fn quality_list_string(qualities: &[&str]) -> String {
-    let mut text: String = qualities.iter().map(|quality| format!("{quality}, ")).collect();
+    let cap = qualities.iter().map(|quality| quality.len() + 2).sum::<usize>() + DEFAULT_QUALITY.len();
+    let mut text = String::with_capacity(cap);
+    for quality in qualities {
+        text.push_str(quality);
+        text.push_str(", ");
+    }
     text.push_str(DEFAULT_QUALITY);
     text
 }
@@ -42,14 +47,19 @@ pub fn quality_list_string(qualities: &[&str]) -> String {
 /// Splits `1080p60/720p/best` into valid labels (lowercased). `best` and
 /// `audio` pass through; unknown labels are dropped.
 pub fn parse_quality_selection(quality: &str) -> Vec<String> {
-    let known = all_qualities();
     quality
         .trim()
-        .to_lowercase()
         .split('/')
         .map(str::trim)
-        .filter(|quality| *quality == "best" || *quality == "audio" || known.contains(quality))
-        .map(String::from)
+        .filter_map(|part| {
+            if part.eq_ignore_ascii_case("best") {
+                return Some("best".to_string());
+            }
+            if part.eq_ignore_ascii_case("audio") {
+                return Some("audio".to_string());
+            }
+            VIDEO_QUALITIES.iter().find(|(label, _)| label.eq_ignore_ascii_case(part)).map(|(label, _)| (*label).into())
+        })
         .collect()
 }
 
@@ -74,23 +84,24 @@ fn itag_for(itags: VideoItag, codec: VideoCodec) -> u32 {
     }
 }
 
+fn has_codec(urls: &UrlMap, label: &str, itags: VideoItag, codec: VideoCodec) -> bool {
+    !(codec == VideoCodec::Av1 && av1_ambiguous(label, itags, urls)) && urls.contains_key(&itag_for(itags, codec))
+}
+
 /// Codecs the stream offers for `label`, in default order.
+#[cfg(test)]
 pub fn codecs_for_label(urls: &UrlMap, label: &str) -> Vec<VideoCodec> {
     let Some(itags) = itags_for_label(label) else {
         return Vec::new();
     };
-    BEST_CODEC_ORDER
-        .into_iter()
-        .filter(|&codec| !(codec == VideoCodec::Av1 && av1_ambiguous(label, itags, urls)))
-        .filter(|&codec| urls.contains_key(&itag_for(itags, codec)))
-        .collect()
+    BEST_CODEC_ORDER.into_iter().filter(|&codec| has_codec(urls, label, itags, codec)).collect()
 }
 
 /// Labels available in `urls`, always starting with `audio_only`.
 pub fn available_qualities(urls: &UrlMap) -> Vec<&'static str> {
     let mut out = vec!["audio_only"];
-    for (label, _) in VIDEO_QUALITIES.iter().skip(1) {
-        if !codecs_for_label(urls, label).is_empty() {
+    for &(label, itags) in VIDEO_QUALITIES.iter().skip(1) {
+        if BEST_CODEC_ORDER.into_iter().any(|codec| has_codec(urls, label, itags, codec)) {
             out.push(label);
         }
     }
@@ -105,14 +116,21 @@ pub fn try_select(
     codecs: Option<&[VideoCodec]>,
     video_only: bool,
 ) -> Option<FormatSelection> {
-    let available: Vec<&'static str> =
-        available_qualities(urls).into_iter().filter(|quality| !(video_only && *quality == "audio_only")).collect();
+    let best_label = || {
+        VIDEO_QUALITIES
+            .iter()
+            .skip(1)
+            .rev()
+            .find(|&&(label, itags)| BEST_CODEC_ORDER.into_iter().any(|codec| has_codec(urls, label, itags, codec)))
+            .map(|&(label, _)| label)
+            .or_else(|| (!video_only).then_some("audio_only"))
+    };
     let audio_url = if video_only { None } else { urls.get(&AUDIO_ITAG).cloned() };
+    let order = codecs.unwrap_or(&BEST_CODEC_ORDER);
 
     for quality in selected {
-        let order = codecs.unwrap_or(&BEST_CODEC_ORDER);
         let label = match quality.trim() {
-            "best" => *available.last()?,
+            "best" => best_label()?,
             "audio" => "audio_only",
             other => other,
         };
@@ -127,16 +145,15 @@ pub fn try_select(
                 label: label.into(),
                 codec: None,
                 video_itag: None,
-                audio_url: urls.get(&AUDIO_ITAG).cloned(),
+                audio_url,
                 video_url: None,
             });
         }
-        let offered = codecs_for_label(urls, label);
         log_debug!(
             "Codec priority order for {label}: {}",
             order.iter().map(|codec| codec.name()).collect::<Vec<_>>().join(", ")
         );
-        if let Some(&codec) = order.iter().find(|candidate| offered.contains(candidate)) {
+        if let Some(&codec) = order.iter().find(|&&candidate| has_codec(urls, label, itags, candidate)) {
             let itag = itag_for(itags, codec);
             return Some(FormatSelection {
                 label: label.into(),
