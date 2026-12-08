@@ -9,6 +9,7 @@ use crate::types::player_response::{PLAYABLE_ERROR, PLAYABLE_OFFLINE, PLAYABLE_O
 use crate::types::{DEFAULT_POLL_SECS, DEFAULT_TARGET_DURATION_SECS, PlayerResponse};
 use crate::util::sleep_wall_clock;
 use crate::video_info::Extractor;
+use crate::video_info::wait::PollTimer;
 use crate::{log, log_debug, log_error, log_general, log_warn};
 
 /// Channel polls that pass over a live stream with a status error.
@@ -81,35 +82,12 @@ impl Extractor {
         self.recheck_channel = sleep_wall_clock(&self.cancel, Duration::from_secs(secs)).await;
     }
 
-    /// Waits one poll interval on an idle channel, asking for quality ahead on
-    /// the first wait. Returns `false` if cancelled.
-    async fn wait_on_idle_channel(&mut self, live_waited: &mut u64, retry_count: &mut u32, newlines: bool) -> bool {
-        let secs = self.retry_secs.unwrap_or(DEFAULT_POLL_SECS);
-        if *live_waited == 0 {
-            log::finish_inline();
-            if !self.ask_ahead().await {
-                return false;
-            }
-            log_general!("You have opted to wait for a livestream to be scheduled. Retrying every {secs} seconds.");
-        }
-        if !sleep_wall_clock(&self.cancel, Duration::from_secs(secs)).await {
-            return false;
-        }
-        *live_waited += secs;
-        *retry_count += 1;
-        log::retry_status(*retry_count, *live_waited, newlines);
-        true
-    }
-
     /// Restores channel `/live` polling and waits one poll interval.
-    pub(super) async fn reset_and_wait_on_channel(
-        &mut self,
-        waited: &mut u64,
-        retries: &mut u32,
-        newlines: bool,
-    ) -> bool {
+    pub(super) async fn reset_and_wait_on_channel(&mut self, poll: &mut PollTimer) -> bool {
         self.reset_to_channel();
-        self.wait_on_idle_channel(waited, retries, newlines).await
+        let secs = self.retry_secs.unwrap_or(DEFAULT_POLL_SECS);
+        let msg = format!("You have opted to wait for a livestream to be scheduled. Retrying every {secs} seconds.");
+        self.wait_channel_step(poll, secs, &msg).await
     }
 
     /// Reports an unusable resolved watch page once per `(video_id, state)`

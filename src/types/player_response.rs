@@ -27,6 +27,10 @@ impl<T> FirstOnly<T> {
     pub fn first(&self) -> Option<&T> {
         self.0.as_ref()
     }
+
+    pub fn into_first(self) -> Option<T> {
+        self.0
+    }
 }
 
 impl<'de, T: DeserializeOwned> Deserialize<'de> for FirstOnly<T> {
