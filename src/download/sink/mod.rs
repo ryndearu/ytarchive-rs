@@ -166,6 +166,7 @@ pub struct PendingExport {
     out: PathBuf,
     name: String,
     mode: u32,
+    no_close_checkpoint: bool,
 }
 
 impl fmt::Debug for PendingExport {
@@ -179,6 +180,12 @@ impl PendingExport {
         &self.out
     }
 
+    /// Skips SQLite's WAL checkpoint on close after a successful export when
+    /// the caller is about to delete the database files.
+    pub fn skip_close_checkpoint(&mut self) {
+        self.no_close_checkpoint = true;
+    }
+
     #[cfg(test)]
     pub async fn for_test(database_path: &Path, out: PathBuf) -> Self {
         let mut database = DbSink::open(database_path, 0o644).unwrap();
@@ -189,19 +196,26 @@ impl PendingExport {
             mime_type: FragmentMime::VideoWebm,
         };
         database.push(0, Some(frag)).await.unwrap();
-        Self { database, out, name: "audio".into(), mode: 0o644 }
+        Self { database, out, name: "audio".into(), mode: 0o644, no_close_checkpoint: false }
     }
 
     pub async fn export(self) -> Result<()> {
         let database_path = self.database.path().to_path_buf();
         let target = self.out.clone();
         let mode = self.mode;
+        let no_close_checkpoint = self.no_close_checkpoint;
         let database = self.database;
         // The export copies the whole stream; on a runtime thread it
         // would hold up the other stream's download.
-        let exported = spawn_blocking(move || database.export(&target, mode))
-            .await
-            .unwrap_or_else(|error| Err(io::Error::other(error).into()));
+        let exported = spawn_blocking(move || {
+            let res = database.export(&target, mode);
+            if res.is_ok() && no_close_checkpoint {
+                database.disable_close_checkpoint();
+            }
+            res
+        })
+        .await
+        .unwrap_or_else(|error| Err(io::Error::other(error).into()));
         let (count, bytes) = exported.inspect_err(|error| {
             log_warn!("{}: Failed to export {} to {}: {error}", self.name, database_path.display(), self.out.display());
         })?;
@@ -250,7 +264,9 @@ impl Sink {
                 }
                 Ok(None)
             }
-            Sink::Db(database, out) => Ok(Some(PendingExport { database, out, name: name.to_string(), mode })),
+            Sink::Db(database, out) => {
+                Ok(Some(PendingExport { database, out, name: name.to_string(), mode, no_close_checkpoint: false }))
+            }
         }
     }
 

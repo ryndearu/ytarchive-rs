@@ -1,5 +1,6 @@
 //! The normal end of a download: moving files into place and muxing.
 
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -16,13 +17,105 @@ use crate::{log_debug, log_error, log_general, log_warn};
 
 /// Copies a small file whole or not at all: a retry reuses any file it
 /// finds, and a cut-off image would break its mux.
-async fn keep_copy(from: &Path, to: &Path, mode: u32) -> io::Result<()> {
-    let data = tokio::fs::read(from).await?;
+pub(super) async fn keep_copy(from: &Path, to: &Path, mode: u32) -> io::Result<()> {
+    let from = from.to_path_buf();
     let to = to.to_path_buf();
-    spawn_blocking(move || write_atomic(&to, &data, mode)).await.map_err(io::Error::other)?
+    spawn_blocking(move || {
+        let data = fs::read(&from)?;
+        write_atomic(&to, &data, mode)
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+pub(super) enum MuxRun {
+    Ok,
+    Cancelled { main_ok: bool, audio_started: bool },
+    Failed { code: i32, audio_code: i32 },
 }
 
 impl Finish<'_> {
+    pub(super) fn delete_exported_databases(&self) {
+        let ts: Vec<&Path> = self.audio_ts.iter().chain(&self.video_ts).map(|moved| moved.temp.as_path()).collect();
+        remove_stream_files(&ts, &["sqlite", "sqlite-wal", "sqlite-shm"], &[]);
+    }
+
+    pub(super) async fn preserve_retry_thumbnail(&self) {
+        // A retry run reuses it: the thumbnail URL often 404s once the stream
+        // is private. That includes the run for another kept stream.
+        if (self.retry_until().is_some() || self.keep_other_streams)
+            && let Some(thumbnail) = &self.thumbnail
+            && !thumbnail.temp.exists()
+            && let Err(error) = keep_copy(&thumbnail.dest, &thumbnail.temp, self.opts.file_mode).await
+        {
+            log_debug!("Could not keep the thumbnail for a retry: {error}");
+        }
+    }
+
+    pub(super) fn cancel_code(&self) -> i32 {
+        self.interrupt.map_or(2, Interrupt::cancel_code)
+    }
+
+    pub(super) fn mux_cancel_token(&self) -> CancellationToken {
+        // When merging after a user Ctrl-C, the shared token is already
+        // cancelled; only cancel muxing on a fresh signal.
+        match self.interrupt {
+            Some(interrupt) if !self.merge_confirmed => interrupt.child_token(),
+            _ => CancellationToken::new(),
+        }
+    }
+
+    pub(super) async fn run_mux(
+        &self,
+        main_args: &[String],
+        audio_args: Option<&[String]>,
+        mux_cancel: &CancellationToken,
+    ) -> MuxRun {
+        let options = self.opts;
+        log_general!("Muxing final file...");
+        let code = match mux::execute(&options.ffmpeg_path, main_args, mux_cancel).await {
+            MuxExit::Cancelled => {
+                log_warn!(
+                    "Muxing interrupted; keeping .ts files. The ffmpeg command was written to {}",
+                    self.mux_file.dest.display()
+                );
+                try_delete(&self.mux.output);
+                return MuxRun::Cancelled { main_ok: false, audio_started: false };
+            }
+            MuxExit::Code(code) => code,
+        };
+        if code == 0 {
+            apply_mode(&self.mux.output, options.file_mode);
+            log_general!("Final file: {}", self.mux.output.display());
+        } else {
+            log_error!("ffmpeg returned code {code}. Something must have gone wrong with ffmpeg.");
+        }
+        let mut audio_code = 0;
+        // -1: ffmpeg couldn't be started, so it wouldn't start for audio either.
+        if let Some(audio_mux) = self.audio_mux.as_ref().filter(|_| code != -1) {
+            log_general!("Creating separate audio file...");
+            let run_audio = audio_args.unwrap_or(&audio_mux.args);
+            audio_code = match mux::execute(&options.ffmpeg_path, run_audio, mux_cancel).await {
+                MuxExit::Cancelled => {
+                    log_warn!(
+                        "Muxing interrupted; keeping .ts files. The ffmpeg command was written to {}",
+                        self.mux_file.dest.display()
+                    );
+                    try_delete(&audio_mux.output);
+                    return MuxRun::Cancelled { main_ok: code == 0, audio_started: true };
+                }
+                MuxExit::Code(audio_code) => audio_code,
+            };
+            if audio_code == 0 {
+                apply_mode(&audio_mux.output, options.file_mode);
+                log_general!("Final audio file: {}", audio_mux.output.display());
+            } else {
+                log_error!("ffmpeg returned code {audio_code} for the separate audio file.");
+            }
+        }
+        if code == 0 && audio_code == 0 { MuxRun::Ok } else { MuxRun::Failed { code, audio_code } }
+    }
+
     /// Moves files into place and muxes. Returns the exit code.
     pub async fn finish(&mut self) -> i32 {
         if self.total_frags() == 0 {
@@ -63,48 +156,33 @@ impl Finish<'_> {
             log_warn!("The files should still be mergeable but data might be missing.");
         }
 
+        // Go kept the output name it chose before the download started.
+        let mut output_changed = self.mux.refresh_unused_output();
+        if let Some(audio_mux) = &mut self.audio_mux {
+            output_changed |= audio_mux.refresh_unused_output();
+        }
+
+        if !options.keep_ts_files && !options.write_mux_file {
+            return self.finish_direct(output_changed, !exported.is_empty()).await;
+        }
+
         let mux_file = Some(self.mux_file.clone());
         let moves_ok =
             self.move_all(&[&self.audio_ts, &self.video_ts, &self.thumbnail, &self.description, &mux_file]).await;
         self.saved = moves_ok;
         if self.retry_until().is_none() && moves_ok {
             self.delete_state_files();
-            // Nothing reads the databases again, so they don't hold disk
-            // space next to the exported data and ffmpeg's output.
             if !exported.is_empty() {
-                let ts: Vec<&Path> =
-                    self.audio_ts.iter().chain(&self.video_ts).map(|moved| moved.temp.as_path()).collect();
-                remove_stream_files(&ts, &["sqlite", "sqlite-wal", "sqlite-shm"], &[]);
+                self.delete_exported_databases();
             }
         }
-        // A retry run reuses it: the thumbnail URL often 404s once the stream
-        // is private. That includes the run for another kept stream. A
-        // thumbnail whose move failed is still in place, and its destination
-        // may be partial.
-        if (self.retry_until().is_some() || self.keep_other_streams)
-            && let Some(thumbnail) = &self.thumbnail
-            && !thumbnail.temp.exists()
-            && let Err(error) = keep_copy(&thumbnail.dest, &thumbnail.temp, options.file_mode).await
-        {
-            log_debug!("Could not keep the thumbnail for a retry: {error}");
-        }
+        self.preserve_retry_thumbnail().await;
 
-        // Go kept the output name it chose before the download started.
-        let mux = self.mux.with_unused_output();
-        let audio_mux = self.audio_mux.as_ref().map(MuxCommand::with_unused_output);
-        let output_changed = mux.output != self.mux.output
-            || audio_mux.as_ref().zip(self.audio_mux.as_ref()).is_some_and(|(next, prev)| next.output != prev.output);
         if output_changed {
-            let command = mux::mux_file_contents(&options.ffmpeg_path, &mux, audio_mux.as_ref());
-            if let Err(error) = write_file_with_mode(&self.mux_file.dest, command, options.file_mode).await {
-                log_warn!("Failed to update the mux file: {error}");
-            }
+            self.rewrite_mux_file(Some(&self.mux), self.audio_mux.as_ref()).await;
         }
 
         let mut to_delete = vec![self.mux_file.dest.clone()];
-        if !options.keep_ts_files {
-            to_delete.extend(self.audio_ts.iter().chain(&self.video_ts).map(|moved| moved.dest.clone()));
-        }
         if !options.write_thumbnail {
             to_delete.extend(self.thumbnail.iter().map(|moved| moved.dest.clone()));
         }
@@ -148,85 +226,34 @@ impl Finish<'_> {
             return 1;
         }
 
-        // When merging after a user Ctrl-C, the shared token is already
-        // cancelled; only cancel muxing on a fresh signal.
-        let mux_cancel = match self.interrupt {
-            Some(interrupt) if !self.merge_confirmed => interrupt.child_token(),
-            _ => CancellationToken::new(),
-        };
-        let cancel_code = || self.interrupt.map_or(2, Interrupt::cancel_code);
-
-        log_general!("Muxing final file...");
-        let code = match mux::execute(&options.ffmpeg_path, &mux.args, &mux_cancel).await {
-            MuxExit::Cancelled => {
-                log_warn!(
-                    "Muxing interrupted; keeping .ts files. The ffmpeg command was written to {}",
-                    self.mux_file.dest.display()
-                );
-                try_delete(&mux.output);
-                self.cleanup_or_keep(moves_ok);
-                return cancel_code();
-            }
-            MuxExit::Code(code) => code,
-        };
-        if code == 0 {
-            // ffmpeg creates the final files with the default mode, so apply
-            // --file-permissions afterwards. Go never did.
-            apply_mode(&mux.output, options.file_mode);
-            log_general!("Final file: {}", mux.output.display());
-        } else {
-            log_error!("ffmpeg returned code {code}. Something must have gone wrong with ffmpeg.");
-        }
-        let mut audio_code = 0;
-        // -1: ffmpeg couldn't be started, so it wouldn't start for the audio
-        // file either.
-        if let Some(audio_mux) = audio_mux.as_ref().filter(|_| code != -1) {
-            log_general!("Creating separate audio file...");
-            audio_code = match mux::execute(&options.ffmpeg_path, &audio_mux.args, &mux_cancel).await {
-                MuxExit::Cancelled => {
-                    log_warn!(
-                        "Muxing interrupted; keeping .ts files. The ffmpeg command was written to {}",
-                        self.mux_file.dest.display()
-                    );
-                    try_delete(&audio_mux.output);
-                    self.rewrite_mux_file((code != 0).then_some(&mux), Some(audio_mux)).await;
-                    self.cleanup_or_keep(moves_ok);
-                    return cancel_code();
+        let mux_cancel = self.mux_cancel_token();
+        match self.run_mux(&self.mux.args, None, &mux_cancel).await {
+            MuxRun::Cancelled { main_ok, audio_started } => {
+                if audio_started {
+                    self.rewrite_mux_file((!main_ok).then_some(&self.mux), self.audio_mux.as_ref()).await;
                 }
-                MuxExit::Code(audio_code) => audio_code,
-            };
-            if audio_code == 0 {
-                apply_mode(&audio_mux.output, options.file_mode);
-                log_general!("Final audio file: {}", audio_mux.output.display());
-            } else {
-                log_error!("ffmpeg returned code {audio_code} for the separate audio file.");
+                self.cleanup_or_keep(moves_ok);
+                self.cancel_code()
+            }
+            MuxRun::Failed { code, audio_code } => {
+                log_error!("The .ts files will not be deleted in case the final file is broken.");
+                let failed_audio = self.audio_mux.as_ref().filter(|_| audio_code != 0 || code == -1);
+                if self.audio_mux.is_some() && (code == 0 || audio_code == 0) {
+                    self.rewrite_mux_file((code != 0).then_some(&self.mux), failed_audio).await;
+                }
+                log_error!("The ffmpeg command(s) were written to {}", self.mux_file.dest.display());
+                self.cleanup_or_keep(moves_ok);
+                if code != 0 { code } else { audio_code }
+            }
+            MuxRun::Ok => {
+                self.cleanup_or_keep(moves_ok);
+                self.mark_merged().await;
+                for file in &to_delete {
+                    try_delete(file);
+                }
+                0
             }
         }
-        if code != 0 || audio_code != 0 {
-            log_error!("The .ts files will not be deleted in case the final file is broken.");
-            // Only the commands still to run, so rerunning one doesn't
-            // fail on a file that was created.
-            let failed_audio = audio_mux.as_ref().filter(|_| audio_code != 0 || code == -1);
-            if audio_mux.is_some() && (code == 0 || audio_code == 0) {
-                self.rewrite_mux_file((code != 0).then_some(&mux), failed_audio).await;
-            }
-            log_error!("The ffmpeg command(s) were written to {}", self.mux_file.dest.display());
-        }
-
-        self.cleanup_or_keep(moves_ok);
-        if code != 0 {
-            return code;
-        }
-        if audio_code != 0 {
-            return audio_code;
-        }
-        // Only after muxing: a retry that recovers nothing skips muxing, so
-        // its earlier output must exist.
-        self.mark_merged().await;
-        for file in &to_delete {
-            try_delete(file);
-        }
-        0
     }
 
     /// Whether what an earlier merge made is still there. If it was moved or
@@ -240,7 +267,7 @@ impl Finish<'_> {
     }
 
     /// Leaves only the given commands in the moved mux file.
-    async fn rewrite_mux_file(&self, mux: Option<&MuxCommand>, audio_mux: Option<&MuxCommand>) {
+    pub(super) async fn rewrite_mux_file(&self, mux: Option<&MuxCommand>, audio_mux: Option<&MuxCommand>) {
         let Some(first) = mux.or(audio_mux) else {
             return;
         };
@@ -257,7 +284,7 @@ impl Finish<'_> {
         self.interrupt.filter(|interrupt| interrupt.is_set() && !self.merge_confirmed)
     }
 
-    async fn mark_merged(&self) {
+    pub(super) async fn mark_merged(&self) {
         if self.retry_until().is_none() {
             return;
         }

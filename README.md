@@ -9,6 +9,7 @@ For finished videos (VODs), use [yt-dlp](https://github.com/yt-dlp/yt-dlp) inste
 - `--sqlite` stores fragments in a database, so a resumed download fetches only the fragments that are missing.
 - `--recover-private` keeps retrying missing fragments after a stream goes private mid-recording, in the same run or a later one (see [Private streams and missing fragments](#private-streams-and-missing-fragments)).
 - The channel monitor doesn't record the same stream twice, and keeps checking `/live` so it doesn't miss a stream that starts before the scheduled one.
+- When `--temporary-dir` is on another drive, ffmpeg muxes directly from the temp folder instead of copying `.ts` files across drives first (unless `--keep-ts-files` or `--write-mux-file` is set).
 
 The full list is in [docs/CHANGES_FROM_GO.md](docs/CHANGES_FROM_GO.md); what hasn't been tested yet is in [docs/NOT_TESTED.md](docs/NOT_TESTED.md).
 

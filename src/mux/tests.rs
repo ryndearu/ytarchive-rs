@@ -69,7 +69,7 @@ fn avoids_existing_output() {
 fn output_name_is_picked_again_before_muxing() {
     let out_dir = dir("taken-later");
     fs::create_dir_all(&out_dir).unwrap();
-    let cmd = ffmpeg_args(&MuxInput {
+    let mut cmd = ffmpeg_args(&MuxInput {
         audio: Some(Path::new("a.ts")),
         video: Some(Path::new("v.ts")),
         thumbnail: None,
@@ -78,13 +78,15 @@ fn output_name_is_picked_again_before_muxing() {
         out_dir: &out_dir,
         file_name: "out",
     });
-    assert_eq!(cmd.with_unused_output().args, cmd.args);
+    let before = cmd.args.clone();
+    assert!(!cmd.refresh_unused_output());
+    assert_eq!(cmd.args, before);
 
     fs::write(&cmd.output, b"").unwrap();
-    let later = cmd.with_unused_output();
-    assert_eq!(later.output, out_dir.join("out-1.mp4"));
-    assert_eq!(later.args.last(), Some(&path_text(&later.output)));
-    assert_eq!(later.args[..later.args.len() - 1], cmd.args[..cmd.args.len() - 1]);
+    assert!(cmd.refresh_unused_output());
+    assert_eq!(cmd.output, out_dir.join("out-1.mp4"));
+    assert_eq!(cmd.args.last(), Some(&path_text(&cmd.output)));
+    assert_eq!(cmd.args[..cmd.args.len() - 1], before[..before.len() - 1]);
     fs::remove_dir_all(&out_dir).unwrap();
 }
 

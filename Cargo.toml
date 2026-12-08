@@ -33,8 +33,6 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = [
     "rt",
     "macros",
-    "fs",
-    "io-util",
     "process",
     "signal",
     "sync",
@@ -49,7 +47,7 @@ winapi-util = "0.1.11"
 
 # The tests' fake servers listen on TCP.
 [dev-dependencies]
-tokio = { version = "1.54.1", features = ["net"] }
+tokio = { version = "1.54.1", features = ["io-util", "net"] }
 
 # Code outside tests must not panic or drop errors (clippy.toml exempts tests).
 [lints.clippy]

@@ -11,6 +11,7 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags, params};
 use tokio::task::spawn_blocking;
 
@@ -135,6 +136,14 @@ impl DbSink {
              ) WITHOUT ROWID;",
         )?;
         Ok(Self { conn: Arc::new(Mutex::new(conn)), path: path.to_path_buf() })
+    }
+
+    /// Disables SQLite's close-time WAL checkpoint (and fsync) when the
+    /// database files are about to be deleted.
+    pub fn disable_close_checkpoint(&self) {
+        if let Err(error) = lock(&self.conn).set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true) {
+            log_debug!("Could not disable close checkpoint on {}: {error}", self.path.display());
+        }
     }
 
     pub async fn has_segments_async(&self) -> Result<bool> {

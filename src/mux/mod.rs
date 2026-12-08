@@ -35,22 +35,37 @@ pub struct MuxCommand {
 }
 
 impl MuxCommand {
-    /// The same command with the output name picked again. The command is
-    /// built before the download, which can take hours; a file created under
-    /// that name in the meantime would make ffmpeg refuse to write.
-    pub fn with_unused_output(&self) -> Self {
+    /// Picks the output name again in place. The command is built before the
+    /// download, which can take hours; a file created under that name in the
+    /// meantime would make ffmpeg refuse to write. Returns `true` if changed.
+    pub fn refresh_unused_output(&mut self) -> bool {
         let output = unused_output(&self.out_dir, &self.file_name, self.extension);
-        let mut args = self.args.clone();
-        if let Some(last) = args.last_mut() {
-            *last = path_text(&output);
+        if output == self.output {
+            return false;
         }
-        Self {
-            args,
-            output,
-            out_dir: self.out_dir.clone(),
-            file_name: self.file_name.clone(),
-            extension: self.extension,
+        self.output = output;
+        if let Some(last) = self.args.last_mut() {
+            *last = path_text(&self.output);
         }
+        true
+    }
+
+    /// Returns args with input paths (`-i` / `-attach`) mapped according to
+    /// `pairs`, leaving `self.args` (and `.ffmpeg.txt`) pointing to final paths.
+    pub fn args_with_inputs(&self, pairs: &[(&Path, &Path)]) -> Vec<String> {
+        let mut out = self.args.clone();
+        let mut expect_input = false;
+        for arg in &mut out {
+            if expect_input {
+                expect_input = false;
+                if let Some((_, to)) = pairs.iter().find(|(from, _)| from.to_string_lossy() == arg.as_str()) {
+                    *arg = path_text(to);
+                }
+            } else if matches!(arg.as_str(), "-i" | "-attach") {
+                expect_input = true;
+            }
+        }
+        out
     }
 }
 
@@ -245,14 +260,9 @@ pub async fn execute(program: &str, args: &[String], cancel: &CancellationToken)
     let quiet = log::level() <= LogLevel::Quiet;
     let stdout = if quiet { Stdio::null() } else { Stdio::inherit() };
     let stderr = if quiet { Stdio::null() } else { Stdio::inherit() };
-    let mut child = match Command::new(&executable)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(stdout)
-        .stderr(stderr)
-        .kill_on_drop(true)
-        .spawn()
-    {
+    let mut command = Command::new(&executable);
+    command.args(args.iter().map(|arg| if quiet && arg == "-stats" { "-nostats" } else { arg.as_str() }));
+    let mut child = match command.stdin(Stdio::null()).stdout(stdout).stderr(stderr).kill_on_drop(true).spawn() {
         Ok(child) => child,
         Err(error) => {
             log_error!("{error}");

@@ -1,6 +1,7 @@
 //! After downloading: Ctrl-C choices (merge / keep files / keep resume
 //! state), moving files to the final directory, and muxing.
 
+mod direct;
 mod merge;
 
 use std::mem;
@@ -73,11 +74,44 @@ async fn decide(action: Action, question: &str) -> Option<bool> {
 
 impl Finish<'_> {
     /// Returns the exported `.ts` files, `None` if an export failed.
+    /// Exports two streams concurrently so audio and video overlap.
     async fn export_pending(&mut self) -> Option<Vec<PathBuf>> {
-        let mut exported: Vec<PathBuf> = Vec::new();
-        for pending in mem::take(&mut self.pending_exports) {
-            let out = pending.out().to_path_buf();
-            if let Err(error) = pending.export().await {
+        let mut pending = mem::take(&mut self.pending_exports);
+        if self.retry_until().is_none() {
+            for item in &mut pending {
+                item.skip_close_checkpoint();
+            }
+        }
+        let mut exported: Vec<PathBuf> = Vec::with_capacity(pending.len());
+        if pending.len() == 2 {
+            let mut iter = pending.into_iter();
+            if let (Some(first), Some(second)) = (iter.next(), iter.next()) {
+                let first_out = first.out().to_path_buf();
+                let second_out = second.out().to_path_buf();
+                let (first_res, second_res) = tokio::join!(first.export(), second.export());
+                let mut failed = false;
+                for (res, out) in [(first_res, first_out), (second_res, second_out)] {
+                    match res {
+                        Ok(()) => exported.push(out),
+                        Err(error) => {
+                            log_error!("Failed to export downloaded data: {error}");
+                            failed = true;
+                        }
+                    }
+                }
+                if failed {
+                    for path in exported {
+                        try_delete(&path);
+                    }
+                    return None;
+                }
+                return Some(exported);
+            }
+            return Some(exported);
+        }
+        for item in pending {
+            let out = item.out().to_path_buf();
+            if let Err(error) = item.export().await {
                 log_error!("Failed to export downloaded data: {error}");
                 // Free any earlier stream's exported .ts so a full disk isn't
                 // left holding duplicates of the SQLite databases.
@@ -92,28 +126,30 @@ impl Finish<'_> {
     }
 
     async fn move_all(&self, items: &[&Option<Moved>]) -> bool {
+        let moves: Vec<Moved> =
+            items.iter().copied().flatten().filter(|moved| moved.temp != moved.dest).cloned().collect();
+        if moves.is_empty() {
+            return true;
+        }
         // A signal from before (a merge or save the user chose) doesn't stop
         // the moves; only a new one does.
         let cancel = match self.interrupt {
             Some(interrupt) if !interrupt.is_set() => interrupt.child_token(),
             _ => CancellationToken::new(),
         };
-        let mut ok = true;
-        for moved in items.iter().copied().flatten() {
-            if cancel.is_cancelled() {
-                return false;
+        let mode = self.opts.file_mode;
+        spawn_blocking(move || {
+            let mut ok = true;
+            for moved in moves {
+                if cancel.is_cancelled() {
+                    return false;
+                }
+                ok &= try_move(&moved.temp, &moved.dest, mode, &cancel).is_ok();
             }
-            // A move to another filesystem copies the whole file.
-            let mode = self.opts.file_mode;
-            let result = spawn_blocking({
-                let moved = moved.clone();
-                let cancel = cancel.clone();
-                move || try_move(&moved.temp, &moved.dest, mode, &cancel)
-            })
-            .await;
-            ok &= matches!(result, Ok(Ok(())));
-        }
-        ok
+            ok
+        })
+        .await
+        .unwrap_or(false)
     }
 
     fn delete_state_files(&self) {
