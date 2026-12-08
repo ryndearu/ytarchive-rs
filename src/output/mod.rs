@@ -6,10 +6,12 @@ use std::path::{Component, Path, PathBuf};
 use crate::download::read_state;
 use crate::error::{Error, Result};
 use crate::types::{DownloadState, FormatInfo, Options};
-use crate::util::filename::{MAX_FILENAME_LEN, SUFFIX_ROOM, format_filename_untruncated};
+#[cfg(unix)]
+use crate::util::apply_mode;
+use crate::util::filename::{MAX_FILENAME_LEN, SUFFIX_ROOM};
 use crate::util::{
-    NameStyle, apply_mode, create_temp_dir, format_filename, portable_file_name, remove_file_with_retry,
-    sterilize_filename, try_delete, with_lock_retry,
+    NameStyle, create_temp_dir, format_filename_with_budget, portable_file_name, remove_file_with_retry,
+    sterilize_filename, try_delete, utf16_units, with_lock_retry,
 };
 use crate::{log_error, log_warn};
 
@@ -19,9 +21,20 @@ pub struct OutputPlan {
     /// Base file name, without extension.
     pub file_name: String,
     pub temp_dir: PathBuf,
+    /// Whether `temp_dir` is a `{video_id}__XXXX` dir we created (not
+    /// `final_dir` or an arbitrary dir named in a state file).
+    pub owns_temp_dir: bool,
 }
 
 impl OutputPlan {
+    pub fn new(final_dir: PathBuf, file_name: String, temp_dir: PathBuf, video_id: &str) -> Self {
+        let owns_temp_dir = temp_dir != final_dir
+            && temp_dir.file_name().is_some_and(|name| {
+                name.to_string_lossy().strip_prefix(video_id).is_some_and(|rest| rest.starts_with("__"))
+            });
+        Self { final_dir, file_name, temp_dir, owns_temp_dir }
+    }
+
     pub fn temp(&self, suffix: &str) -> PathBuf {
         self.temp_dir.join(format!("{}{suffix}", self.file_name))
     }
@@ -30,26 +43,12 @@ impl OutputPlan {
         self.final_dir.join(format!("{}{suffix}", self.file_name))
     }
 
-    /// Whether `dir` is a `{video_id}__XXXX` temp dir we created (not
-    /// `final_dir` or an arbitrary dir named in a state file).
-    pub fn owns_dir(&self, dir: &Path, video_id: &str) -> bool {
-        dir != self.final_dir
-            && dir.file_name().is_some_and(|name| name.to_string_lossy().starts_with(&format!("{video_id}__")))
-    }
-
-    /// Whether the temp dir is ours to delete afterwards: it must be a
-    /// `{video_id}__XXXX` dir we create, never an arbitrary dir named in a
-    /// state file.
-    pub fn owns_temp_dir(&self, video_id: &str) -> bool {
-        self.owns_dir(&self.temp_dir, video_id)
-    }
-
     /// Removes our temp dir. Data an earlier run left there that couldn't be
     /// resumed (`*.old`, plus SQLite's `*.old-wal` / `*.old-shm` sidecars; see
     /// `download::sink`) is never deleted: then only the other files are
     /// removed and the folder stays.
-    pub fn remove_temp_dir(&self, video_id: &str) {
-        if !self.owns_temp_dir(video_id) {
+    pub fn remove_temp_dir(&self) {
+        if !self.owns_temp_dir {
             return;
         }
         let entries: Vec<PathBuf> = fs::read_dir(&self.temp_dir)
@@ -85,8 +84,8 @@ impl OutputPlan {
 
     /// Removes only the current stream's files from an owned temp dir,
     /// leaving another kept stream's files untouched.
-    pub fn remove_stream_temp_files(&self, video_id: &str, ts_files: &[&Path], extra_files: &[&Path]) {
-        if !self.owns_temp_dir(video_id) {
+    pub fn remove_stream_temp_files(&self, ts_files: &[&Path], extra_files: &[&Path]) {
+        if !self.owns_temp_dir {
             return;
         }
         remove_stream_files(ts_files, &["ts", "sqlite", "sqlite-wal", "sqlite-shm"], extra_files);
@@ -120,19 +119,16 @@ const TEMP_DIR_RANDOM: usize = 8;
 /// so every file path (final and temporary, with any suffix) fits in MAX_PATH.
 pub fn final_location(opts: &Options, format_info: &FormatInfo) -> Result<(PathBuf, String)> {
     let style = NameStyle { lookalike: opts.lookalike_chars, windows: opts.windows_filenames };
-    let (full, dir, room) = if style.windows && !opts.no_path_limit {
-        let initial = format_filename_untruncated(&opts.output_format, format_info, style)?;
-        let initial_dir = output_dir(opts, &initial, style);
-        let video_id = format_info.get("id").map_or("", String::as_str);
-        let units = windows_name_room(opts, &initial_dir, video_id);
-        let full = format_filename(&opts.output_format, format_info, style, Some(units))?;
-        let dir = output_dir(opts, &full, style);
-        (full, dir, Some(units))
-    } else {
-        let full = format_filename(&opts.output_format, format_info, style, None)?;
-        let dir = output_dir(opts, &full, style);
-        (full, dir, None)
-    };
+    let video_id = format_info.get("id").map_or("", String::as_str);
+    let (full, room) = format_filename_with_budget(&opts.output_format, format_info, style, |initial| {
+        if style.windows && !opts.no_path_limit {
+            let initial_dir = output_dir(opts, initial, style);
+            Some(windows_name_room(opts, &initial_dir, video_id))
+        } else {
+            None
+        }
+    })?;
+    let dir = output_dir(opts, &full, style);
     let full_path = Path::new(&full);
 
     let mut name = sterilize_filename(
@@ -150,7 +146,7 @@ pub fn final_location(opts: &Options, format_info: &FormatInfo) -> Result<(PathB
     if name.len() > MAX_FILENAME_LEN {
         return Err(Error::InvalidFormat(format!("output file name is too long ({} bytes)", name.len())));
     }
-    if room.is_some_and(|limit| name.encode_utf16().count() > limit) {
+    if room.is_some_and(|limit| utf16_units(&name) > limit) {
         log_warn!(
             "The output paths are longer than the Windows limit of {WINDOWS_MAX_PATH} characters even after shortening the title; writing files may fail."
         );
@@ -188,7 +184,7 @@ fn output_dir(opts: &Options, full: &str, style: NameStyle) -> PathBuf {
 /// UTF-16 units left for the base name so that `{dir}\{name}{suffix}` fits
 /// in MAX_PATH for both the final dir and the `{id}__XXXX` temp dir.
 fn windows_name_room(opts: &Options, final_dir: &Path, video_id: &str) -> usize {
-    let units = |path: &Path| path.as_os_str().to_string_lossy().encode_utf16().count();
+    let units = |path: &Path| utf16_units(&path.as_os_str().to_string_lossy());
     let temp_parent = match &opts.temp_dir {
         Some(path) => std::path::absolute(path).unwrap_or_else(|_| path.clone()),
         None => final_dir.to_path_buf(),
@@ -205,15 +201,19 @@ pub fn ensure_dir(dir: PathBuf, mode: u32, what: &str) -> PathBuf {
     if dir == Path::new(".") || dir.is_dir() {
         return dir;
     }
+    #[cfg(unix)]
     let created: Vec<PathBuf> = dir
         .ancestors()
         .take_while(|path| !path.as_os_str().is_empty() && !path.exists())
         .map(Path::to_path_buf)
         .collect();
+    #[cfg(not(unix))]
+    let _ = mode;
     match fs::create_dir_all(&dir) {
         Ok(()) => {
             // Apply bottom-up so restrictive modes (e.g. 0555) on parents don't
             // block setting modes on children.
+            #[cfg(unix)]
             for path in created {
                 apply_mode(&path, mode);
             }

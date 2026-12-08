@@ -97,15 +97,13 @@ fn title_is_cut_to_fit_windows_max_path() {
 
 #[test]
 fn temp_paths() {
-    let plan = OutputPlan { final_dir: "/f".into(), file_name: "n".into(), temp_dir: "/t/vid__ab12".into() };
+    let plan = OutputPlan::new("/f".into(), "n".into(), "/t/vid__ab12".into(), "vid");
     assert_eq!(plan.temp(".f140.ts"), PathBuf::from("/t/vid__ab12/n.f140.ts"));
     assert_eq!(plan.final_path(".jpg"), PathBuf::from("/f/n.jpg"));
-    assert!(plan.owns_temp_dir("vid"));
-    assert!(!plan.owns_temp_dir("other"));
-    let home = OutputPlan { temp_dir: "/home/user".into(), ..plan.clone() };
-    assert!(!home.owns_temp_dir("vid"));
-    let same = OutputPlan { temp_dir: "/f".into(), ..plan };
-    assert!(!same.owns_temp_dir("vid"));
+    assert!(plan.owns_temp_dir);
+    assert!(!OutputPlan::new("/f".into(), "n".into(), "/t/vid__ab12".into(), "other").owns_temp_dir);
+    assert!(!OutputPlan::new("/f".into(), "n".into(), "/home/user".into(), "vid").owns_temp_dir);
+    assert!(!OutputPlan::new("/f".into(), "n".into(), "/f".into(), "vid").owns_temp_dir);
 }
 
 #[test]
@@ -113,13 +111,13 @@ fn cleanup_keeps_data_set_aside_from_an_earlier_run() {
     let base = env::temp_dir().join(format!("ytarchive-rs-cleanup-{}", process::id()));
     let temp_dir = base.join("vid__ab12");
     fs::create_dir_all(&temp_dir).unwrap();
-    let plan = OutputPlan { final_dir: base.clone(), file_name: "n".into(), temp_dir: temp_dir.clone() };
+    let plan = OutputPlan::new(base.clone(), "n".into(), temp_dir.clone(), "vid");
     fs::write(plan.temp(".f140.ts"), b"new").unwrap();
     fs::write(plan.temp(".f140.ts.old"), b"earlier").unwrap();
     fs::write(plan.temp(".f140.sqlite.old"), b"db").unwrap();
     fs::write(plan.temp(".f140.sqlite.old-wal"), b"wal").unwrap();
     fs::write(plan.temp(".f140.sqlite.old-shm"), b"shm").unwrap();
-    plan.remove_temp_dir("vid");
+    plan.remove_temp_dir();
     assert!(!plan.temp(".f140.ts").exists());
     assert_eq!(fs::read(plan.temp(".f140.ts.old")).unwrap(), b"earlier");
     assert_eq!(fs::read(plan.temp(".f140.sqlite.old")).unwrap(), b"db");
@@ -129,7 +127,7 @@ fn cleanup_keeps_data_set_aside_from_an_earlier_run() {
     for suffix in [".f140.ts.old", ".f140.sqlite.old", ".f140.sqlite.old-wal", ".f140.sqlite.old-shm"] {
         fs::remove_file(plan.temp(suffix)).unwrap();
     }
-    plan.remove_temp_dir("vid");
+    plan.remove_temp_dir();
     assert!(!temp_dir.exists());
     fs::remove_dir_all(&base).unwrap();
 }

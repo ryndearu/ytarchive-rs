@@ -6,6 +6,7 @@ pub mod filename;
 mod files;
 
 use std::env;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -13,7 +14,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use tokio_util::sync::CancellationToken;
 
-pub use filename::{NameStyle, format_filename, format_python_map, portable_file_name, sterilize_filename};
+pub use filename::{
+    NameStyle, format_filename_with_budget, format_python_map, portable_file_name, sterilize_filename, utf16_units,
+};
 pub use files::{
     apply_file_mode, apply_mode, create_temp_dir, remove_file_with_retry, rename_with_retry, try_delete, try_move,
     with_lock_retry, write_atomic, write_atomic_via, write_file_with_mode, write_temp_file,
@@ -95,17 +98,19 @@ pub fn seconds_to_duration_str(seconds: u64) -> String {
     let minutes = seconds % 3600 / 60;
     let secs = seconds % 60;
 
-    let mut out = String::new();
-    if days > 0 {
-        out.push_str(&format!("{days}d"));
+    let mut out = String::with_capacity(16);
+    if days > 0 && write!(&mut out, "{days}d").is_err() {
+        return out;
     }
-    if hours > 0 {
-        out.push_str(&format!("{hours}h"));
+    if hours > 0 && write!(&mut out, "{hours}h").is_err() {
+        return out;
     }
-    if minutes > 0 {
-        out.push_str(&format!("{minutes}m"));
+    if minutes > 0 && write!(&mut out, "{minutes}m").is_err() {
+        return out;
     }
-    out.push_str(&format!("{secs}s"));
+    if write!(&mut out, "{secs}s").is_err() {
+        return out;
+    }
     out
 }
 
@@ -119,18 +124,32 @@ pub fn seconds_to_time_str(seconds: u64) -> String {
 
 /// Sorted sequences as `1, 5-9, 12`, so a long gap stays one short line.
 pub fn sequence_ranges(sorted: &[u64]) -> String {
-    let mut ranges: Vec<(u64, u64)> = Vec::new();
-    for &seq in sorted {
-        match ranges.last_mut() {
-            Some((_, end)) if *end + 1 == seq => *end = seq,
-            _ => ranges.push((seq, seq)),
+    let mut out = String::new();
+    let mut iter = sorted.iter().copied();
+    let Some(mut start) = iter.next() else {
+        return out;
+    };
+    let mut end = start;
+    let mut flush = |start: u64, end: u64| {
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        let written = if start == end { write!(&mut out, "{start}") } else { write!(&mut out, "{start}-{end}") };
+        let Ok(()) = written else {
+            return;
+        };
+    };
+    for seq in iter {
+        if end + 1 == seq {
+            end = seq;
+        } else {
+            flush(start, end);
+            start = seq;
+            end = seq;
         }
     }
-    let parts: Vec<String> = ranges
-        .iter()
-        .map(|&(start, end)| if start == end { start.to_string() } else { format!("{start}-{end}") })
-        .collect();
-    parts.join(", ")
+    flush(start, end);
+    out
 }
 
 /// `1h1m1s (1:01:01)`
@@ -183,9 +202,13 @@ pub fn resolve_program(program: &str) -> Option<PathBuf> {
     if path.components().count() > 1 {
         return find_executable(path.to_path_buf());
     }
-    let exe_dir = env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
-    let path_dirs = env::var_os("PATH").map(|paths| env::split_paths(&paths).collect::<Vec<_>>()).unwrap_or_default();
-    exe_dir.into_iter().chain(path_dirs).find_map(|dir| find_executable(dir.join(program)))
+    if let Some(exe_dir) = env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf))
+        && let Some(found) = find_executable(exe_dir.join(program))
+    {
+        return Some(found);
+    }
+    let paths = env::var_os("PATH")?;
+    env::split_paths(&paths).find_map(|dir| find_executable(dir.join(program)))
 }
 
 #[cfg(test)]

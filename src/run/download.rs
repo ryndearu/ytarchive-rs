@@ -162,8 +162,12 @@ pub(super) async fn download(
         start_sq = states.iter().filter(|state| state.fragments > 0).map(|state| state.start_frag).min();
     }
 
-    let plan =
-        OutputPlan { temp_dir: temp_dir(&opts, prev_temp, &final_dir, &prepared.video_id), final_dir, file_name };
+    let plan = OutputPlan::new(
+        final_dir.clone(),
+        file_name,
+        temp_dir(&opts, prev_temp, &final_dir, &prepared.video_id),
+        &prepared.video_id,
+    );
     for state in &mut states {
         state.temp_dir = plan.temp_dir.clone();
     }
@@ -184,7 +188,7 @@ pub(super) async fn download(
             Ok(()) => thumbnail = Some(Moved { temp, dest: plan.final_path(".jpg") }),
             Err(Error::Cancelled) => {
                 if !resuming && !prepared.kept_other_stream {
-                    plan.remove_temp_dir(&prepared.video_id);
+                    plan.remove_temp_dir();
                 }
                 return interrupt.cancel_code();
             }
@@ -207,7 +211,7 @@ pub(super) async fn download(
     // The merged database must be the one this run opens. Our own temp dir
     // adopts it under a new title; in another folder a new title opens a
     // new database.
-    if !plan.owns_temp_dir(&prepared.video_id) && !itags.iter().all(|itag| db_path(&moved_ts(*itag).temp).is_file()) {
+    if !plan.owns_temp_dir && !itags.iter().all(|itag| db_path(&moved_ts(*itag).temp).is_file()) {
         merged_fragments = None;
     }
     let audio_ts = streams.iter().find(|stream| stream.0 == DataType::Audio).map(|stream| moved_ts(stream.1));
@@ -260,7 +264,7 @@ pub(super) async fn download(
     let (sender, receiver) = mpsc::unbounded_channel();
     let reporter = tokio::spawn(report_progress(receiver, opts.status_newlines));
 
-    let adopt_renamed = plan.owns_temp_dir(&video_id);
+    let adopt_renamed = plan.owns_temp_dir;
     let mut state_files = Vec::with_capacity(streams.len());
     let mut tasks = JoinSet::new();
     for ((data_type, itag), state) in streams.iter().copied().zip(states) {

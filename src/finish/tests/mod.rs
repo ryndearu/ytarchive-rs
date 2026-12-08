@@ -12,7 +12,7 @@ fn downloaded(name: &str) -> (OutputPlan, PathBuf) {
     let final_dir = std::env::temp_dir().join(format!("ytarchive-rs-finish-{name}-{}", std::process::id()));
     let temp_dir = final_dir.join("vid__1a2b");
     fs::create_dir_all(&temp_dir).unwrap();
-    let plan = OutputPlan { final_dir: final_dir.clone(), file_name: "out".into(), temp_dir };
+    let plan = OutputPlan::new(final_dir.clone(), "out".into(), temp_dir, "vid");
     let state_file = final_dir.join("vid.f140.state");
     fs::write(&state_file, b"{}").unwrap();
     fs::write(plan.temp(".f140.ts"), b"audio").unwrap();
@@ -101,6 +101,7 @@ async fn cleanup_in_final_dir_deletes_only_our_files() {
         let (mut plan, state_file) = downloaded(&format!("final-dir-{merged}"));
         fs::remove_dir_all(&plan.temp_dir).unwrap();
         plan.temp_dir = plan.final_dir.clone();
+        plan.owns_temp_dir = false;
         for suffix in [".f140.ts", ".f140.sqlite", ".f140.sqlite-wal", ".jpg", ".ffmpeg.txt"] {
             fs::write(plan.temp(suffix), b"x").unwrap();
         }

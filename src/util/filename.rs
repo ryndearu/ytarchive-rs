@@ -101,10 +101,15 @@ pub fn format_python_map(format: &str, vals: &BTreeMap<String, String>) -> Resul
         match piece {
             Piece::Text(text) => out.push_str(text),
             Piece::Key(key) => {
-                let key = key.to_lowercase();
-                let value = vals
-                    .get(&key)
-                    .ok_or_else(|| Error::InvalidFormat(format!("unknown output format key: '{key}'")))?;
+                let value = if key.bytes().all(|byte| !byte.is_ascii_uppercase()) { vals.get(key) } else { None };
+                let value = match value {
+                    Some(found) => found,
+                    None => {
+                        let lower = key.to_lowercase();
+                        vals.get(&lower)
+                            .ok_or_else(|| Error::InvalidFormat(format!("unknown output format key: '{lower}'")))?
+                    }
+                };
                 out.push_str(value);
             }
         }
@@ -159,26 +164,23 @@ fn sanitized_vals(vals: &BTreeMap<String, String>, style: NameStyle) -> BTreeMap
         .collect()
 }
 
-/// Fills the output template with sanitized values without truncating or
-/// warning, used to measure directory length before choosing a path budget.
-pub fn format_filename_untruncated(format: &str, vals: &BTreeMap<String, String>, style: NameStyle) -> Result<String> {
-    format_python_map(format, &sanitized_vals(vals, style))
+pub fn utf16_units(text: &str) -> usize {
+    if text.is_ascii() { text.len() } else { text.encode_utf16().count() }
 }
 
-/// Fills the output template with sanitized values. Blacklisted keys expand to
-/// an empty string. If the resulting file name is longer than
-/// `MAX_FILENAME_LEN` bytes, or than `max_units` UTF-16 units (the room
-/// Windows' MAX_PATH leaves, see `output::final_location`), the title is
-/// shortened to fit.
-pub fn format_filename(
+/// Fills the output template with sanitized values. `max_units` computes the
+/// optional UTF-16 budget from the formatted path (for Windows MAX_PATH), so
+/// callers only format once unless truncation is actually required.
+pub fn format_filename_with_budget(
     format: &str,
     vals: &BTreeMap<String, String>,
     style: NameStyle,
-    max_units: Option<usize>,
-) -> Result<String> {
+    max_units: impl FnOnce(&str) -> Option<usize>,
+) -> Result<(String, Option<usize>)> {
     let mut fname_vals = sanitized_vals(vals, style);
 
     let out = format_python_map(format, &fname_vals)?;
+    let limit = max_units(&out);
     let raw_base = Path::new(&out).file_name().map_or("", |name| name.to_str().unwrap_or(""));
     // Literal characters in the template (e.g. `:` with --lookalike-chars)
     // expand when `final_location` sterilizes the base name, so measure after
@@ -187,9 +189,9 @@ pub fn format_filename(
     // `final_location` prefixes `_` to these after truncation.
     let extra = usize::from(base.starts_with('-') || (style.windows && is_windows_reserved(&base)));
     let mut over_bytes = (base.len() + extra).saturating_sub(MAX_FILENAME_LEN);
-    let mut over_units = max_units.map_or(0, |limit| (base.encode_utf16().count() + extra).saturating_sub(limit));
+    let mut over_units = limit.map_or(0, |budget| (utf16_units(&base) + extra).saturating_sub(budget));
     if over_bytes == 0 && over_units == 0 {
-        return Ok(out);
+        return Ok((out, limit));
     }
 
     log_warn!("Formatted filename is too long. Truncating the title to try and fix.");
@@ -208,7 +210,17 @@ pub fn format_filename(
             over_units = over_units.saturating_sub(character.len_utf16());
         }
     }
-    format_python_map(format, &fname_vals)
+    Ok((format_python_map(format, &fname_vals)?, limit))
+}
+
+#[cfg(test)]
+pub fn format_filename(
+    format: &str,
+    vals: &BTreeMap<String, String>,
+    style: NameStyle,
+    max_units: Option<usize>,
+) -> Result<String> {
+    format_filename_with_budget(format, vals, style, |_| max_units).map(|(out, _)| out)
 }
 
 #[cfg(test)]

@@ -84,7 +84,7 @@ impl Finish<'_> {
         }
         // When temp_dir is kept (retry or fallback to final_dir), remove temp
         // .ts/.ffmpeg.txt (and unkept thumbnail) so stale files aren't left behind.
-        if self.retry_until().is_some() || !self.plan.owns_temp_dir(self.video_id) {
+        if self.retry_until().is_some() || !self.plan.owns_temp_dir {
             for moved in self.audio_ts.iter().chain(&self.video_ts) {
                 try_delete(&moved.temp);
             }

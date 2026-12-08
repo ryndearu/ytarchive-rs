@@ -200,7 +200,7 @@ impl Finish<'_> {
     /// is `final_dir` they are outputs now.
     fn remove_temp_dir(&self, merged: bool) {
         let ts: Vec<&Path> = self.audio_ts.iter().chain(&self.video_ts).map(|moved| moved.temp.as_path()).collect();
-        if !self.plan.owns_temp_dir(self.video_id) {
+        if !self.plan.owns_temp_dir {
             // Data went to a folder we can't delete (e.g. `final_dir` after
             // the temp dir couldn't be created): delete only our own files.
             if merged {
@@ -226,10 +226,10 @@ impl Finish<'_> {
                 .map(|moved| moved.temp.as_path())
                 .chain([self.mux_file.temp.as_path()])
                 .collect();
-            self.plan.remove_stream_temp_files(self.video_id, &ts, &extra);
+            self.plan.remove_stream_temp_files(&ts, &extra);
             return;
         }
-        self.plan.remove_temp_dir(self.video_id);
+        self.plan.remove_temp_dir();
     }
 
     fn cleanup_temp(&self, moves_ok: bool) {
