@@ -3,8 +3,10 @@
 //! behind a slow or missing fragment. Resuming skips fragments already
 //! stored. At the end the table is exported in order to the `.ts` file.
 
+mod kept;
+
 use std::collections::HashSet;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -12,13 +14,17 @@ use std::sync::{Arc, Mutex};
 use rusqlite::{Connection, OpenFlags, params};
 use tokio::task::spawn_blocking;
 
+#[cfg(test)]
+use kept::wal_path;
+pub use kept::{KeptStream, mark_merged, read_kept};
+
 use super::sink::{Event, fragment_bytes, remove_frag_file};
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::log_debug;
 use crate::mp4_atoms::write_for_concat;
 use crate::session::Session;
-use crate::types::{DataType, Fragment, FragmentMime, FragmentUrl, SavedDownload};
-use crate::util::{apply_mode, lock, remove_file_with_retry};
+use crate::types::{DataType, Fragment, FragmentMime, FragmentUrl};
+use crate::util::{apply_file_mode, apply_mode, lock, remove_file_with_retry};
 
 /// Smaller than most fragments, so `BufWriter` writes them directly instead of
 /// copying them into its buffer first (1 MiB was 7–13% slower).
@@ -56,10 +62,10 @@ fn stored_with(conn: &Connection) -> Result<HashSet<u64>> {
     Ok(rows.map(|row| row.map(|sequence| sequence as u64)).collect::<rusqlite::Result<_>>()?)
 }
 
-fn stored_and_size_with(conn: &Connection) -> Result<(HashSet<u64>, u64)> {
+fn stored_and_size_with(conn: &Connection, capacity: usize) -> Result<(HashSet<u64>, u64)> {
     let mut stmt = conn.prepare("SELECT seq, LENGTH(data) FROM segments")?;
     let mut rows = stmt.query([])?;
-    let mut stored = HashSet::new();
+    let mut stored = HashSet::with_capacity(capacity);
     let mut total_size = 0u64;
     while let Some(row) = rows.next()? {
         let sequence = row.get::<_, i64>(0)? as u64;
@@ -79,7 +85,7 @@ fn save_urls_with(conn: &Connection, urls: &[FragmentUrl]) -> rusqlite::Result<(
     Ok(())
 }
 
-fn urls_with(conn: &Connection) -> Result<Vec<FragmentUrl>> {
+pub(super) fn urls_with(conn: &Connection) -> Result<Vec<FragmentUrl>> {
     let mut stmt = conn.prepare("SELECT prefix, suffix FROM urls ORDER BY rowid")?;
     let rows = stmt.query_map([], |row| Ok(FragmentUrl::from_parts(row.get(0)?, row.get(1)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -96,12 +102,15 @@ fn meta_with(conn: &Connection, key: &str) -> Result<Option<String>> {
 
 impl DbSink {
     pub fn open(path: &Path, mode: u32) -> Result<Self> {
-        let conn = Connection::open(path)?;
+        // Safe because `DbSink` serializes all access through its Rust Mutex.
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(path, flags)?;
         apply_mode(path, mode);
         conn.execute_batch(
             "PRAGMA busy_timeout = 5000;
              PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
+             PRAGMA journal_size_limit = 8388608;
              -- SQLite's default of 1000 pages (4 MiB) is about two video
              -- fragments, so nearly every insert also copied the log into
              -- the database and synced it. 8 MiB does that half as often;
@@ -123,9 +132,17 @@ impl DbSink {
              CREATE TABLE IF NOT EXISTS meta (
                  key   TEXT PRIMARY KEY,
                  value TEXT NOT NULL
-             );",
+             ) WITHOUT ROWID;",
         )?;
         Ok(Self { conn: Arc::new(Mutex::new(conn)), path: path.to_path_buf() })
+    }
+
+    pub async fn has_segments_async(&self) -> Result<bool> {
+        run_blocking(&self.conn, |conn| {
+            let exists: i64 = conn.query_row("SELECT EXISTS(SELECT 1 FROM segments)", [], |row| row.get(0))?;
+            Ok(exists != 0)
+        })
+        .await
     }
 
     pub async fn open_async(path: PathBuf, mode: u32) -> Result<Self> {
@@ -164,8 +181,8 @@ impl DbSink {
         meta_with(&lock(&self.conn), key)
     }
 
-    pub async fn stored_and_size_async(&self) -> Result<(HashSet<u64>, u64)> {
-        run_blocking(&self.conn, |conn| stored_and_size_with(conn)).await
+    pub async fn stored_and_size_async(&self, capacity: usize) -> Result<(HashSet<u64>, u64)> {
+        run_blocking(&self.conn, move |conn| stored_and_size_with(conn, capacity)).await
     }
 
     pub async fn push(&mut self, seq: u64, frag: Option<Fragment>) -> Result<Vec<Event>> {
@@ -199,7 +216,7 @@ impl DbSink {
                     }
                     if let Some(head_seq) = meta.head {
                         tx.prepare_cached("INSERT OR REPLACE INTO meta (key, value) VALUES ('head', ?1)")?
-                            .execute(params![head_seq.to_string()])?;
+                            .execute(params![head_seq as i64])?;
                     }
                 }
                 tx.commit()?;
@@ -225,8 +242,9 @@ impl DbSink {
     }
 
     fn write_export(&self, out: &Path, mode: u32) -> Result<(u64, u64)> {
-        let mut file = BufWriter::with_capacity(EXPORT_BUFFER, File::create(out)?);
-        apply_mode(out, mode);
+        let raw_file = File::create(out)?;
+        apply_file_mode(&raw_file, out, mode);
+        let mut file = BufWriter::with_capacity(EXPORT_BUFFER, raw_file);
         let conn = lock(&self.conn);
         let mut stmt = conn.prepare("SELECT mime, data FROM segments ORDER BY seq")?;
         let mut rows = stmt.query([])?;
@@ -296,78 +314,13 @@ pub(super) async fn save_end_async(
         let tx = conn.transaction()?;
         save_urls_with(&tx, &urls)?;
         if let Some(head_seq) = head {
-            tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('head', ?1)", params![head_seq.to_string()])?;
+            tx.prepare_cached("INSERT OR REPLACE INTO meta (key, value) VALUES ('head', ?1)")?
+                .execute(params![head_seq as i64])?;
         }
         tx.commit()?;
         Ok(())
     })
     .await
-}
-
-/// One stream of a kept download.
-pub struct KeptStream {
-    pub info: SavedDownload,
-    /// Newest known fragment.
-    pub head: Option<u64>,
-    /// Download URLs used, oldest first.
-    pub urls: Vec<FragmentUrl>,
-    /// Fragments stored when an earlier run last merged this database.
-    pub merged: Option<u64>,
-}
-
-fn wal_path(database_path: &Path) -> PathBuf {
-    let mut name = database_path.as_os_str().to_os_string();
-    name.push("-wal");
-    PathBuf::from(name)
-}
-
-fn read_kept_from(conn: &Connection) -> Result<Option<KeptStream>> {
-    let Some(raw) = meta_with(conn, "download")? else {
-        return Ok(None);
-    };
-    let Ok(info) = serde_json::from_str::<SavedDownload>(&raw) else {
-        return Ok(None);
-    };
-    let head = meta_with(conn, "head")?.and_then(|text| text.parse().ok());
-    let urls = urls_with(conn)?;
-    let merged = meta_with(conn, "merged")?.and_then(|text| text.parse().ok());
-    Ok(Some(KeptStream { info, head, urls, merged }))
-}
-
-/// Records that a kept database's `fragments` reached an output, so a later
-/// retry that recovers nothing knows that output exists.
-pub fn mark_merged(path: &Path, fragments: u64) -> Result<()> {
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
-    conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('merged', ?1)", params![fragments.to_string()])?;
-    Ok(())
-}
-
-/// Reads the `*.f{itag}.sqlite` database in `temp_dir`, if it has the info
-/// a later run needs. Opens read-only so inspection never modifies files or
-/// permissions, falling back to read-write only when WAL recovery is needed
-/// (which SQLite can reject at query time as well as open time).
-pub fn read_kept(temp_dir: &Path, itag: u32) -> Option<KeptStream> {
-    let suffix = format!(".f{itag}.sqlite");
-    let path = fs::read_dir(temp_dir)
-        .ok()?
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.file_name().to_str().is_some_and(|name| name.ends_with(&suffix)))
-        .find(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))?
-        .path();
-    // Closed again on return, before the download reopens it (Windows
-    // can't share it otherwise).
-    let read_only = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(Error::from)
-        .and_then(|conn| read_kept_from(&conn));
-    match read_only {
-        Ok(kept) => kept,
-        Err(_) if wal_path(&path).exists() => {
-            let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE).ok()?;
-            read_kept_from(&conn).ok().flatten()
-        }
-        Err(_) => None,
-    }
 }
 
 #[cfg(test)]

@@ -124,7 +124,7 @@ pub async fn open(
         }
         let mut sink = DbSink::open_async(database_path.clone(), mode).await?;
         let (skip, fragments, size, cur) = if resume_db {
-            let (skip, size) = sink.stored_and_size_async().await?;
+            let (skip, size) = sink.stored_and_size_async(state.fragments as usize).await?;
             let fragments = skip.len() as u64;
             if fragments > 0 {
                 log_info!("{name}: Resuming from {}: {fragments} fragment(s) stored", sink.path().display());
@@ -135,7 +135,7 @@ pub async fn open(
                 (skip, 0, 0, start)
             }
         } else {
-            if database_exists && !sink.stored_and_size_async().await?.0.is_empty() {
+            if database_exists && sink.has_segments_async().await? {
                 // Unresumable database (e.g. reused temp dir whose state has 0
                 // fragments): set it aside rather than splicing two runs.
                 drop(sink);

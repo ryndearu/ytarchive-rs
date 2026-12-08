@@ -1,8 +1,9 @@
 use std::env;
+use std::fs;
 use std::process;
 
 use super::*;
-use crate::types::{FragData, FragmentMime};
+use crate::types::{FragData, FragmentMime, SavedDownload};
 
 fn frag(seq: u64, body: &[u8]) -> Fragment {
     Fragment {
@@ -32,7 +33,7 @@ async fn stores_out_of_order_and_exports_in_order() {
     let mut sink = DbSink::open(&database_path, 0o644).unwrap();
     assert_eq!(sink.stored_async().await.unwrap(), HashSet::from([1, 2, 3]));
     sink.push(2, Some(frag(2, b"<2>"))).await.unwrap();
-    assert_eq!(sink.stored_and_size_async().await.unwrap(), (HashSet::from([1, 2, 3]), 9));
+    assert_eq!(sink.stored_and_size_async(0).await.unwrap(), (HashSet::from([1, 2, 3]), 9));
 
     let out = dir.join("x.f140.ts");
     assert_eq!(sink.export(&out, 0o644).unwrap(), (3, 9));
