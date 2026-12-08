@@ -55,8 +55,8 @@ fn parse_assigned_json<T: DeserializeOwned>(html: &[u8], decl: &[u8]) -> Option<
     if trimmed.first() != Some(&b'{') {
         return None;
     }
-    let mut stream = serde_json::Deserializer::from_slice(trimmed).into_iter::<T>();
-    stream.next()
+    // Stops at the object's end, so the rest of the page isn't checked.
+    Some(T::deserialize(&mut serde_json::Deserializer::from_slice(trimmed)))
 }
 
 /// Returns the JSON object assigned by `decl` inside a `<script>`.

@@ -205,9 +205,7 @@ impl FragThreadState {
 pub struct FragmentUrl {
     prefix: String,
     suffix: String,
-    /// Byte span of the host inside `prefix` and pre-built `Referer` header,
-    /// computed once since they are read for every fragment.
-    host_range: Option<(u32, u32)>,
+    /// Pre-built `Referer` header, read for every fragment.
     referer: Option<HeaderValue>,
     expires_at: Option<u64>,
 }
@@ -232,10 +230,9 @@ impl FragmentUrl {
 
     /// Rebuilds a URL stored with `parts`.
     pub fn from_parts(prefix: String, suffix: String) -> Self {
-        let mut url = Self { prefix, suffix, host_range: None, referer: None, expires_at: None };
+        let mut url = Self { prefix, suffix, referer: None, expires_at: None };
         if let Ok(parsed) = Url::parse(&url.base()) {
             if let Some(host) = parsed.host_str() {
-                url.host_range = find_host_range(&url.prefix, host);
                 url.referer = HeaderValue::from_str(&format!("https://{host}/")).ok();
             }
             url.expires_at = gvideo_param(&parsed, "expire").and_then(|value| value.parse().ok());
@@ -254,12 +251,6 @@ impl FragmentUrl {
             return Cow::Owned(format!("{path}{}", self.suffix));
         }
         Cow::Borrowed(part.strip_suffix("&sq=").or_else(|| part.strip_suffix("?sq=")).unwrap_or(part))
-    }
-
-    #[cfg(test)]
-    pub fn host(&self) -> Option<&str> {
-        let (start, end) = self.host_range?;
-        self.prefix.get(start as usize..end as usize)
     }
 
     pub fn referer(&self) -> Option<&HeaderValue> {
@@ -282,27 +273,6 @@ impl FragmentUrl {
     pub fn is_expired(&self, now: u64) -> bool {
         self.expires_at().is_some_and(|end| end <= now)
     }
-}
-
-/// Finds the byte range of `parsed_host` inside the authority of `prefix`.
-fn find_host_range(prefix: &str, parsed_host: &str) -> Option<(u32, u32)> {
-    let after_scheme = prefix.find("://")? + 3;
-    let rest = prefix.get(after_scheme..)?;
-    let auth_len = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let auth = rest.get(..auth_len)?;
-    let host_offset = auth.rfind('@').map_or(0, |at| at + 1);
-    let host_and_port = auth.get(host_offset..)?;
-    let host_len = if host_and_port.starts_with('[') {
-        host_and_port.find(']')? + 1
-    } else {
-        host_and_port.find(':').unwrap_or(host_and_port.len())
-    };
-    let start = after_scheme + host_offset;
-    let end = start + host_len;
-    if !prefix.get(start..end)?.eq_ignore_ascii_case(parsed_host) {
-        return None;
-    }
-    Some((u32::try_from(start).ok()?, u32::try_from(end).ok()?))
 }
 
 /// A googlevideo parameter from the query, or from the path of the older
@@ -359,7 +329,7 @@ mod tests {
         let url = FragmentUrl::with_sq_param("https://x.googlevideo.com/videoplayback?itag=140&noclen=1&sq=55&a=%2F");
         assert_eq!(url.for_seq(7), "https://x.googlevideo.com/videoplayback?itag=140&noclen=1&a=%2F&sq=7");
         assert_eq!(url.base(), "https://x.googlevideo.com/videoplayback?itag=140&noclen=1&a=%2F");
-        assert_eq!(url.host(), Some("x.googlevideo.com"));
+        assert_eq!(url.referer().and_then(|value| value.to_str().ok()), Some("https://x.googlevideo.com/"));
         assert!(url.is_fragmented());
 
         let path_style = "https://x.googlevideo.com/videoplayback/expire/1700000000/itag/299/sq/40/noclen/1?a=b&sq=3";

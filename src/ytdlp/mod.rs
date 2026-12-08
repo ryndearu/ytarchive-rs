@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
+use serde::Deserialize;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
@@ -208,11 +209,8 @@ pub fn parse_output(stdout: &str) -> Result<YtdlpRawInfo> {
         .map(|(at, _)| at)
         .ok_or_else(|| Error::Ytdlp("no JSON in yt-dlp output".into()))?;
     let json_tail = stdout.get(start..).ok_or_else(|| Error::Ytdlp("no JSON in yt-dlp output".into()))?;
-    let mut stream = serde_json::Deserializer::from_str(json_tail).into_iter::<YtdlpRawInfo>();
-    match stream.next() {
-        Some(result) => Ok(result?),
-        None => Err(Error::Ytdlp("no JSON in yt-dlp output".into())),
-    }
+    // Stops at the object's end, so output after it is ignored.
+    Ok(YtdlpRawInfo::deserialize(&mut serde_json::Deserializer::from_str(json_tail))?)
 }
 
 /// Adaptive fragment URLs: plain googlevideo `noclen` URLs delivered as DASH
