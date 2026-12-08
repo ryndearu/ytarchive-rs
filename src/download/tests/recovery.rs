@@ -43,17 +43,14 @@ async fn recovers_fragments_after_the_stream_goes_private() {
 #[tokio::test]
 async fn recovery_gives_up_and_a_later_run_retries() {
     let dir = temp_dir("recover-later");
-    let saved = Arc::new(SavedDownload {
-        video_id: "abc".into(),
-        label: "audio_only".into(),
-        target_duration: 1,
-        ..Default::default()
-    });
+    let saved =
+        SavedDownload { video_id: "abc".into(), label: "audio_only".into(), target_duration: 1, ..Default::default() };
+    let saved_json: Arc<str> = serde_json::to_string(&saved).unwrap().into();
 
     // First run: nothing works after fragment 5, so recovery gives up.
     let (session, url) = going_private(recovery_opts(2), 12, 5, false).await;
     let (mut stream_params, _rx) = params(&dir, 12, DownloadState::default());
-    stream_params.saved = Some(saved.clone());
+    stream_params.saved = Some(saved_json);
     let out = download_stream(session, stream_params).await.unwrap();
     // 10 and 11 are within two of the head (12), so they don't count.
     assert_eq!(out.skipped, [5, 6, 7, 8, 9]);
@@ -64,7 +61,7 @@ async fn recovery_gives_up_and_a_later_run_retries() {
 
     // The database has what a later run needs.
     let kept = read_kept(&dir, 140).unwrap();
-    assert_eq!(kept.info, *saved);
+    assert_eq!(kept.info, saved);
     assert_eq!(kept.head, Some(12));
     assert_eq!(kept.urls, [FragmentUrl::with_sq_param(&url)]);
 
@@ -208,7 +205,8 @@ async fn a_killed_download_keeps_the_head() {
     let url = serve(200, vec![]).await;
     let dir = temp_dir("recover-killed");
     let (mut stream_params, mut receiver) = params(&dir, 200, DownloadState::default());
-    stream_params.saved = Some(Arc::new(SavedDownload { video_id: "abc".into(), ..Default::default() }));
+    stream_params.saved =
+        Some(serde_json::to_string(&SavedDownload { video_id: "abc".into(), ..Default::default() }).unwrap().into());
     let task = tokio::spawn(download_stream(session_for(recovery_opts(1), &url, false), stream_params));
     for _ in 0..3 {
         receiver.recv().await.unwrap();

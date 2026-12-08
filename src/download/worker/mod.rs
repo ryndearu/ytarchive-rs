@@ -3,8 +3,10 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::mem;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,12 +21,25 @@ use crate::session::Session;
 use crate::types::{DataType, FragThreadState, Fragment, StreamProgress};
 use crate::util::lock;
 
+const NO_SEQ: u64 = u64::MAX;
+
+pub(super) fn new_max_seq_atomic(initial: Option<u64>) -> Arc<AtomicU64> {
+    Arc::new(AtomicU64::new(initial.unwrap_or(NO_SEQ)))
+}
+
+pub(super) fn load_max_seq(atomic: &AtomicU64) -> Option<u64> {
+    let value = atomic.load(Ordering::Relaxed);
+    (value != NO_SEQ).then_some(value)
+}
+
 /// Hands out sequence numbers to workers, never running more than one
 /// fragment past the newest known one.
 #[derive(Debug)]
 pub(super) struct Dispatch {
     pub next: u64,
     pub max_seq: Option<u64>,
+    /// Lock-free mirror of `max_seq` (`NO_SEQ` = `None`).
+    pub max_seq_atomic: Arc<AtomicU64>,
     pub end_seq: Option<u64>,
     /// Sequence at or after which an ended stream stopped having fragments.
     pub stop_from: Option<u64>,
@@ -106,12 +121,12 @@ impl Dispatch {
         self.waiting_bytes >= self.memory_limit
     }
 
-    pub fn set_waiting_bytes(&mut self, bytes: u64) {
+    /// Updates `waiting_bytes`; returns `true` if waiting workers should be woken
+    /// (call `wake.notify_waiters()` after dropping the lock).
+    pub fn set_waiting_bytes(&mut self, bytes: u64) -> bool {
         let was_held = self.held();
         self.waiting_bytes = bytes;
-        if was_held && !self.held() {
-            self.wake.notify_waiters();
-        }
+        was_held && !self.held()
     }
 
     fn progress(&self) -> StreamProgress {
@@ -139,26 +154,26 @@ impl Dispatch {
     }
 
     fn complete(&mut self, downloaded: bool, head: Option<u64>) {
-        self.wake.notify_waiters();
         self.in_flight = self.in_flight.saturating_sub(1);
         self.downloaded += u64::from(downloaded);
-        self.see_head(head);
+        let _ = self.see_head(head);
     }
 
-    /// Records a head from any response, waking waiting workers when it's new.
-    fn see_head(&mut self, head: Option<u64>) {
-        let Some(head_seq) = head else { return };
+    /// Records a head from any response; returns `true` if `max_seq` advanced.
+    fn see_head(&mut self, head: Option<u64>) -> bool {
+        let Some(head_seq) = head else { return false };
         if self.max_seq.is_some_and(|max| max >= head_seq) {
-            return;
+            return false;
         }
         self.max_seq = Some(head_seq);
+        self.max_seq_atomic.store(head_seq, Ordering::Relaxed);
         // The stop was judged near an older head; this one shows that
         // fragments after it exist.
         if self.stop_from.is_some_and(|stop| stop.saturating_add(2) < head_seq) {
             self.stop_from = None;
             self.retry.append(&mut self.ended);
         }
-        self.wake.notify_waiters();
+        true
     }
 }
 
@@ -186,17 +201,25 @@ pub(super) async fn worker(
         prefix.push(".frag");
         prefix
     });
-    let wake = lock(&dispatch).wake.clone();
+    let mut frag_suffix = String::with_capacity(24);
+    let (wake, max_seq_atomic) = {
+        let guard = lock(&dispatch);
+        (guard.wake.clone(), guard.max_seq_atomic.clone())
+    };
     loop {
         if session.is_stopping() || session.is_finished(data_type) {
             break;
         }
-        let (take, downloaded, woken) = {
+        let woken = wake.notified();
+        tokio::pin!(woken);
+        let (take, downloaded) = {
             let mut dispatch = lock(&dispatch);
-            // Created under the lock, so a change made right after still
-            // wakes this worker.
-            let woken = wake.notified();
-            (dispatch.take(session.is_live()), dispatch.downloaded, woken)
+            let take = dispatch.take(session.is_live());
+            if matches!(take, Take::Wait) {
+                // Registered under the lock, so a notify right after still wakes us.
+                woken.as_mut().enable();
+            }
+            (take, dispatch.downloaded)
         };
         let (seq, max) = match take {
             // Only this worker stops. Go marked the whole stream finished here,
@@ -222,17 +245,28 @@ pub(super) async fn worker(
         };
         state.reset_for(seq, max, downloaded);
         let frag_file = frag_prefix.as_ref().map(|prefix| {
-            let mut name = OsString::with_capacity(prefix.len() + 24);
-            name.push(prefix);
-            name.push(seq.to_string());
-            name.push(".ts");
-            PathBuf::from(name)
+            frag_suffix.clear();
+            let Ok(()) = write!(&mut frag_suffix, "{seq}.ts") else {
+                return PathBuf::from(prefix);
+            };
+            let mut full = OsString::with_capacity(prefix.len() + frag_suffix.len());
+            full.push(prefix);
+            full.push(&frag_suffix);
+            PathBuf::from(full)
         });
-        let outcome = download_fragment(&session, &mut state, frag_file, &|head| {
-            let mut dispatch = lock(&dispatch);
-            dispatch.see_head(head);
-            dispatch.progress()
-        })
+        let outcome = download_fragment(
+            &session,
+            &mut state,
+            frag_file,
+            &max_seq_atomic,
+            &|head| {
+                let advanced = lock(&dispatch).see_head(Some(head));
+                if advanced {
+                    wake.notify_waiters();
+                }
+            },
+            &|| lock(&dispatch).progress(),
+        )
         .await;
         let (downloaded, head, end_at) = match &outcome {
             FragOutcome::Downloaded(fragment) => (true, fragment.x_head_seqnum, None),
@@ -246,6 +280,7 @@ pub(super) async fn worker(
             }
             dispatch.complete(downloaded, head);
         }
+        wake.notify_waiters();
         let is_storage_error = matches!(outcome, FragOutcome::StorageError(..));
         let msg = match outcome {
             FragOutcome::Downloaded(fragment) => Msg::Done(fragment),

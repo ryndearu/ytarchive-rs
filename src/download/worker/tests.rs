@@ -4,6 +4,7 @@ fn dispatch(next: u64, max_seq: u64) -> Dispatch {
     Dispatch {
         next,
         max_seq: Some(max_seq),
+        max_seq_atomic: new_max_seq_atomic(Some(max_seq)),
         end_seq: None,
         stop_from: None,
         in_flight: 0,

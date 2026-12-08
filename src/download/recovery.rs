@@ -12,10 +12,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use tokio::task::JoinSet;
+use tokio::sync::mpsc;
 
 use super::db_sink::DbSink;
-use super::fragment::{content_type, fragment_request, header_u64, unix_now};
+use super::fragment::{X_HEAD_SEQNUM, content_type, fragment_request, header_u64, unix_now};
 use super::sink::Event;
 use crate::error::Result;
 use crate::http::{drain, read_body, without_query};
@@ -45,14 +45,25 @@ pub struct Span {
 }
 
 impl Span {
-    /// Not stored yet. The head itself is excluded, as the downloader never
-    /// fetches it once a stream has ended (same as Go).
-    fn unstored(&self, stored: &HashSet<u64>) -> Vec<u64> {
-        (self.start..self.limit()).filter(|sequence| !stored.contains(sequence)).collect()
-    }
-
     fn limit(&self) -> u64 {
         self.end.map_or(self.head, |end| end.min(self.head))
+    }
+
+    /// Returns `(unstored, missing_count)` in a single pass over `start..limit()`.
+    /// The last two before `head` of an ended stream are tried (`unstored`)
+    /// without counting toward `missing_count`.
+    fn targets_and_missing(&self, stored: &HashSet<u64>) -> (Vec<u64>, usize) {
+        let mut unstored = Vec::new();
+        let mut missing_count = 0usize;
+        for sequence in self.start..self.limit() {
+            if !stored.contains(&sequence) {
+                unstored.push(sequence);
+                if sequence + 2 < self.head {
+                    missing_count += 1;
+                }
+            }
+        }
+        (unstored, missing_count)
     }
 
     /// Not stored and really missing: the last two before the head of an
@@ -74,8 +85,9 @@ fn usable(urls: Vec<FragmentUrl>) -> Vec<FragmentUrl> {
 
 /// Until when (Unix seconds) at least one of `urls` works; `u64::MAX` for
 /// URLs without an `expire` parameter, `None` if all have expired.
-pub fn usable_until(urls: &[FragmentUrl]) -> Option<u64> {
-    usable(urls.to_vec()).iter().map(|url| url.expires_at().unwrap_or(u64::MAX)).max()
+fn usable_until(urls: &[FragmentUrl]) -> Option<u64> {
+    let now = unix_now();
+    urls.iter().filter(|url| !url.is_expired(now)).map(|url| url.expires_at().unwrap_or(u64::MAX)).max()
 }
 
 /// Local time for Unix seconds, for messages.
@@ -83,23 +95,41 @@ pub fn local_time(unix: u64) -> String {
     local_unix_timestamp(i64::try_from(unix).unwrap_or(i64::MAX))
 }
 
-/// Tries `seq` once with each URL, starting at `preferred`: the one that
-/// last worked, so dead URLs aren't tried first for every fragment.
-async fn fetch(
-    session: Arc<Session>,
-    urls: Arc<Vec<FragmentUrl>>,
-    seq: u64,
-    preferred: Arc<AtomicUsize>,
-) -> (u64, Option<Fragment>) {
+/// For a stopped `--sqlite` download, finds fragments after `span_start` that
+/// were still in flight behind newer stored fragments and appends them to `skipped`.
+pub(super) async fn append_stopped_holes(database: &DbSink, span_start: u64, skipped: &mut Vec<u64>, name: &str) {
+    match database.stored_async().await {
+        Ok(stored) => {
+            let newest = stored.iter().copied().max().unwrap_or(span_start);
+            let given_up: HashSet<u64> = skipped.iter().copied().collect();
+            let holes: Vec<u64> = (span_start..newest)
+                .filter(|sequence| !stored.contains(sequence) && !given_up.contains(sequence))
+                .collect();
+            if !holes.is_empty() {
+                log_warn!("{name}: {} fragment(s) were still downloading when stopped", holes.len());
+            }
+            skipped.extend(holes);
+        }
+        Err(error) => log_warn!("{name}: Error reading stored fragments: {error}"),
+    }
+}
+
+/// Tries `seq` once with each non-expired URL, starting at `preferred`: the one
+/// that last worked, so dead URLs aren't tried first for every fragment.
+async fn fetch(session: &Session, urls: &[FragmentUrl], seq: u64, preferred: &AtomicUsize) -> Option<Fragment> {
     let start = preferred.load(Ordering::Relaxed) % urls.len().max(1);
+    let now = unix_now();
     for (index, url) in urls.iter().enumerate().cycle().skip(start).take(urls.len()) {
         if session.is_stopping() {
             break;
         }
+        if url.is_expired(now) {
+            continue;
+        }
         let response = tokio::select! {
             biased;
             _ = session.cancel.cancelled() => break,
-            result = fragment_request(&session, url, seq).send() => result,
+            result = fragment_request(session, url, seq).send() => result,
         };
         let resp = match response {
             Ok(response) if response.status().is_success() => response,
@@ -113,7 +143,7 @@ async fn fetch(
                 continue;
             }
         };
-        let head = header_u64(resp.headers(), "x-head-seqnum");
+        let head = header_u64(resp.headers(), &X_HEAD_SEQNUM);
         let mime_type = content_type(resp.headers());
         let body = tokio::select! {
             biased;
@@ -129,10 +159,10 @@ async fn fetch(
         if !body.is_empty() {
             preferred.store(index, Ordering::Relaxed);
             let data = FragData::Memory(body);
-            return (seq, Some(Fragment { seq, x_head_seqnum: head, data, mime_type }));
+            return Some(Fragment { seq, x_head_seqnum: head, data, mime_type });
         }
     }
-    (seq, None)
+    None
 }
 
 /// Runs recovery rounds for `span`, storing fragments in `database` and
@@ -150,8 +180,8 @@ pub async fn recover(
     let threads = session.opts.threads.max(1);
     let (mut round, mut idle) = (0usize, 0u32);
     loop {
-        let missing = span.missing(stored, false);
-        if missing.is_empty() {
+        let (targets, missing_count) = span.targets_and_missing(stored);
+        if missing_count == 0 {
             if round > 0 {
                 log_info!("{name}: All missing fragments were recovered");
             }
@@ -159,10 +189,10 @@ pub async fn recover(
         }
         if round > 0 {
             if idle >= MAX_IDLE_ROUNDS {
-                log_warn!("{name}: Nothing was recovered in {idle} rounds; giving up on {} fragment(s)", missing.len());
+                log_warn!("{name}: Nothing was recovered in {idle} rounds; giving up on {missing_count} fragment(s)");
                 break;
             }
-            if !usable(session.known_urls(data_type)).is_empty()
+            if session.usable_until(data_type, unix_now()).is_some()
                 && !sleep_wall_clock(&session.cancel, ROUND_INTERVAL).await
             {
                 break;
@@ -170,59 +200,81 @@ pub async fn recover(
         }
         let urls = usable(session.known_urls(data_type));
         if urls.is_empty() {
-            log_warn!("{name}: The download URLs have expired; {} fragment(s) can't be recovered", missing.len());
+            log_warn!("{name}: The download URLs have expired; {missing_count} fragment(s) can't be recovered");
             break;
         }
         if round == 0 {
             let until = usable_until(&urls).filter(|&time| time != u64::MAX);
             let until = until.map_or(String::new(), |time| format!(" (they work until about {})", local_time(time)));
             log_warn!(
-                "{name}: The stream is no longer available. Trying to recover {} missing fragment(s) with the download URLs already in use{until}",
-                missing.len()
+                "{name}: The stream is no longer available. Trying to recover {missing_count} missing fragment(s) with the download URLs already in use{until}"
             );
         }
         round += 1;
 
-        let targets = span.unstored(stored);
         log_debug!("{name}: Round {round}: {} fragment(s), {} URL(s)", targets.len(), urls.len());
         let urls = Arc::new(urls);
+        let targets = Arc::new(targets);
+        let cursor = Arc::new(AtomicUsize::new(0));
         // Starts at a different URL each round.
         let preferred = Arc::new(AtomicUsize::new(round - 1));
-        let mut queue = targets.into_iter();
-        let mut tasks = JoinSet::new();
-        let mut recovered = 0u64;
-        let mut refill = |tasks: &mut JoinSet<_>| {
-            while tasks.len() < threads
-                && !session.is_stopping()
-                && let Some(seq) = queue.next()
-            {
-                tasks.spawn(fetch(session.clone(), urls.clone(), seq, preferred.clone()));
-            }
-        };
-        refill(&mut tasks);
-        loop {
-            let Some(res) = tasks.join_next().await else { break };
-            // Before storing, so the next fetch runs during the write.
-            refill(&mut tasks);
-            let (seq, Some(frag)) = (match res {
-                Ok(pair) => pair,
-                Err(error) => {
-                    log_warn!("{name}: A recovery task stopped unexpectedly: {error}");
-                    continue;
+        let worker_count = threads.min(targets.len());
+        let (sender, mut receiver) = mpsc::channel::<Fragment>(worker_count * 2);
+        let mut workers = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            workers.push(tokio::spawn({
+                let session = session.clone();
+                let urls = urls.clone();
+                let targets = targets.clone();
+                let cursor = cursor.clone();
+                let preferred = preferred.clone();
+                let sender = sender.clone();
+                async move {
+                    while !session.is_stopping() {
+                        let index = cursor.fetch_add(1, Ordering::Relaxed);
+                        let Some(&seq) = targets.get(index) else { break };
+                        if let Some(frag) = fetch(&session, &urls, seq, &preferred).await
+                            && sender.send(frag).await.is_err()
+                        {
+                            break;
+                        }
+                    }
                 }
-            }) else {
-                continue;
-            };
+            }));
+        }
+        drop(sender);
+
+        let mut recovered = 0u64;
+        let mut store_err = None;
+        while let Some(frag) = receiver.recv().await {
+            let seq = frag.seq;
             if let Some(head_seq) = frag.x_head_seqnum {
                 span.head = span.head.max(head_seq);
             }
-            for event in database.push(seq, Some(frag)).await? {
-                if let Event::Wrote(bytes) = event {
-                    stored.insert(seq);
-                    recovered += 1;
-                    on_stored(bytes, span.head);
+            match database.push(seq, Some(frag)).await {
+                Ok(events) => {
+                    for event in events {
+                        if let Event::Wrote(bytes) = event {
+                            stored.insert(seq);
+                            recovered += 1;
+                            on_stored(bytes, span.head);
+                        }
+                    }
+                }
+                Err(error) => {
+                    store_err = Some(error);
+                    break;
                 }
             }
+        }
+        drop(receiver);
+        for worker in workers {
+            if let Err(error) = worker.await {
+                log_warn!("{name}: A recovery task stopped unexpectedly: {error}");
+            }
+        }
+        if let Some(error) = store_err {
+            return Err(error);
         }
         if session.is_stopping() {
             break;
@@ -245,11 +297,13 @@ mod tests {
     fn span_targets() {
         let span = Span { start: 2, head: 10, end: None };
         let stored = HashSet::from([2, 3, 5]);
-        assert_eq!(span.unstored(&stored), [4, 6, 7, 8, 9]);
+        let (unstored, missing_count) = span.targets_and_missing(&stored);
+        assert_eq!(unstored, [4, 6, 7, 8, 9]);
+        assert_eq!(missing_count, 3);
         // 8 and 9 are within two of the head: tried, not required.
         assert_eq!(span.missing(&stored, false), [4, 6, 7]);
         assert_eq!(span.missing(&stored, true), [4, 6, 7, 8, 9], "still live");
         let capped = Span { end: Some(6), ..span };
-        assert_eq!(capped.unstored(&stored), [4]);
+        assert_eq!(capped.targets_and_missing(&stored), (vec![4], 1));
     }
 }

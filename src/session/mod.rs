@@ -5,7 +5,7 @@ mod periodic;
 #[cfg(test)]
 mod tests;
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
@@ -31,10 +31,11 @@ pub struct Session {
     live: AtomicBool,
     unavailable: AtomicBool,
     target_duration: AtomicU32,
-    urls: PerType<Mutex<Option<FragmentUrl>>>,
+    urls: PerType<Mutex<Option<Arc<FragmentUrl>>>>,
     /// Every URL used so far, oldest first. Recovery tries them all, since
     /// a URL from an earlier refresh may still work when a newer one doesn't.
     known: PerType<Mutex<Vec<FragmentUrl>>>,
+    known_count: PerType<AtomicUsize>,
     finished: PerType<AtomicBool>,
     /// Both clocks at the last URL refresh so system sleep/suspend counts
     /// toward the 5-hour interval while backward clock jumps cannot stall it.
@@ -66,6 +67,7 @@ impl Session {
             target_duration: AtomicU32::new(target_duration.max(1)),
             urls: PerType::default(),
             known: PerType::default(),
+            known_count: PerType::default(),
             finished: PerType::default(),
             last_url_refresh: Mutex::new(clock_now()),
             #[cfg(test)]
@@ -81,10 +83,12 @@ impl Session {
     }
 
     fn set_url(&self, data_type: DataType, url: Option<FragmentUrl>) {
-        if let Some(new_url) = &url {
+        if self.opts.recover_private
+            && let Some(new_url) = &url
+        {
             self.remember(data_type, new_url);
         }
-        *lock(self.urls.get(data_type)) = url;
+        *lock(self.urls.get(data_type)) = url.map(Arc::new);
     }
 
     /// Adds `url` to the URLs recovery can use.
@@ -92,12 +96,16 @@ impl Session {
         let mut known = lock(self.known.get(data_type));
         if !known.contains(url) {
             known.push(url.clone());
+            self.known_count.get(data_type).store(known.len(), Ordering::Relaxed);
         }
     }
 
     /// Prepends URLs saved by an earlier run, which are older than the ones
     /// this run obtained.
     pub fn remember_older(&self, data_type: DataType, older: Vec<FragmentUrl>) {
+        if older.is_empty() {
+            return;
+        }
         let mut known = lock(self.known.get(data_type));
         let mut combined: Vec<FragmentUrl> = Vec::with_capacity(older.len() + known.len());
         for url in older {
@@ -106,10 +114,11 @@ impl Session {
             }
         }
         combined.extend(known.drain(..));
+        self.known_count.get(data_type).store(combined.len(), Ordering::Relaxed);
         *known = combined;
     }
 
-    pub fn url(&self, data_type: DataType) -> Option<FragmentUrl> {
+    pub fn url(&self, data_type: DataType) -> Option<Arc<FragmentUrl>> {
         lock(self.urls.get(data_type)).clone()
     }
 
@@ -118,12 +127,12 @@ impl Session {
     }
 
     fn url_is(&self, data_type: DataType, url: &FragmentUrl) -> bool {
-        lock(self.urls.get(data_type)).as_ref() == Some(url)
+        lock(self.urls.get(data_type)).as_deref() == Some(url)
     }
 
     /// Whether `data_type` has a URL other than `old`.
     fn has_url_other_than(&self, data_type: DataType, old: &FragmentUrl) -> bool {
-        lock(self.urls.get(data_type)).as_ref().is_some_and(|url| url != old)
+        lock(self.urls.get(data_type)).as_deref().is_some_and(|url| url != old)
     }
 
     /// Every URL used for `data_type`, newest first.
@@ -138,7 +147,17 @@ impl Session {
 
     /// Number of distinct URLs recorded for `data_type`.
     pub fn known_url_count(&self, data_type: DataType) -> usize {
-        lock(self.known.get(data_type)).len()
+        self.known_count.get(data_type).load(Ordering::Relaxed)
+    }
+
+    /// Until when (Unix seconds) at least one known URL works; `u64::MAX` for
+    /// URLs without an `expire` parameter, `None` if all have expired.
+    pub fn usable_until(&self, data_type: DataType, now: u64) -> Option<u64> {
+        lock(self.known.get(data_type))
+            .iter()
+            .filter(|url| !url.is_expired(now))
+            .map(|url| url.expires_at().unwrap_or(u64::MAX))
+            .max()
     }
 
     pub fn is_live(&self) -> bool {
@@ -277,6 +296,7 @@ impl Session {
             target_duration: AtomicU32::new(1),
             urls: PerType::default(),
             known: PerType::default(),
+            known_count: PerType::default(),
             finished: PerType::default(),
             last_url_refresh: Mutex::new(clock_now()),
             on_refresh,

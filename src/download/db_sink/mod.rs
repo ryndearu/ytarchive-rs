@@ -251,7 +251,7 @@ pub(super) async fn save_info_async(
     session: &Session,
     data_type: DataType,
     database: &DbSink,
-    saved: Option<&SavedDownload>,
+    saved_json: Option<&str>,
     replace: bool,
 ) -> Result<Saved> {
     let (older, head) = run_blocking(&database.conn, |conn| {
@@ -262,7 +262,7 @@ pub(super) async fn save_info_async(
     session.remember_older(data_type, older);
     let urls = session.known_urls_oldest_first(data_type);
     let count = urls.len();
-    let download_json = saved.map(serde_json::to_string).transpose()?;
+    let download_json = saved_json.map(str::to_owned);
     run_blocking(&database.conn, move |conn| {
         let tx = conn.transaction()?;
         save_urls_with(&tx, &urls)?;

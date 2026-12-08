@@ -2,12 +2,14 @@
 
 use std::fmt::Display;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::StatusCode;
-use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue, ORIGIN, REFERER};
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, ORIGIN, REFERER, RETRY_AFTER};
 
-use super::retry::{RetryDecision, continue_fragment_download, give_up_forbidden, retry_delay};
+use super::retry::{RetryDecision, continue_fragment_download_lazy, give_up_forbidden, retry_delay};
+use super::worker::load_max_seq;
 use crate::error::Error;
 use crate::http::{drain, is_transient_status, read_body, without_query};
 use crate::log;
@@ -15,8 +17,10 @@ use crate::session::Session;
 use crate::types::{
     DEFAULT_FRAG_MAX_TRIES, FragData, FragThreadState, Fragment, FragmentMime, FragmentUrl, LogLevel, StreamProgress,
 };
-use crate::util::{sleep_or_cancel, write_file_with_mode};
+use crate::util::{sleep_or_cancel, write_temp_file};
 use crate::{log_debug, log_trace};
+
+pub(super) const X_HEAD_SEQNUM: HeaderName = HeaderName::from_static("x-head-seqnum");
 
 pub(super) fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |duration| duration.as_secs())
@@ -50,7 +54,7 @@ fn handle_http_error(session: &Session, state: &mut FragThreadState, response: &
     log_debug!("{}: HTTP Error for fragment {}: {status}", state.name, state.seq);
     if is_transient_status(status.as_u16()) {
         state.backoff_step += 1;
-        state.retry_after = header_u64(response.headers(), "retry-after").map(Duration::from_secs);
+        state.retry_after = header_u64(response.headers(), &RETRY_AFTER).map(Duration::from_secs);
     } else {
         state.backoff_step = 0;
     }
@@ -73,7 +77,7 @@ fn handle_download_error(state: &mut FragThreadState, err: &dyn Display) {
     state.is_403 = false;
 }
 
-pub(super) fn header_u64(headers: &HeaderMap, name: &str) -> Option<u64> {
+pub(super) fn header_u64(headers: &HeaderMap, name: &HeaderName) -> Option<u64> {
     headers.get(name)?.to_str().ok()?.trim().parse().ok()
 }
 
@@ -111,19 +115,27 @@ enum FetchError {
 }
 
 /// Downloads `state.seq`. With `frag_file`, the data goes to that file instead
-/// of memory. `progress` gets the newest head seen in a failed or empty
-/// response.
+/// of memory. `see_head` is called only when a failed or empty response carries
+/// a head newer than `max_seq`; `progress` is evaluated lazily on round limits.
 pub(super) async fn download_fragment(
     session: &Session,
     state: &mut FragThreadState,
     frag_file: Option<PathBuf>,
-    progress: &(dyn Fn(Option<u64>) -> StreamProgress + Sync),
+    max_seq: &AtomicU64,
+    see_head: &(dyn Fn(u64) + Sync),
+    progress: &(dyn Fn() -> StreamProgress + Sync),
 ) -> FragOutcome {
     let max = session.opts.frag_max_tries;
     // Go ignored it: while a live fragment at the head kept failing, the
     // other workers never learned that newer ones exist, so nothing else
     // downloaded and the fragment was never given up on.
-    let mut seen_head = None;
+    let record_head = |head: Option<u64>| {
+        if let Some(head_seq) = head
+            && load_max_seq(max_seq).is_none_or(|current| head_seq > current)
+        {
+            see_head(head_seq);
+        }
+    };
     while max == 0 || state.tries < max {
         if session.is_stopping() {
             return FragOutcome::Stopped;
@@ -141,7 +153,7 @@ pub(super) async fn download_fragment(
             Err(error) => Some(FetchError::Transport(error)),
             Ok(resp) if resp.status().as_u16() >= 400 => Some(FetchError::Http(resp)),
             Ok(resp) => {
-                let head = header_u64(resp.headers(), "x-head-seqnum");
+                let head = header_u64(resp.headers(), &X_HEAD_SEQNUM);
                 let mime = content_type(resp.headers());
                 let body = tokio::select! {
                     biased;
@@ -152,7 +164,7 @@ pub(super) async fn download_fragment(
                     Err(error) => Some(FetchError::Transport(error)),
                     // Success with no data: the fragment isn't ready yet.
                     Ok(body) if body.is_empty() => {
-                        seen_head = seen_head.max(head);
+                        record_head(head);
                         state.backoff_step = 0;
                         state.is_403 = false;
                         None
@@ -163,7 +175,7 @@ pub(super) async fn download_fragment(
                         }
                         let data = match &frag_file {
                             None => FragData::Memory(body),
-                            Some(path) => match write_file_with_mode(path, body, session.opts.file_mode).await {
+                            Some(path) => match write_temp_file(path, body, session.opts.file_mode).await {
                                 Ok(()) => FragData::File(path.clone()),
                                 Err(error) => {
                                     log_debug!(
@@ -186,10 +198,10 @@ pub(super) async fn download_fragment(
             }
         };
         if let Some(FetchError::Http(resp)) = &fetch_error {
-            seen_head = seen_head.max(header_u64(resp.headers(), "x-head-seqnum"));
+            record_head(header_u64(resp.headers(), &X_HEAD_SEQNUM));
         }
         if let Some(error) = fetch_error {
-            state.max_seq = state.max_seq.max(progress(seen_head).max_seq);
+            state.max_seq = state.max_seq.max(load_max_seq(max_seq));
             let end_of_stream = match error {
                 FetchError::Http(resp) => {
                     let end_of_stream = handle_http_error(session, state, &resp);
@@ -225,7 +237,7 @@ pub(super) async fn download_fragment(
         let decision = if was_403 && !refreshed && session.is_unavailable() && url.is_expired(unix_now()) {
             give_up_forbidden(session, state)
         } else {
-            continue_fragment_download(session, state, progress(seen_head))
+            continue_fragment_download_lazy(session, state, progress)
         };
         match decision {
             RetryDecision::Retry => {}

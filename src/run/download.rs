@@ -7,9 +7,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use super::start::{live_from_start, select_streams};
+use super::start::{live_from_start, select_streams, serialize_saved_download};
 use crate::download::{MEMORY_LIMIT, PendingExport, StreamParams, db_path, download_stream};
 use crate::error::Error;
 use crate::finish::{Finish, Moved};
@@ -21,7 +22,7 @@ use crate::mux::{MuxInput, ffmpeg_args, mux_file_contents};
 use crate::output::{OutputPlan, ensure_dir, fallback_dir, final_location, load_states, state_file, temp_dir};
 use crate::prepare::{Prepared, merged_before};
 use crate::session::Session;
-use crate::types::{DEFAULT_POLL_SECS, DataType, Options, PerType, SavedDownload};
+use crate::types::{DEFAULT_POLL_SECS, DataType, Options, PerType};
 use crate::util::{seconds_to_duration_and_time_str, sequence_ranges, sleep_wall_clock, write_file_with_mode};
 use crate::{log_debug, log_error, log_general, log_info, log_warn};
 
@@ -247,46 +248,48 @@ pub(super) async fn download(
     if prepared.unavailable {
         session.set_unavailable();
     }
-    let saved = Arc::new(SavedDownload {
-        video_id: prepared.video_id.clone(),
-        format_info: prepared.format_info.clone(),
-        metadata: prepared.metadata.clone(),
-        thumbnail_url: prepared.thumbnail_url.clone(),
-        target_duration: prepared.target_duration,
-        label: prepared.sel.label.clone(),
-        video_itag: prepared.sel.video_itag,
-    });
+    let video_id = mem::take(&mut prepared.video_id);
+    let kept_other_stream = prepared.kept_other_stream;
+    let last_sq = prepared.last_sq;
+    let retry_sleep = Duration::from_secs(u64::from(prepared.target_duration.max(1)));
+    let saved_json = serialize_saved_download(&opts, &mut prepared, &video_id);
+    // Free metadata/description/format_info maps before the long download.
+    drop(prepared);
     let refresher = session.spawn_periodic_refresh();
 
     let (sender, receiver) = mpsc::unbounded_channel();
     let reporter = tokio::spawn(report_progress(receiver, opts.status_newlines));
 
-    let mut tasks = Vec::new();
+    let adopt_renamed = plan.owns_temp_dir(&video_id);
+    let mut state_files = Vec::with_capacity(streams.len());
+    let mut tasks = JoinSet::new();
     for ((data_type, itag), state) in streams.iter().copied().zip(states) {
-        let adopt_renamed = plan.owns_temp_dir(&prepared.video_id);
+        state_files.push(state_file(&opts, &video_id, itag));
         let file = moved_ts(itag).temp;
         log_info!("Starting download to {}", file.display());
         let state_file = (!opts.disable_save_state).then(|| state.file.clone());
-        tasks.push(tokio::spawn(download_stream(
-            session.clone(),
-            StreamParams {
-                data_type,
-                data_file: file,
-                frag_prefix: plan.temp(&format!(".f{itag}")),
-                state,
-                state_file,
-                last_sq: prepared.last_sq,
-                start_sq,
-                capture_duration: opts.capture_duration,
-                retry_sleep: Duration::from_secs(u64::from(prepared.target_duration.max(1))),
-                progress: sender.clone(),
-                saved: Some(saved.clone()),
-                saved_is_bare,
-                memory_limit: MEMORY_LIMIT,
-                adopt_renamed,
-            },
-        )));
+        let params = StreamParams {
+            data_type,
+            data_file: file,
+            frag_prefix: plan.temp(&format!(".f{itag}")),
+            state,
+            state_file,
+            last_sq,
+            start_sq,
+            capture_duration: opts.capture_duration,
+            retry_sleep,
+            progress: sender.clone(),
+            saved: saved_json.clone(),
+            saved_is_bare,
+            memory_limit: MEMORY_LIMIT,
+            adopt_renamed,
+        };
+        tasks.spawn({
+            let session = session.clone();
+            async move { (data_type, download_stream(session, params).await) }
+        });
     }
+    drop(saved_json);
     drop(sender);
 
     let mut frags: PerType<Option<u64>> = PerType::default();
@@ -294,11 +297,9 @@ pub(super) async fn download(
     let mut stored_before_failing = false;
     let mut retry_until: Option<u64> = None;
     let mut pending_exports: Vec<PendingExport> = Vec::new();
-    let mut state_files = Vec::new();
-    for (task, (data_type, itag)) in tasks.into_iter().zip(&streams) {
-        state_files.push(state_file(&opts, &prepared.video_id, *itag));
-        match task.await {
-            Ok(Ok(out)) => {
+    while let Some(joined) = tasks.join_next().await {
+        match joined {
+            Ok((data_type, Ok(out))) => {
                 if !out.skipped.is_empty() {
                     log_warn!(
                         "{}: {} fragment(s) could not be downloaded and are missing: {}",
@@ -307,7 +308,7 @@ pub(super) async fn download(
                         sequence_ranges(&out.skipped)
                     );
                 }
-                *frags.get_mut(*data_type) = Some(out.state.fragments);
+                *frags.get_mut(data_type) = Some(out.state.fragments);
                 if let Some(time) = out.retry_until {
                     retry_until = Some(retry_until.map_or(time, |until| until.max(time)));
                 }
@@ -315,7 +316,7 @@ pub(super) async fn download(
                     pending_exports.push(export);
                 }
             }
-            Ok(Err(error)) => {
+            Ok((data_type, Err(error))) => {
                 // Every error a download returns is about its storage. Only
                 // `OpenStorage` means the stream stored nothing.
                 storage_failed = true;
@@ -327,7 +328,7 @@ pub(super) async fn download(
                 session.stop();
                 storage_failed = true;
                 stored_before_failing = true;
-                log_error!("{} download task panicked: {error}", data_type.as_str());
+                log_error!("download task panicked: {error}");
             }
         }
     }
@@ -342,7 +343,7 @@ pub(super) async fn download(
     let mut fin = Finish {
         opts: &opts,
         plan: &plan,
-        video_id: &prepared.video_id,
+        video_id: &video_id,
         audio_ts,
         video_ts,
         thumbnail,
@@ -354,7 +355,7 @@ pub(super) async fn download(
         audio_frags: frags.audio,
         video_frags: frags.video,
         keep_for_retry: retry_until,
-        keep_other_streams: prepared.kept_other_stream,
+        keep_other_streams: kept_other_stream,
         // Against what the earlier merges held, not the state files, which
         // may be behind the databases.
         recovered_nothing: merged_fragments

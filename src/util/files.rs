@@ -1,8 +1,10 @@
 //! File operations: permissions, Windows lock retries, atomic writes, and
 //! moves across filesystems.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process;
 #[cfg(windows)]
@@ -59,14 +61,35 @@ pub fn apply_mode(path: &Path, mode: u32) {
 /// Writes `data` to `path` and sets its mode. Removes the file on failure so
 /// no partial file is left behind.
 pub async fn write_file_with_mode(path: &Path, data: impl AsRef<[u8]> + Send + 'static, mode: u32) -> Result<()> {
+    write_file_inner(path, data, mode, true).await
+}
+
+/// Writes a short-lived temp file (`.frag{seq}.ts`) setting creation mode on
+/// Unix without a trailing `fchmod` syscall.
+pub async fn write_temp_file(path: &Path, data: impl AsRef<[u8]> + Send + 'static, mode: u32) -> Result<()> {
+    write_file_inner(path, data, mode, false).await
+}
+
+async fn write_file_inner(
+    path: &Path,
+    data: impl AsRef<[u8]> + Send + 'static,
+    mode: u32,
+    apply_chmod: bool,
+) -> Result<()> {
     // One blocking task for the write and the mode (otherwise the mode would
     // block an async thread). Taking `data` by value saves a copy.
     let res = spawn_blocking({
         let path = path.to_path_buf();
         move || -> io::Result<()> {
-            let mut file = fs::File::create(&path)?;
+            let mut opts = OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            opts.mode(mode & 0o666);
+            let mut file = opts.open(&path)?;
             file.write_all(data.as_ref())?;
-            apply_file_mode(&file, &path, mode);
+            if apply_chmod {
+                apply_file_mode(&file, &path, mode);
+            }
             Ok(())
         }
     })

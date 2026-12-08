@@ -12,7 +12,7 @@ use crate::types::{AUDIO_ITAG, DataType, LiveStatus, URL_REFRESH_INTERVAL_SECS, 
 use crate::util::{clock_now, elapsed_at_least, lock};
 use crate::{log_debug, log_warn, ytdlp};
 
-const REFRESH_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+const REFRESH_CHECK_INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// A failed scheduled refresh is tried again this soon rather than after
 /// another full interval, by which time the URLs would have expired.
 const FAILED_REFRESH_RETRY: Duration = Duration::from_secs(5 * 60);
@@ -32,6 +32,13 @@ impl Session {
                         biased;
                         _ = session.cancel.cancelled() => return,
                         _ = tokio::time::sleep(REFRESH_CHECK_INTERVAL) => {}
+                    }
+                    if session.is_unavailable() {
+                        return;
+                    }
+                    let (need_audio, need_video) = session.periodic_refresh_targets();
+                    if !need_audio && !need_video {
+                        return;
                     }
                     let last = *lock(&session.last_url_refresh);
                     if !elapsed_at_least(last, interval) {

@@ -57,25 +57,34 @@ pub enum RetryDecision {
 /// fragment is failing); once the stream has ended or gone unavailable, give
 /// up (or allow a few extra rounds for fragments well behind the head, or end
 /// the stream near the head).
+#[cfg(test)]
 pub fn continue_fragment_download(
     session: &Session,
     state: &mut FragThreadState,
     progress: StreamProgress,
 ) -> RetryDecision {
+    continue_fragment_download_lazy(session, state, || progress)
+}
+
+/// Evaluates `progress` only once tries reach the round limit, avoiding locking
+/// the dispatcher on every intermediate retry.
+pub(super) fn continue_fragment_download_lazy(
+    session: &Session,
+    state: &mut FragThreadState,
+    progress: impl FnOnce() -> StreamProgress,
+) -> RetryDecision {
     if session.is_finished(state.data_type) {
         return RetryDecision::GiveUp;
     }
     let max = session.opts.frag_max_tries;
-    if max == 0 {
-        // Once a capture has handed out its last fragment, unlimited retries
-        // would wait for the stream to end; the stuck check below decides.
-        if session.is_live() && !session.is_unavailable() && !progress.capture_done {
-            return RetryDecision::Retry;
-        }
-        if state.tries == 0 || !state.tries.is_multiple_of(DEFAULT_FRAG_MAX_TRIES) {
-            return RetryDecision::Retry;
-        }
-    } else if state.tries < max {
+    if max > 0 && state.tries < max {
+        return RetryDecision::Retry;
+    }
+    if max == 0 && (state.tries == 0 || !state.tries.is_multiple_of(DEFAULT_FRAG_MAX_TRIES)) {
+        return RetryDecision::Retry;
+    }
+    let progress = progress();
+    if max == 0 && session.is_live() && !session.is_unavailable() && !progress.capture_done {
         return RetryDecision::Retry;
     }
 
