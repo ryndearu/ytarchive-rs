@@ -2445,6 +2445,7 @@ dependencies = [
  "chrono",
  "clap",
  "keepawake",
+ "log",
  "reqwest",
  "rusqlite",
  "rustls",
@@ -2453,6 +2454,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
+ "tracing",
  "winapi-util",
 ]
 

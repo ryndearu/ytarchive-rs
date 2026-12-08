@@ -41,6 +41,10 @@ tokio = { version = "1.54.1", features = [
     "time",
 ] }
 tokio-util = "0.7.20"
+# Not used directly: compiles out the HTTP crates' logging, which nothing
+# reads (log.rs is our own), for a 4% smaller binary.
+log = { version = "0.4.35", default-features = false, features = ["max_level_off", "release_max_level_off"] }
+tracing = { version = "0.1.44", default-features = false, features = ["max_level_off", "release_max_level_off"] }
 
 # Safe wrappers for the Windows console and power calls (no `unsafe` here).
 [target.'cfg(windows)'.dependencies]
@@ -71,6 +75,10 @@ opt-level = 2
 lto = false
 codegen-units = 16
 incremental = true
+
+# File and line in backtraces, at 40% of the full debug info's size.
+[profile.dev]
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 2
