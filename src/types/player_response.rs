@@ -1,12 +1,126 @@
 //! `ytInitialPlayerResponse` / `ytInitialData` from YouTube pages, trimmed to
 //! the fields used. Every field defaults so partial responses still parse.
 
+use std::fmt;
+use std::marker::PhantomData;
+
 use serde::Deserialize;
+use serde::de::{DeserializeOwned, Deserializer, IgnoredAny, SeqAccess, Visitor};
 
 pub const PLAYABLE_OK: &str = "OK";
 pub const PLAYABLE_OFFLINE: &str = "LIVE_STREAM_OFFLINE";
 pub const PLAYABLE_UNPLAYABLE: &str = "UNPLAYABLE";
 pub const PLAYABLE_ERROR: &str = "ERROR";
+
+/// Deserializes only the first element of a JSON array, skipping the rest
+/// without allocating or parsing their fields.
+#[derive(Debug)]
+pub struct FirstOnly<T>(Option<T>);
+
+impl<T> Default for FirstOnly<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T> FirstOnly<T> {
+    pub fn first(&self) -> Option<&T> {
+        self.0.as_ref()
+    }
+}
+
+impl<'de, T: DeserializeOwned> Deserialize<'de> for FirstOnly<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct FirstVisitor<T>(PhantomData<T>);
+        impl<'de, T: DeserializeOwned> Visitor<'de> for FirstVisitor<T> {
+            type Value = FirstOnly<T>;
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a sequence")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let first = seq.next_element::<T>()?;
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(FirstOnly(first))
+            }
+        }
+        deserializer.deserialize_seq(FirstVisitor(PhantomData))
+    }
+}
+
+macro_rules! wrap {
+    ($($(#[$meta:meta])* $name:ident { $field:ident : $ty:ty }),* $(,)?) => {
+        $(
+            $(#[$meta])*
+            #[derive(Debug, Default, Deserialize)]
+            #[serde(rename_all = "camelCase", default)]
+            pub struct $name {
+                pub $field: $ty,
+            }
+        )*
+    };
+}
+
+wrap! {
+    ResponseContext { main_app_web_response_context: MainAppWebResponseContext },
+    MainAppWebResponseContext { logged_out: bool },
+    LiveStreamability { live_streamability_renderer: LiveStreamabilityRenderer },
+    OfflineSlate { live_stream_offline_slate_renderer: OfflineSlateRenderer },
+    /// Unix seconds as a string.
+    OfflineSlateRenderer { scheduled_start_time: String },
+    StreamingData { adaptive_formats: FirstOnly<AdaptiveFormat> },
+    AdaptiveFormat { target_duration_sec: f64 },
+    Microformat { player_microformat_renderer: PlayerMicroformatRenderer },
+    Thumbnails { thumbnails: FirstOnly<Thumbnail> },
+    Thumbnail { url: String },
+    YtInitialData { contents: InitialDataContents },
+    InitialDataContents { two_column_browse_results_renderer: TwoColumnBrowseResults },
+    TwoColumnBrowseResults { tabs: Vec<Tab> },
+    Tab { tab_renderer: TabRenderer },
+    Endpoint { command_metadata: CommandMetadata },
+    CommandMetadata { web_command_metadata: WebCommandMetadata },
+    WebCommandMetadata { url: String },
+    TabContent { rich_grid_renderer: RichGridRenderer },
+    RichGridRenderer { contents: Vec<RichGridContent> },
+    RichGridContent { rich_item_renderer: RichItemRenderer },
+    RichItemRenderer { content: RichItemContent },
+    LockupImage { thumbnail_view_model: ThumbnailViewModel },
+    ThumbnailViewModel { overlays: Vec<ThumbnailViewOverlay> },
+    BottomOverlay { badges: Vec<ThumbnailBadge> },
+    OverlayBadges { thumbnail_badges: Vec<ThumbnailBadge> },
+    ThumbnailBadge { thumbnail_badge_view_model: LockupBadge },
+    LockupMetadata { lockup_metadata_view_model: LockupMetadataViewModel },
+    LockupMetadataViewModel { metadata: LockupMetadataContent },
+    LockupMetadataContent { content_metadata_view_model: ContentMetadataViewModel },
+    ContentMetadataViewModel { metadata_rows: Vec<MetadataRow> },
+    MetadataRow { badges: Vec<MetadataBadge> },
+    MetadataBadge { badge_view_model: LockupBadge },
+    LockupBadge { badge_style: LockupBadgeStyle },
+    ThumbnailOverlay { thumbnail_overlay_time_status_renderer: VideoBadge },
+    Badge { metadata_badge_renderer: VideoBadge },
+    VideoBadge { style: VideoBadgeStyle },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum LockupBadgeStyle {
+    #[serde(rename = "BADGE_MEMBERS_ONLY")]
+    MembersOnly,
+    #[serde(rename = "THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE")]
+    Live,
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum VideoBadgeStyle {
+    #[serde(rename = "LIVE")]
+    Live,
+    #[serde(rename = "BADGE_STYLE_TYPE_MEMBERS_ONLY")]
+    MembersOnly,
+    #[default]
+    #[serde(other)]
+    Other,
+}
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -20,18 +134,6 @@ pub struct PlayerResponse {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct ResponseContext {
-    pub main_app_web_response_context: MainAppWebResponseContext,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct MainAppWebResponseContext {
-    pub logged_out: bool,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
 pub struct PlayabilityStatus {
     pub status: String,
     pub reason: String,
@@ -40,40 +142,9 @@ pub struct PlayabilityStatus {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct LiveStreamability {
-    pub live_streamability_renderer: LiveStreamabilityRenderer,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
 pub struct LiveStreamabilityRenderer {
     pub video_id: String,
     pub offline_slate: OfflineSlate,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct OfflineSlate {
-    pub live_stream_offline_slate_renderer: OfflineSlateRenderer,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct OfflineSlateRenderer {
-    /// Unix seconds as a string.
-    pub scheduled_start_time: String,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct StreamingData {
-    pub adaptive_formats: Vec<AdaptiveFormat>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct AdaptiveFormat {
-    pub target_duration_sec: f64,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -89,29 +160,11 @@ pub struct VideoDetails {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct Microformat {
-    pub player_microformat_renderer: PlayerMicroformatRenderer,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
 pub struct PlayerMicroformatRenderer {
     pub thumbnail: Thumbnails,
     pub live_broadcast_details: LiveBroadcastDetails,
     /// `YYYY-MM-DD...`
     pub publish_date: String,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct Thumbnails {
-    pub thumbnails: Vec<Thumbnail>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct Thumbnail {
-    pub url: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -125,75 +178,9 @@ pub struct LiveBroadcastDetails {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-pub struct YtInitialData {
-    pub contents: InitialDataContents,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct InitialDataContents {
-    pub two_column_browse_results_renderer: TwoColumnBrowseResults,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct TwoColumnBrowseResults {
-    pub tabs: Vec<Tab>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Tab {
-    pub tab_renderer: TabRenderer,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
 pub struct TabRenderer {
     pub endpoint: Endpoint,
     pub content: TabContent,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Endpoint {
-    pub command_metadata: CommandMetadata,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct CommandMetadata {
-    pub web_command_metadata: WebCommandMetadata,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct WebCommandMetadata {
-    pub url: String,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct TabContent {
-    pub rich_grid_renderer: RichGridRenderer,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct RichGridRenderer {
-    pub contents: Vec<RichGridContent>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct RichGridContent {
-    pub rich_item_renderer: RichItemRenderer,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct RichItemRenderer {
-    pub content: RichItemContent,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -214,81 +201,9 @@ pub struct LockupViewModel {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct LockupImage {
-    pub thumbnail_view_model: ThumbnailViewModel,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct ThumbnailViewModel {
-    pub overlays: Vec<ThumbnailViewOverlay>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
 pub struct ThumbnailViewOverlay {
     pub thumbnail_bottom_overlay_view_model: BottomOverlay,
     pub thumbnail_overlay_badge_view_model: OverlayBadges,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct BottomOverlay {
-    pub badges: Vec<ThumbnailBadge>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct OverlayBadges {
-    pub thumbnail_badges: Vec<ThumbnailBadge>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ThumbnailBadge {
-    pub thumbnail_badge_view_model: BadgeStyle,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct LockupMetadata {
-    pub lockup_metadata_view_model: LockupMetadataViewModel,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct LockupMetadataViewModel {
-    pub metadata: LockupMetadataContent,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct LockupMetadataContent {
-    pub content_metadata_view_model: ContentMetadataViewModel,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ContentMetadataViewModel {
-    pub metadata_rows: Vec<MetadataRow>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct MetadataRow {
-    pub badges: Vec<MetadataBadge>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct MetadataBadge {
-    pub badge_view_model: BadgeStyle,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct BadgeStyle {
-    pub badge_style: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -297,22 +212,4 @@ pub struct VideoRenderer {
     pub video_id: String,
     pub thumbnail_overlays: Vec<ThumbnailOverlay>,
     pub badges: Vec<Badge>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ThumbnailOverlay {
-    pub thumbnail_overlay_time_status_renderer: StyleHolder,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Badge {
-    pub metadata_badge_renderer: StyleHolder,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct StyleHolder {
-    pub style: String,
 }
