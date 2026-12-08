@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_http::TestDir;
 
 const GOOD: &[u8] = b"# Netscape HTTP Cookie File\n\
     .youtube.com\tTRUE\t/\tTRUE\t0\tA\tb\n\
@@ -41,8 +42,7 @@ fn repairs_into_a_file_ytdlp_reads() {
 
 #[test]
 fn removes_only_stale_matching_cookie_files() {
-    let dir = env::temp_dir().join(format!("ytarchive-rs-cookie-clean-{}", process::id()));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("cookie-clean");
     let current = dir.join("ytarchive-cookies-1-current.txt");
     let stale = dir.join("ytarchive-cookies-1-stale.txt");
     let live = dir.join("ytarchive-cookies-2-live.txt");
@@ -78,5 +78,4 @@ fn removes_only_stale_matching_cookie_files() {
     }
     assert!(!live.exists());
     assert!(!lock_path_for(&live).exists());
-    fs::remove_dir_all(&dir).unwrap();
 }

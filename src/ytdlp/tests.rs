@@ -147,7 +147,7 @@ async fn head_probe_falls_back_across_adaptive_formats() {
             {{"format_id":"299","url":"{base}/b?itag=299&noclen=1","protocol":"http_dash_segments","manifest_url":null}}
         ]}}"#
     );
-    let http = Http::new(&Options::default(), Default::default()).unwrap();
+    let http = test_http::client();
     let info = finish_extraction(&http, parse_output(&stdout).unwrap(), &CancellationToken::new()).await.unwrap();
     assert_eq!(info.last_sq, Some(42));
 }

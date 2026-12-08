@@ -1,11 +1,9 @@
-use std::process;
-
 use super::*;
+use crate::test_http::TestDir;
 
 #[tokio::test]
 async fn writes_with_mode() {
-    let dir = env::temp_dir().join(format!("ytarchive-rs-fs-{}", process::id()));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("fs");
     let file = dir.join("x.bin");
     write_file_with_mode(&file, b"hello", 0o600).await.unwrap();
     assert_eq!(fs::read(&file).unwrap(), b"hello");
@@ -14,13 +12,11 @@ async fn writes_with_mode() {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
     }
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn atomic_write_replaces_and_leaves_no_temp_file() {
-    let dir = env::temp_dir().join(format!("ytarchive-rs-atomic-{}", process::id()));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("atomic");
     let file = dir.join("x.state");
     write_atomic(&file, b"old", 0o644).unwrap();
     write_atomic(&file, b"new", 0o644).unwrap();
@@ -39,13 +35,11 @@ fn atomic_write_replaces_and_leaves_no_temp_file() {
     fs::write(&blocked, b"old").unwrap();
     assert!(write_atomic(&blocked, b"new", 0o644).is_err());
     assert_eq!(fs::read(&blocked).unwrap(), b"old");
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn move_replaces_the_destination_and_skips_a_missing_source() {
-    let dir = env::temp_dir().join(format!("ytarchive-rs-move-{}", process::id()));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("move");
     let (source, destination) = (dir.join("a.ts"), dir.join("b.ts"));
     fs::write(&source, b"data").unwrap();
     fs::write(&destination, b"stale").unwrap();
@@ -55,5 +49,4 @@ fn move_replaces_the_destination_and_skips_a_missing_source() {
     assert_eq!(fs::read(&destination).unwrap(), b"data");
     try_move(&source, &destination, 0o644, &cancel).unwrap();
     assert_eq!(fs::read(&destination).unwrap(), b"data");
-    fs::remove_dir_all(&dir).unwrap();
 }

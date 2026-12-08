@@ -52,7 +52,7 @@ cargo clippy -q --all-targets -- -D warnings
 - Download behavior tests use the fake googlevideo server in `src/download/tests/`: `mod.rs`, retries in `retry/` (near-head in `retry/near_head.rs`), `resume.rs`, `sqlite.rs`, `recovery.rs`. Build them from the helpers in `tests/mod.rs` (`session_for`, `download_quickly`, `assert_output`, `assert_complete`, `stored_database`, `fail_inserts`, `forbidden_from`).
 - A unit test goes in the tests of the module it calls (a `DbSink` test in `db_sink/tests.rs`, not `download/tests/`).
 - Don't repeat a test for another input. Add a case to a table-driven test (a `for` over the cases, naming the case in each assert message).
-- Tests that need a local HTTP server use `src/test_http.rs` (`serve`, `path`, `response`), not their own socket loop.
+- Tests that need a local HTTP server or temp directory use `src/test_http.rs` (`serve`, `path`, `response`, `client`, `TestDir`), not their own socket loop or manual temp cleanup.
 - Network tests are `#[ignore]`, and no workflow runs them. Run them by hand against a real 24/7 stream: `YTDLP_TEST_OPTS="--js-runtimes node" cargo test -- --ignored` (drop the variable if deno is installed).
 - For download or mux changes, also do a short real run (`--live-from now --capture-duration 10s -o '/tmp/x/%(id)s'`) and check the result with ffprobe.
 - To fail fragments on purpose (5xx, 429, 403, never arriving) on a real stream, put a local HTTP server in between: a `--ytdlp-path` wrapper rewrites googlevideo URLs in yt-dlp's output to `http://127.0.0.1:PORT/HOST/…`, and the server forwards every other request (GET and HEAD).

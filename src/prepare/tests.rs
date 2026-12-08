@@ -1,28 +1,21 @@
 use super::*;
 use crate::download::{DbSink, mark_merged};
+use crate::test_http::{self, TestDir};
 use crate::types::{DownloadState, SavedDownload};
 
 #[test]
 fn finds_state_files_of_the_video() {
-    let dir = std::env::temp_dir().join(format!("ytarchive-rs-kept-{}", std::process::id()));
-    if dir.exists() {
-        fs::remove_dir_all(&dir).unwrap();
-    }
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("kept");
     for name in ["abc.f299.state", "abc.f140.state", "abcd.f1.state", "abc.f140.state.bak", "abc.fx.state"] {
         fs::write(dir.join(name), b"{}").unwrap();
     }
     assert_eq!(state_itags(&dir, "abc"), [140, 299]);
     assert!(state_itags(&dir, "zzz").is_empty());
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn prepared_from_kept_honors_stream_filters() {
-    let dir = std::env::temp_dir().join(format!("ytarchive-rs-kept-filters-{}", std::process::id()));
-    if dir.exists() {
-        fs::remove_dir_all(&dir).unwrap();
-    }
+    let dir = TestDir::new("kept-filters");
     let stream_dir = dir.join("stream");
     fs::create_dir_all(&stream_dir).unwrap();
 
@@ -68,7 +61,7 @@ fn prepared_from_kept_honors_stream_filters() {
     for (name, video_only, audio_only, quality, want_audio, want_video, want_itag, want_label, want_other) in cases {
         let options = Options {
             recover_private: true,
-            temp_dir: Some(dir.clone()),
+            temp_dir: Some(dir.path().to_path_buf()),
             video_only,
             audio_only,
             quality: quality.map(String::from),
@@ -89,14 +82,21 @@ fn prepared_from_kept_honors_stream_filters() {
     assert_eq!(merged_before(&states[..1], &[140], "other"), None, "another video's database");
 
     fs::remove_file(dir.join("vid1.f299.state")).unwrap();
-    let audio_only =
-        Options { recover_private: true, temp_dir: Some(dir.clone()), audio_only: true, ..Default::default() };
+    let audio_only = Options {
+        recover_private: true,
+        temp_dir: Some(dir.path().to_path_buf()),
+        audio_only: true,
+        ..Default::default()
+    };
     let prepared = prepared_from_kept(&audio_only, "vid1").unwrap();
     assert!(!prepared.kept_other_stream);
-    let video_only =
-        Options { recover_private: true, temp_dir: Some(dir.clone()), video_only: true, ..Default::default() };
+    let video_only = Options {
+        recover_private: true,
+        temp_dir: Some(dir.path().to_path_buf()),
+        video_only: true,
+        ..Default::default()
+    };
     assert!(prepared_from_kept(&video_only, "vid1").is_none());
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
@@ -106,7 +106,7 @@ async fn direct_url_uses_only_metadata_overrides() {
         metadata_overrides: vec![("title".into(), "Stream %(id)s".into())],
         ..Default::default()
     });
-    let http = Http::new(&options, Default::default()).unwrap();
+    let http = test_http::client();
     let url = FragmentUrl::with_sq_param("https://r.googlevideo.com/videoplayback?itag=140&noclen=1");
     let input =
         InputUrl::GoogleVideo(Box::new(crate::input_url::GoogleVideoInput { id: "vid1".into(), itag: 140, url }));

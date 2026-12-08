@@ -50,9 +50,8 @@ async fn thumbnail_must_be_an_image() {
         async move { Some(response) }
     })
     .await;
-    let http = Http::new(&Options::default(), CookieSet::default()).unwrap();
-    let dir = std::env::temp_dir().join(format!("ytarchive-rs-thumbnail-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let http = test_http::client();
+    let dir = test_http::TestDir::new("thumbnail");
     for (path, image) in [("/jpg", true), ("/webp", true), ("/html", false), ("/empty", false)] {
         let file = dir.join(path.trim_start_matches('/'));
         let result = http
@@ -61,7 +60,6 @@ async fn thumbnail_must_be_an_image() {
         assert_eq!(result.is_ok(), image, "{path}");
         assert_eq!(file.exists(), image, "{path}");
     }
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
