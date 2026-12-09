@@ -2,16 +2,18 @@
 //! order, buffering out-of-order arrivals in memory or as temp files.
 
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::io::{self, SeekFrom};
 use std::mem;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use bytes::Bytes;
-use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+use tokio::io::AsyncSeekExt;
 use tokio::task::spawn_blocking;
 
 use super::Event;
-use crate::mp4_atoms::strip_for_concat;
+use crate::mp4_atoms::write_for_concat;
 use crate::types::{DownloadState, FragData, Fragment};
 use crate::util::{apply_mode, remove_file_with_retry};
 use crate::{log_debug, log_info, log_warn};
@@ -19,7 +21,9 @@ use crate::{log_debug, log_info, log_warn};
 /// Default storage: fragments appended in sequence order to the `.ts` file;
 /// out-of-order arrivals wait in memory (or as temp files) until their turn.
 pub struct TsSink {
-    pub(super) file: tokio::fs::File,
+    /// Written only on the blocking pool, unbuffered, so a write error is
+    /// reported for the fragment that caused it.
+    file: Arc<File>,
     pub(super) path: PathBuf,
     next_write: u64,
     /// True once at least one fragment has been written, so only the first
@@ -107,7 +111,7 @@ impl TsSink {
                 file.seek(SeekFrom::End(0)).await?;
                 let cur = state.start_frag + state.fragments + state.skipped;
                 log_info!("{name}: Resuming download from sequence {cur}");
-                Ok(Some((Self::new(file, path, cur, state.fragments > 0), cur)))
+                Ok(Some((Self::new(file.into_std().await, path, cur, state.fragments > 0), cur)))
             }
             Err(error) => {
                 log_warn!("{name}: Failed to open {} to resume download: {error}", path.display());
@@ -120,11 +124,18 @@ impl TsSink {
     pub async fn create(path: &Path, start: u64, mode: u32) -> io::Result<Self> {
         let file = tokio::fs::File::create(path).await?;
         apply_mode(path, mode);
-        Ok(Self::new(file, path, start, false))
+        Ok(Self::new(file.into_std().await, path, start, false))
     }
 
-    fn new(file: tokio::fs::File, path: &Path, next_write: u64, wrote_any: bool) -> Self {
-        Self { file, path: path.to_path_buf(), next_write, wrote_any, pending: BTreeMap::new(), waiting_bytes: 0 }
+    fn new(file: File, path: &Path, next_write: u64, wrote_any: bool) -> Self {
+        Self {
+            file: Arc::new(file),
+            path: path.to_path_buf(),
+            next_write,
+            wrote_any,
+            pending: BTreeMap::new(),
+            waiting_bytes: 0,
+        }
     }
 
     /// Only before anything is pushed.
@@ -146,22 +157,25 @@ impl TsSink {
                 self.next_write += 1;
                 continue;
             };
-            let written = async {
-                let raw = fragment_bytes(&frag.data).await?;
-                let data = if frag.mime_type.is_mp4() {
-                    strip_for_concat(&raw, frag.mime_type.as_str(), !self.wrote_any).map_or(raw, Bytes::from)
-                } else {
-                    raw
-                };
-                self.file.write_all(&data).await?;
-                // tokio writes in the background and reports a failure only
-                // on the next call; without this a fragment that never
-                // reached the file (full disk) is counted in the saved
-                // state, and the next run can't resume from it.
-                self.file.flush().await?;
-                Ok::<_, io::Error>(data.len() as u64)
-            }
-            .await;
+            let written = spawn_blocking({
+                let file = Arc::clone(&self.file);
+                let data = frag.data.clone();
+                let mime_type = frag.mime_type.clone();
+                let first = !self.wrote_any;
+                move || {
+                    let read;
+                    let bytes = match &data {
+                        FragData::Memory(bytes) => bytes.as_ref(),
+                        FragData::File(path) => {
+                            read = std::fs::read(path)?;
+                            read.as_slice()
+                        }
+                    };
+                    write_for_concat(&mut &*file, bytes, mime_type.as_str(), first)
+                }
+            })
+            .await
+            .unwrap_or_else(|error| Err(io::Error::other(error)));
             remove_frag_file(&frag.data).await;
             match written {
                 Ok(bytes) => {
@@ -184,7 +198,6 @@ impl TsSink {
         let leftover: Vec<Fragment> = mem::take(&mut self.pending).into_values().flatten().collect();
         let count = leftover.len();
         remove_frag_files(leftover).await;
-        self.file.flush().await?;
         Ok(count)
     }
 }

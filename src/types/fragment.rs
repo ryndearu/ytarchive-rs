@@ -69,16 +69,6 @@ impl FragmentMime {
         }
     }
 
-    /// Whether the fragment should have MP4 boxes stripped on concat.
-    /// A blank MIME type is assumed to be MP4.
-    pub fn is_mp4(&self) -> bool {
-        match self {
-            Self::VideoMp4 | Self::AudioMp4 | Self::Empty => true,
-            Self::VideoWebm | Self::AudioWebm => false,
-            Self::Other(other) => other.ends_with("/mp4"),
-        }
-    }
-
     pub fn is_known_media(&self) -> bool {
         match self {
             Self::VideoMp4 | Self::AudioMp4 | Self::VideoWebm | Self::AudioWebm => true,

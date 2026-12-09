@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 
 #[cfg(test)]
 use bytes::Bytes;
-use tokio::io::AsyncWriteExt;
 use tokio::task::spawn_blocking;
 
 pub use ts::{TsSink, fragment_bytes, remove_frag_file, remove_frag_files};
@@ -372,9 +371,6 @@ impl Sink {
     pub async fn abort(self) {
         if let Sink::Ts(mut ts_sink) = self {
             remove_frag_files(mem::take(&mut ts_sink.pending).into_values().flatten()).await;
-            if let Err(error) = ts_sink.file.flush().await {
-                log_debug!("Could not flush {} after storage error: {error}", ts_sink.path.display());
-            }
         }
     }
 }

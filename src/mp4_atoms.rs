@@ -2,7 +2,6 @@
 //! concatenated fragments that repeat `sidx` (and, since 6.1, `ftyp`), so
 //! those are stripped before writing.
 
-use std::convert::Infallible;
 use std::io::{self, Write};
 use std::ops::Range;
 
@@ -64,16 +63,6 @@ fn write_without<E>(data: &[u8], names: &[&str], mut write: impl FnMut(&[u8]) ->
     Ok(())
 }
 
-/// Returns `data` without the named top-level boxes.
-pub fn remove_atoms(data: &[u8], names: &[&str]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(data.len());
-    let Ok(()) = write_without(data, names, |part| {
-        out.extend_from_slice(part);
-        Ok::<_, Infallible>(())
-    });
-    out
-}
-
 /// Boxes to strip from a fragment: `sidx` always, `ftyp` except on the
 /// first fragment written. `None` if it isn't MP4.
 fn concat_strip(mime_type: &str, first: bool) -> Option<&'static [&'static str]> {
@@ -84,12 +73,8 @@ fn concat_strip(mime_type: &str, first: bool) -> Option<&'static [&'static str]>
     Some(if first { &["sidx"] } else { &["sidx", "ftyp"] })
 }
 
-pub fn strip_for_concat(data: &[u8], mime_type: &str, first: bool) -> Option<Vec<u8>> {
-    concat_strip(mime_type, first).map(|names| remove_atoms(data, names))
-}
-
-/// Writes what `strip_for_concat` would return, without copying the
-/// fragment first. Returns the bytes written.
+/// Writes `data` without the boxes `concat_strip` names, in parts, so the
+/// fragment is never copied. Returns the bytes written.
 pub fn write_for_concat(out: &mut impl Write, data: &[u8], mime_type: &str, first: bool) -> io::Result<u64> {
     let mut written = 0;
     write_without(data, concat_strip(mime_type, first).unwrap_or_default(), |part| {
@@ -125,26 +110,30 @@ mod tests {
         [mp4_box("ftyp", b"iso6"), mp4_box("sidx", b"xx"), mp4_box("moof", b"m"), mp4_box("mdat", b"data")].concat()
     }
 
+    fn concat(data: &[u8], mime_type: &str, first: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        let written = write_for_concat(&mut out, data, mime_type, first).unwrap();
+        assert_eq!(written, out.len() as u64);
+        out
+    }
+
     #[test]
     fn removes_boxes() {
         let data = sample();
+        assert_eq!(concat(&data, "video/mp4", false), [mp4_box("moof", b"m"), mp4_box("mdat", b"data")].concat());
         assert_eq!(
-            strip_for_concat(&data, "video/mp4", false).unwrap(),
-            [mp4_box("moof", b"m"), mp4_box("mdat", b"data")].concat()
-        );
-        assert_eq!(
-            strip_for_concat(&data, "", true).unwrap(),
+            concat(&data, "", true),
             [mp4_box("ftyp", b"iso6"), mp4_box("moof", b"m"), mp4_box("mdat", b"data")].concat()
         );
-        assert!(strip_for_concat(&data, "video/webm", false).is_none());
+        assert_eq!(concat(&data, "video/webm", false), data);
     }
 
     #[test]
     fn malformed_input_is_left_alone() {
         let zero_len = [0u8, 0, 0, 0, b's', b'i', b'd', b'x', 1, 2, 3];
-        assert_eq!(remove_atoms(&zero_len, &["sidx"]), zero_len);
+        assert_eq!(concat(&zero_len, "video/mp4", true), zero_len);
         let truncated = [0u8, 0, 0, 99, b's', b'i', b'd', b'x'];
-        assert_eq!(remove_atoms(&truncated, &["sidx"]), truncated);
-        assert!(remove_atoms(&[], &["sidx"]).is_empty());
+        assert_eq!(concat(&truncated, "video/mp4", true), truncated);
+        assert!(concat(&[], "video/mp4", true).is_empty());
     }
 }
