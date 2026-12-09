@@ -1,6 +1,6 @@
 [package]
 name = "ytarchive"
-version = "1.2.0"
+version = "1.2.1"
 edition = "2024"
 rust-version = "1.89"
 description = "Archive YouTube livestreams from the start (Rust port of dreammu/ytarchive)"
