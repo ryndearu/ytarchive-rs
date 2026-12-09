@@ -13,6 +13,8 @@ fn dispatch(next: u64, max_seq: u64) -> Dispatch {
         memory_limit: u64::MAX,
         ended: Vec::new(),
         retry: Vec::new(),
+        delivered: next,
+        delivered_ahead: BTreeSet::new(),
         wake: Arc::default(),
     }
 }
@@ -56,4 +58,16 @@ fn ended_waits_for_fragments_in_flight() {
         dispatch.complete(true, None);
         assert!(matches!(dispatch.take(false), Take::Done), "{name}");
     }
+}
+
+/// Only a fragment with every earlier one delivered skips the temp file.
+#[test]
+fn delivered_follows_the_first_undelivered_fragment() {
+    let mut dispatch = dispatch(10, 100);
+    dispatch.deliver(12);
+    dispatch.deliver(11);
+    assert_eq!(dispatch.delivered, 10, "behind a gap");
+    dispatch.deliver(10);
+    assert_eq!(dispatch.delivered, 13, "gap filled");
+    assert!(dispatch.delivered_ahead.is_empty());
 }

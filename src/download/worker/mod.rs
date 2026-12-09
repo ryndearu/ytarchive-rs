@@ -1,7 +1,7 @@
 //! A fragment download worker: takes sequence numbers from the dispatcher
 //! and sends the results to the stream's writer.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::mem;
 use std::path::PathBuf;
@@ -42,6 +42,10 @@ pub(super) struct Dispatch {
     /// stop holds, and handed out again if a newer head lifts it.
     pub ended: Vec<u64>,
     pub retry: Vec<u64>,
+    /// Every fragment before this one went to the writer (stored or given
+    /// up on); `delivered_ahead` holds the later ones that did.
+    pub delivered: u64,
+    pub delivered_ahead: BTreeSet<u64>,
     /// Wakes waiting workers when something `take` checks changes.
     pub wake: Arc<Notify>,
 }
@@ -138,6 +142,19 @@ impl Dispatch {
         self.ended.push(seq);
     }
 
+    fn deliver(&mut self, seq: u64) {
+        if seq != self.delivered {
+            if seq > self.delivered {
+                self.delivered_ahead.insert(seq);
+            }
+            return;
+        }
+        self.delivered += 1;
+        while self.delivered_ahead.remove(&self.delivered) {
+            self.delivered += 1;
+        }
+    }
+
     fn complete(&mut self, downloaded: bool, head: Option<u64>) {
         self.wake.notify_waiters();
         self.in_flight = self.in_flight.saturating_sub(1);
@@ -221,14 +238,21 @@ pub(super) async fn worker(
             Take::Seq(seq, max) => (seq, max),
         };
         state.reset_for(seq, max, downloaded);
-        let frag_file = frag_prefix.as_ref().map(|prefix| {
+        // Asked once the body arrives. With every earlier fragment already
+        // sent to the writer, this one can't wait behind a missing one, only
+        // behind storage (bounded by the channel), so it stays in memory.
+        let frag_file = || {
+            let prefix = frag_prefix.as_ref()?;
+            if lock(&dispatch).delivered == seq {
+                return None;
+            }
             let mut name = OsString::with_capacity(prefix.len() + 24);
             name.push(prefix);
             name.push(seq.to_string());
             name.push(".ts");
-            PathBuf::from(name)
-        });
-        let outcome = download_fragment(&session, &mut state, frag_file, &|head| {
+            Some(PathBuf::from(name))
+        };
+        let outcome = download_fragment(&session, &mut state, &frag_file, &|head| {
             let mut dispatch = lock(&dispatch);
             dispatch.see_head(head);
             dispatch.progress()
@@ -243,6 +267,9 @@ pub(super) async fn worker(
             let mut dispatch = lock(&dispatch);
             if let Some(stop) = end_at {
                 dispatch.stop_from(stop);
+            }
+            if matches!(outcome, FragOutcome::Downloaded(_) | FragOutcome::Missing) {
+                dispatch.deliver(seq);
             }
             dispatch.complete(downloaded, head);
         }

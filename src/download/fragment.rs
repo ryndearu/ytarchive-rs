@@ -110,13 +110,13 @@ enum FetchError {
     Transport(reqwest::Error),
 }
 
-/// Downloads `state.seq`. With `frag_file`, the data goes to that file instead
-/// of memory. `progress` gets the newest head seen in a failed or empty
-/// response.
+/// Downloads `state.seq`. If `frag_file` returns a path once the body
+/// arrives, the data goes to that file instead of memory. `progress` gets the
+/// newest head seen in a failed or empty response.
 pub(super) async fn download_fragment(
     session: &Session,
     state: &mut FragThreadState,
-    frag_file: Option<PathBuf>,
+    frag_file: &(dyn Fn() -> Option<PathBuf> + Sync),
     progress: &(dyn Fn(Option<u64>) -> StreamProgress + Sync),
 ) -> FragOutcome {
     let max = session.opts.frag_max_tries;
@@ -161,10 +161,10 @@ pub(super) async fn download_fragment(
                         if log::enabled(LogLevel::Trace) && !mime.is_known_media() {
                             log_trace!("{}: fragment {} has unknown MIME type '{mime}'", state.name, state.seq);
                         }
-                        let data = match &frag_file {
+                        let data = match frag_file() {
                             None => FragData::Memory(body),
-                            Some(path) => match write_file_with_mode(path, body, session.opts.file_mode).await {
-                                Ok(()) => FragData::File(path.clone()),
+                            Some(path) => match write_file_with_mode(&path, body, session.opts.file_mode).await {
+                                Ok(()) => FragData::File(path),
                                 Err(error) => {
                                     log_debug!(
                                         "{}: Failed to write fragment {} to file: {error}",

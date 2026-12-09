@@ -1,7 +1,7 @@
 //! Downloading one stream (audio or video): parallel fragment workers feeding
 //! a storage sink, with resumable state.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::io;
 use std::sync::{Arc, Mutex};
 
@@ -158,6 +158,8 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
         memory_limit: params.memory_limit,
         ended: Vec::new(),
         retry: Vec::new(),
+        delivered: cur,
+        delivered_ahead: BTreeSet::new(),
         wake: Arc::default(),
     }));
 

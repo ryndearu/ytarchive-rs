@@ -58,7 +58,7 @@ cargo clippy -q --all-targets -- -D warnings
 - Network tests are `#[ignore]` and run by hand against a 24/7 stream: `YTDLP_TEST_OPTS="--js-runtimes node" cargo test -- --ignored` (drop the variable with deno).
 - Download or mux changes also need a short real run (`--live-from now --capture-duration 10s -o '/tmp/x/%(id)s'`) checked with ffprobe.
 - To fail fragments on a real stream (5xx, 429, 403, never arriving), put a local server in between: a `--ytdlp-path` wrapper rewrites googlevideo URLs to `http://127.0.0.1:PORT/HOST/…`, and the server forwards the rest (GET and HEAD).
-- Benchmarks without yt-dlp: direct `--audio-url`/`--video-url` (`http://*.googlevideo.com/...&noclen=1&itag=N`) through `--proxy` to a local fake server, with `--ffmpeg-path` set to a no-op to time ytarchive alone. Keep runs short.
+- Benchmarks without yt-dlp: direct `--audio-url`/`--video-url` (`http://*.googlevideo.com/...&noclen=1&itag=N`) through `--proxy` to a local fake server, with `--ffmpeg-path` set to a no-op to time ytarchive alone. Set threads with `--threads` (`-t` is `--thumbnail`). Keep runs short.
 - On Windows a scripted Ctrl-C may never arrive (agent shells may ignore it): send Ctrl-Break, or call `SetConsoleCtrlHandler(NULL, FALSE)` in the launcher.
 - List what isn't verified in `docs/NOT_TESTED.md` (never CI jobs); delete a line once verified.
 
@@ -85,7 +85,7 @@ cargo clippy -q --all-targets -- -D warnings
 
 - Title: `<type>(<scope>): <lowercase imperative summary>`, no period. Types: `feat`, `fix`, `refactor`, `test`, `docs`, `ci`, `chore`. Scope = module (`download`, `cli`), omitted for broad changes. `(#12)` only for PR commits. Releases: `chore: release 0.2.0`.
 - Body: bullets of what changed, plus a paragraph on Go bugs fixed or behavior changes.
-- One commit per completed step; each builds alone and updates the docs it affects (`README.md`, `docs/CHANGES_FROM_GO.md`, `docs/NOT_TESTED.md`, this file). In a large docs update, attach each change to its commit; the rest goes in a `docs:` commit.
+- One commit per completed step; each builds alone and updates the docs it affects (`README.md`, `docs/CHANGES_FROM_GO.md`, `docs/NOT_TESTED.md`, this file). Attach each docs change to the commit it comes from.
 - Push only when asked. Never force-push or rewrite pushed history; unpushed commits may be reorganized, and a fix is folded into the unpushed commit it fixes. Never commit secrets.
 - Before pushing, check each message against its diff and drop lines that no longer match.
 - Do everything a handoff asks, including PR descriptions and questions for the user.
