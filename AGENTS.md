@@ -54,7 +54,7 @@ cargo clippy -q --all-targets -- -D warnings
 - Bug fixes need no new test if types, existing tests, or a real run already cover them.
 - Minor-feature tests only in `src/minor_tests.rs` (`#[cfg(test)] mod minor_tests;`, created with the first), so they can be deleted together.
 - Download tests use the fake googlevideo server and helpers in `download/tests/`.
-- Unit tests live with the module they call (a `DbSink` test in `db_sink/tests.rs`).
+- Unit tests live with the module they call, in its own `tests.rs`, never inline (`db_sink/tests.rs`; `foo.rs` uses `foo/tests.rs`).
 - Don't repeat a test for another input: add a case to a table-driven test, naming the case in each assert.
 - Local HTTP servers and temp dirs come from `test_http.rs`.
 - Download or mux changes also need a short real run (`--live-from now --capture-duration 10s -o '/tmp/x/%(id)s'`) checked with ffprobe.
