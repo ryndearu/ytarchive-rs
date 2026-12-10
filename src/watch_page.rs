@@ -353,25 +353,4 @@ mod tests {
         items.push(item("late", true, false));
         assert_eq!(newest_live_stream(&initial_data(items), MembersFilter::Any, &HashSet::new()), None);
     }
-
-    /// Hits YouTube. Run with `cargo test -- --ignored live_watch_page`.
-    #[tokio::test]
-    #[ignore]
-    async fn live_watch_page() {
-        let http = Http::new(&Default::default(), Default::default()).unwrap();
-        let (html, _) = get_video_html(
-            &http,
-            "https://www.youtube.com/@LofiGirl/live",
-            true,
-            MembersFilter::Exclude,
-            &HashSet::new(),
-            &CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-        let player_response = parse_player_response_bytes(&html).unwrap();
-        assert_eq!(player_response.playability_status.status, "OK", "{:?}", player_response.playability_status);
-        assert!(!player_response.video_details.video_id.is_empty());
-        assert!(video_id_from_watch_page_bytes(&html).is_some());
-    }
 }

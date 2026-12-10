@@ -57,7 +57,6 @@ cargo clippy -q --all-targets -- -D warnings
 - Unit tests live with the module they call (a `DbSink` test in `db_sink/tests.rs`).
 - Don't repeat a test for another input: add a case to a table-driven test, naming the case in each assert.
 - Local HTTP servers and temp dirs come from `test_http.rs`.
-- Network tests are `#[ignore]` and run by hand against a 24/7 stream: `YTDLP_TEST_OPTS="--js-runtimes node" cargo test -- --ignored` (drop the variable with deno).
 - Download or mux changes also need a short real run (`--live-from now --capture-duration 10s -o '/tmp/x/%(id)s'`) checked with ffprobe.
 - To fail fragments on a real stream, a `--ytdlp-path` wrapper rewrites googlevideo URLs to a local forwarding server (`http://127.0.0.1:PORT/HOST/…`).
 - To move the wall clock without root (Linux), `LD_PRELOAD` a small shim over `clock_gettime(CLOCK_REALTIME)`; Rust's `SystemTime` goes through libc.

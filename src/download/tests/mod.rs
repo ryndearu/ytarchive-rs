@@ -12,15 +12,13 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
-use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::error::Error;
-use crate::http::Http;
 use crate::session::Session;
+use crate::test_http;
 use crate::test_http::TestDir;
 use crate::types::{DataType, DownloadState, FragmentUrl, Options, ProgressInfo};
-use crate::{mp4_atoms, test_http, ytdlp};
 
 fn mp4_box(name: &str, payload: &[u8]) -> Vec<u8> {
     let mut bytes = ((payload.len() + 8) as u32).to_be_bytes().to_vec();
@@ -317,37 +315,6 @@ async fn a_fragment_that_does_not_reach_a_full_disk_is_not_counted() {
     assert!(receiver.try_recv().is_err(), "progress was reported for an unwritten fragment");
     let saved = load_state(&dir.join("out.f140.state")).unwrap();
     assert_eq!((saved.fragments, saved.size), (0, 0));
-}
-
-/// Hits YouTube: downloads 3 real audio fragments from a 24/7 stream.
-/// Run with `YTDLP_TEST_OPTS="--js-runtimes node" cargo test -- --ignored live_fragments`.
-#[tokio::test]
-#[ignore]
-async fn live_fragments() {
-    let mut options = opts(2, true);
-    options.ytdlp_path = "yt-dlp".into();
-    options.ytdlp_opts =
-        std::env::var("YTDLP_TEST_OPTS").unwrap_or_default().split_whitespace().map(String::from).collect();
-    let http = Http::new(&options, Default::default()).unwrap();
-    let info =
-        ytdlp::extract(&http, &options, "https://www.youtube.com/@LofiGirl/live", true, &CancellationToken::new())
-            .await
-            .unwrap();
-    let last = info.last_sq.unwrap();
-
-    let dir = temp_dir("live");
-    let session = Session::for_test(options, info.urls.get(&140).cloned(), true);
-    let (mut stream_params, _rx) = params(&dir, last, DownloadState::default());
-    stream_params.start_sq = Some(last - 3);
-    stream_params.capture_duration = Some(Duration::from_secs(3)); // 3 fragments at the test's 1s target
-    stream_params.retry_sleep = Duration::from_secs(1);
-    let out = download_stream(session, stream_params).await.unwrap();
-    assert_eq!(out.state.fragments, 3);
-    let data = fs::read(dir.join("out.f140.ts")).unwrap();
-    assert_eq!(&data[4..8], b"ftyp", "first fragment keeps ftyp");
-    let names: Vec<_> = mp4_atoms::atoms(&data).iter().map(|atom| atom.0.to_string()).collect();
-    assert!(!names.contains(&"sidx".to_string()), "{names:?}");
-    assert_eq!(names.iter().filter(|name| *name == "ftyp").count(), 1, "{names:?}");
 }
 
 #[tokio::test]

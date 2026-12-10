@@ -5,15 +5,6 @@
 use std::io::{self, Write};
 use std::ops::Range;
 
-/// Offset and length of each top-level box, in file order.
-#[cfg(test)]
-pub fn atoms(data: &[u8]) -> Vec<(&str, usize, usize)> {
-    scan(data.len(), |ofs| data.get(ofs..ofs + 8)?.first_chunk().copied())
-        .into_iter()
-        .filter_map(|(_, ofs, len)| Some((std::str::from_utf8(data.get(ofs + 4..ofs + 8)?).unwrap_or(""), ofs, len)))
-        .collect()
-}
-
 /// Top-level boxes of `total` bytes, reading each 8-byte box header with
 /// `header_at`, so the data doesn't have to be in memory.
 fn scan(total: usize, mut header_at: impl FnMut(usize) -> Option<[u8; 8]>) -> Vec<([u8; 4], usize, usize)> {
