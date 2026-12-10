@@ -17,8 +17,8 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (fork of 
 - `rust-toolchain.toml` pins Rust; raise it in its own commit. If a dependency needs newer Rust, update `rust-version` in `Cargo.toml` and the README's "Building from source".
 - TLS: rustls with `ring` and the OS certificate store. No OpenSSL.
 - No custom allocator without measuring (mimalloc used 2–4× the memory).
-- Tokio is `current_thread`: ~30% less CPU and up to 6 MiB less memory than multi-thread, as fast at 20 ms latency (13–18% slower with `-t 4` only on a zero-latency local server). Keep blocking work (files, SQLite) in `spawn_blocking`, or it stalls every download.
-- Boxing rarely awaited futures isn't worth it: the URL refresh is 2.6 KiB of each worker's 6.6 KiB future.
+- Tokio is `current_thread` (measured: less CPU and memory, as fast). Keep blocking work (files, SQLite) in `spawn_blocking`, or it stalls every download.
+- Don't box rarely awaited futures (measured: not worth it).
 - Keep panic unwinding: download code catches panicked workers, and `ConsoleGuard` restores the Windows console.
 
 ## Code
@@ -34,7 +34,7 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (fork of 
 - Clone into a spawned async block under the same name: `tokio::spawn({ let session = session.clone(); async move { … } })`.
 - Comments only for a non-obvious *why* (especially differences from Go) or an unseen contract (when data is copied, what `None` means, why a value is clamped). No summaries or section headers.
 - Cookies are read twice on purpose: `cookies.rs` follows Go for our requests; `ytdlp_cookies/` mirrors yt-dlp's loader only to decide whether yt-dlp needs a repaired copy. Keep them separate.
-- Never pass yt-dlp `--extractor-args`: a later `youtube:` set replaces the user's whole set (PO tokens, `player_client`). `skip=hls` saved no measurable time anyway.
+- Never pass yt-dlp `--extractor-args`: a later `youtube:` set replaces the user's whole set (PO tokens, `player_client`).
 
 ## Testing
 
@@ -50,15 +50,17 @@ cargo clippy -q --all-targets -- -D warnings
 - Baseline only when a failure may predate your change; report such failures.
 - Local binary: `cargo build --profile fast` (`target/fast/`).
 - Keep tests essential: every option in "Usage and options", downloads and storage, quality/codec selection, file names, ffmpeg arguments, and parsing (URLs, yt-dlp output, watch pages, durations, cookies). None for logging, the progress line, help, versions, or small helpers.
+- Bug fixes need no new test if types, existing tests, or a real run already cover them.
 - Minor-feature tests only in `src/minor_tests.rs` (`#[cfg(test)] mod minor_tests;`, created with the first), so they can be deleted together.
-- Download tests use the fake googlevideo server in `download/tests/` (`mod.rs`, `retry.rs`, `resume.rs`, `sqlite.rs`, `recovery.rs`), built from the helpers in `tests/mod.rs` (`session_for`, `download_quickly`, `assert_output`, `assert_complete`, `stored_database`, `fail_inserts`, `forbidden_from`).
+- Download tests use the fake googlevideo server and helpers in `download/tests/`.
 - Unit tests live with the module they call (a `DbSink` test in `db_sink/tests.rs`).
 - Don't repeat a test for another input: add a case to a table-driven test, naming the case in each assert.
-- Local HTTP servers and temp dirs come from `test_http.rs` (`serve`, `path`, `response`, `client`, `TestDir`).
+- Local HTTP servers and temp dirs come from `test_http.rs`.
 - Network tests are `#[ignore]` and run by hand against a 24/7 stream: `YTDLP_TEST_OPTS="--js-runtimes node" cargo test -- --ignored` (drop the variable with deno).
 - Download or mux changes also need a short real run (`--live-from now --capture-duration 10s -o '/tmp/x/%(id)s'`) checked with ffprobe.
-- To fail fragments on a real stream (5xx, 429, 403, never arriving), put a local server in between: a `--ytdlp-path` wrapper rewrites googlevideo URLs to `http://127.0.0.1:PORT/HOST/…`, and the server forwards the rest (GET and HEAD).
-- Benchmarks without yt-dlp: direct `--audio-url`/`--video-url` (`http://*.googlevideo.com/...&noclen=1&itag=N`) through `--proxy` to a local fake server, with `--ffmpeg-path` set to a no-op to time ytarchive alone. Set threads with `--threads` (`-t` is `--thumbnail`). Keep runs short.
+- To fail fragments on a real stream, a `--ytdlp-path` wrapper rewrites googlevideo URLs to a local forwarding server (`http://127.0.0.1:PORT/HOST/…`).
+- To move the wall clock without root (Linux), `LD_PRELOAD` a small shim over `clock_gettime(CLOCK_REALTIME)`; Rust's `SystemTime` goes through libc.
+- Benchmarks: `--audio-url`/`--video-url` (`http://*.googlevideo.com/...&noclen=1&itag=N`) via `--proxy` to a local fake server, `--ffmpeg-path` a no-op, `--threads` (not `-t`). Keep runs short. A fake server writing headers and body separately needs `TCP_NODELAY`.
 - On Windows a scripted Ctrl-C may never arrive (agent shells may ignore it): send Ctrl-Break, or call `SetConsoleCtrlHandler(NULL, FALSE)` in the launcher.
 - List what isn't verified in `docs/NOT_TESTED.md` (never CI jobs); delete a line once verified.
 
@@ -67,10 +69,10 @@ cargo clippy -q --all-targets -- -D warnings
 - A live fragment is given up only while others download, while the stream is held at `MEMORY_LIMIT`, or once a `--capture-duration` download started its last fragment. Keep all three, or a download can wait forever.
 - The state file may lag the data, never lead it: save state only after its fragment is stored.
 - Don't merge a download that returned an error (merging moves data away from its state). `run/download.rs` treats every `download_stream` error as a storage error.
-- No `sync_all` in `util::write_atomic` (tried, reverted): state saves went from ~0.03 to 0.6 ms per fragment for no safer resume, since `.ts` data isn't synced and `TsSink::resume` restarts when the file is shorter than its state.
+- No `sync_all` in `util::write_atomic`: 20× slower saves for no safer resume (`.ts` data isn't synced either).
 - Measure on a slow disk before changing `wal_autocheckpoint` (`db_sink/mod.rs`); larger values make single inserts pause longer.
 - Don't rename the SQLite `urls`/`meta` tables or keys without handling old databases; `--recover-private` reads them later.
-- No index on `segments` (tried `(seq, LENGTH(data))`): the resume scan wasn't faster even from a cold cache, since large rows keep little on the table's pages, and inserts were 7% slower.
+- No index on `segments`: tried, resume wasn't faster and inserts were 7% slower.
 - A prompt where an empty answer means "go ahead" must tell closed stdin from an empty line (`prompt::get_user_input` returns `""` for both) and treat closed stdin as "no".
 
 ## Working in the repo
@@ -92,11 +94,11 @@ cargo clippy -q --all-targets -- -D warnings
 
 ## Releases and CI
 
-- **Release:** push a `v*` tag. `release.yml` builds x64 and arm64 for every OS and uploads the zips plus `SHA256SUMS`. A suffixed tag (`v1.2.0-rc.1`) is a prerelease, others Latest. Workflows default to `contents: read`; only `publish` jobs get `contents: write` (build jobs run `build.rs`, proc macros, and third-party actions).
-- **Nightly** (`nightly.yml`): manual, on `main`. Builds Windows x64 and Linux x64, stages a draft, then replaces the `nightly` prerelease so its date refreshes. Pick targets in `build.yml`'s list, not a matrix `exclude` (an `include` brings excluded ones back).
-- Both list commits since the last `v*` tag with `.github/changelog.sh` (stable releases skip earlier release candidates) and build with `build.yml`: one zip per platform, `ytarchive_<windows|linux|macos>_<x64|arm64>.zip`, holding only the executable, each built natively (arm64 Linux on GitHub's arm64 runner). A tag sets `YTARCHIVE_VERSION` for `build.rs`, which then omits the commit; commit and date come from git.
-- **CI** (`ci.yml`): pushes and PRs to `main` touching code or build/check files (add new ones to its `paths`). Tests on Windows x64 and Linux x64; macOS and arm64 build only in releases.
-- **Audit** (`audit.yml`): cargo-deny (`deny.toml`). Vulnerabilities, unlisted licenses, or non-crates.io sources fail; "unmaintained" and "unsound" warn. Add new permissive licenses to the list.
+- **Release:** push a `v*` tag (suffixed = prerelease). Workflows default to `contents: read`; only `publish` jobs get `contents: write`.
+- **Nightly** (`nightly.yml`): manual, Windows x64 and Linux x64. Pick targets in `build.yml`'s list, not a matrix `exclude` (an `include` brings excluded ones back).
+- A tag sets `YTARCHIVE_VERSION`, so `build.rs` omits the commit.
+- **CI** (`ci.yml`): add new build or check files to its `paths`.
+- **Audit** (`audit.yml`): add new permissive licenses to `deny.toml`.
 
 ## Map
 
@@ -117,7 +119,7 @@ Flow: `main` → `cli` → `monitor` → `run` → `prepare` → `download` → 
 | `formats/` | Quality and codec selection |
 | `live_from.rs`, `duration.rs` | `--live-from`/`--start-delay` sequence math, duration parsing |
 | `session/` | Per-stream shared state: URLs, live/unavailable flags, refreshes (`periodic`: 5-hour refresh) |
-| `download/` | `stream` (workers → sink), `worker` (dispatch), `fragment` (one request), `retry`, `recovery` (`--recover-private`), `sink/` (`ts` writer), `db_sink/` (SQLite; `export` streams rows over 1 MiB in parts), `state_saver` |
+| `download/` | `stream` (workers → sink), `worker` (dispatch), `fragment` (one request), `retry`, `recovery` (`--recover-private`), `sink/` (`ts` writer), `db_sink/` (SQLite), `state_saver` |
 | `mp4_atoms.rs` | Strips `sidx`/`ftyp` so fragments concatenate |
 | `finish/` | Ctrl-C choices, moves, `merge` (normal end) |
 | `mux/` | ffmpeg command |
