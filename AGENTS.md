@@ -33,6 +33,7 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (fork of 
 - Import with `use` (std, external, `crate::`): `Duration::from_secs(5)`. A one-off may stay inline if the short name is unclear (`std::env::temp_dir()`).
 - Clone into a spawned async block under the same name: `tokio::spawn({ let session = session.clone(); async move { … } })`.
 - Comments only for a non-obvious *why* (especially differences from Go) or an unseen contract (when data is copied, what `None` means, why a value is clamped). No summaries or section headers.
+- Paths stay `OsString`/`PathBuf` until shown to a person; `to_string_lossy` only for display.
 - Cookies are read twice on purpose: `cookies.rs` follows Go for our requests; `ytdlp_cookies/` mirrors yt-dlp's loader only to decide whether yt-dlp needs a repaired copy. Keep them separate.
 - Never pass yt-dlp `--extractor-args`: a later `youtube:` set replaces the user's whole set (PO tokens, `player_client`).
 

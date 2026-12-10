@@ -2,6 +2,7 @@
 //! audio/video into the final file.
 
 use std::env;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 
@@ -26,8 +27,9 @@ pub struct MuxInput<'a> {
 }
 
 pub struct MuxCommand {
-    /// The output path is the last argument.
-    pub args: Vec<String>,
+    /// The output path is the last argument. OS strings, so a non-UTF-8 path
+    /// reaches ffmpeg unchanged.
+    pub args: Vec<OsString>,
     pub output: PathBuf,
     out_dir: PathBuf,
     file_name: String,
@@ -42,7 +44,7 @@ impl MuxCommand {
         let output = unused_output(&self.out_dir, &self.file_name, self.extension);
         let mut args = self.args.clone();
         if let Some(last) = args.last_mut() {
-            *last = path_text(&output);
+            *last = output.clone().into_os_string();
         }
         Self {
             args,
@@ -52,10 +54,6 @@ impl MuxCommand {
             extension: self.extension,
         }
     }
-}
-
-fn path_text(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
 }
 
 /// First of `name.ext`, `name-1.ext` ... `name-10.ext` that doesn't exist.
@@ -72,12 +70,13 @@ fn unused_output(dir: &Path, name: &str, ext: &str) -> PathBuf {
 pub fn ffmpeg_args(mux_input: &MuxInput<'_>) -> MuxCommand {
     let audio_only = mux_input.video.is_none();
     let mkv = mux_input.mkv && !audio_only;
-    let mut args: Vec<String> = ["-hide_banner", "-nostdin", "-loglevel", "fatal", "-stats"].map(String::from).to_vec();
+    let mut args: Vec<OsString> =
+        ["-hide_banner", "-nostdin", "-loglevel", "fatal", "-stats"].map(OsString::from).to_vec();
 
     // mp4/m4a take the thumbnail as an input stream; mkv attaches it.
     let thumb_input = mux_input.thumbnail.filter(|_| !mkv);
     if let Some(thumbnail) = thumb_input {
-        args.extend(["-i".into(), path_text(thumbnail)]);
+        args.extend(["-i".into(), thumbnail.into()]);
     }
 
     let ext = if audio_only {
@@ -90,8 +89,8 @@ pub fn ffmpeg_args(mux_input: &MuxInput<'_>) -> MuxCommand {
     let output = unused_output(mux_input.out_dir, mux_input.file_name, ext);
 
     for input in [mux_input.audio, mux_input.video].into_iter().flatten() {
-        args.extend(["-seekable", "0", "-i"].map(String::from));
-        args.push(path_text(input));
+        args.extend(["-seekable", "0", "-i"].map(OsString::from));
+        args.push(input.into());
     }
     if mux_input.video.is_some() {
         if !mkv {
@@ -100,7 +99,7 @@ pub fn ffmpeg_args(mux_input: &MuxInput<'_>) -> MuxCommand {
         if thumb_input.is_some() {
             let inputs = 1 + usize::from(mux_input.audio.is_some()) + 1;
             for index in 0..inputs {
-                args.extend(["-map".into(), index.to_string()]);
+                args.extend(["-map".into(), index.to_string().into()]);
             }
         }
     }
@@ -110,7 +109,7 @@ pub fn ffmpeg_args(mux_input: &MuxInput<'_>) -> MuxCommand {
         if mkv {
             args.extend([
                 "-attach".into(),
-                path_text(thumbnail),
+                thumbnail.into(),
                 "-metadata:s:t".into(),
                 "filename=cover_land.jpg".into(),
                 "-metadata:s:t".into(),
@@ -122,10 +121,10 @@ pub fn ffmpeg_args(mux_input: &MuxInput<'_>) -> MuxCommand {
     }
     if let Some(meta) = mux_input.metadata {
         for (key, value) in meta.iter().filter(|(_, value)| !value.is_empty()) {
-            args.extend(["-metadata".into(), format!("{}={value}", key.to_uppercase())]);
+            args.extend(["-metadata".into(), format!("{}={value}", key.to_uppercase()).into()]);
         }
     }
-    args.push(path_text(&output));
+    args.push(output.clone().into_os_string());
     MuxCommand {
         args,
         output,
@@ -189,9 +188,11 @@ pub fn windows_quote(arg: &str) -> String {
     out
 }
 
-pub fn command_line(program: &str, args: &[String]) -> String {
+/// For reading only: a non-UTF-8 argument is shown lossily.
+pub fn command_line(program: &str, args: &[OsString]) -> String {
     let quote = if cfg!(windows) { windows_quote } else { posix_quote };
-    std::iter::once(program).chain(args.iter().map(String::as_str)).map(quote).collect::<Vec<_>>().join(" ")
+    let args = args.iter().map(|arg| arg.to_string_lossy());
+    std::iter::once(program.into()).chain(args).map(|arg| quote(&arg)).collect::<Vec<_>>().join(" ")
 }
 
 /// Contents of `.ffmpeg.txt`: the main mux command, plus the separate audio
@@ -236,7 +237,7 @@ pub enum MuxExit {
 /// Runs ffmpeg, passing its stderr (progress stats) through (or silencing both
 /// stdout and stderr under `--quiet`). Kills ffmpeg immediately if `cancel`
 /// triggers.
-pub async fn execute(program: &str, args: &[String], cancel: &CancellationToken) -> MuxExit {
+pub async fn execute(program: &str, args: &[OsString], cancel: &CancellationToken) -> MuxExit {
     if cancel.is_cancelled() {
         return MuxExit::Cancelled;
     }

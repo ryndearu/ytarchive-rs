@@ -42,7 +42,7 @@ fn thumbnail_and_container_per_output() {
             out_dir: &out_dir,
             file_name: "out",
         });
-        let joined = cmd.args.join(" ");
+        let joined = cmd.args.iter().map(|arg| arg.to_str().unwrap()).collect::<Vec<_>>().join(" ");
         assert_eq!(cmd.output, out_dir.join(output));
         assert!(present.iter().all(|part| joined.contains(part)), "{case}: {joined}");
         assert!(!absent.iter().any(|part| joined.contains(part)), "{case}: {joined}");
@@ -69,10 +69,9 @@ fn avoids_existing_output_and_refreshes_before_muxing() {
     assert_eq!(unused_output(&out_dir, "out", "mp4"), out_dir.join("out-1.mp4"));
     let later = cmd.with_unused_output();
     assert_eq!(later.output, out_dir.join("out-1.mp4"));
-    assert_eq!(later.args.last(), Some(&path_text(&later.output)));
+    assert_eq!(later.args.last().map(OsString::as_os_str), Some(later.output.as_os_str()));
     assert_eq!(later.args[..later.args.len() - 1], cmd.args[..cmd.args.len() - 1]);
 }
-
 #[test]
 fn quoting() {
     let posix: fn(&str) -> String = posix_quote;
