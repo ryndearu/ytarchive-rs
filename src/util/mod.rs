@@ -46,15 +46,19 @@ pub async fn cancelled_soon(cancel: &CancellationToken) -> bool {
 }
 
 /// Sleeps for `dur` measured by the wall clock, re-checking every 60 s so
-/// system sleep/suspend does not extend the wait. Returns `false` if cancelled.
+/// system sleep/suspend does not extend the wait, and ending once `Instant`
+/// shows `dur` so a clock set back doesn't either. Returns `false` if
+/// cancelled.
 pub async fn sleep_wall_clock(cancel: &CancellationToken, dur: Duration) -> bool {
     let Some(deadline) = SystemTime::now().checked_add(dur) else {
         return sleep_or_cancel(cancel, dur).await;
     };
+    let start = Instant::now();
     loop {
-        let Ok(remaining) = deadline.duration_since(SystemTime::now()) else {
+        let Ok(wall_left) = deadline.duration_since(SystemTime::now()) else {
             return !cancel.is_cancelled();
         };
+        let remaining = wall_left.min(dur.saturating_sub(start.elapsed()));
         if remaining.is_zero() {
             return !cancel.is_cancelled();
         }
