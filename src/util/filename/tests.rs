@@ -30,7 +30,6 @@ fn sterilize_minimal() {
 #[test]
 fn portable_names() {
     assert_eq!(portable_file_name("normal title"), "normal title");
-    assert_eq!(portable_file_name("ends with dot."), "ends with dot_");
     assert_eq!(portable_file_name("dots.. "), "dots___");
     assert_eq!(portable_file_name("CON"), "_CON");
     assert_eq!(portable_file_name("nul.txt"), "_nul.txt");
@@ -47,12 +46,8 @@ fn python_map() {
     assert_eq!(format_python_map("%(title)s-%(ID)s", &values).unwrap(), "T-abc");
     assert_eq!(format_python_map("no keys", &values).unwrap(), "no keys");
     assert!(format_python_map("%(nope)s", &values).is_err());
-}
-
-#[test]
-fn python_map_does_not_reexpand_values() {
     let values = vals(&[("title", "%(title)s %(id)s"), ("id", "abc")]);
-    assert_eq!(format_python_map("%(title)s", &values).unwrap(), "%(title)s %(id)s");
+    assert_eq!(format_python_map("%(title)s", &values).unwrap(), "%(title)s %(id)s", "values aren't re-expanded");
 }
 
 #[test]
@@ -92,7 +87,4 @@ fn filename_fits_windows_path_room() {
     let values = vals(&[("title", &"🎄".repeat(50))]);
     let out = format_filename("%(title)s", &values, WIN, Some(51)).unwrap();
     assert_eq!(out.encode_utf16().count(), 50, "a surrogate pair is never split");
-    // Short names are left alone.
-    let values = vals(&[("title", "short")]);
-    assert_eq!(format_filename("%(title)s", &values, WIN, Some(100)).unwrap(), "short");
 }

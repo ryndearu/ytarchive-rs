@@ -12,10 +12,6 @@ fn units() {
     assert_eq!(secs("2w"), Some((false, 1_209_600)));
     assert_eq!(secs("0"), Some((false, 0)));
     assert_eq!(parse_duration_units("1s500ms").unwrap().duration, Duration::from_millis(1500));
-}
-
-#[test]
-fn units_reject() {
     for bad in ["", "-", "10", "h", "1x", "1h-2m", "12:30"] {
         assert_eq!(secs(bad), None, "{bad}");
     }

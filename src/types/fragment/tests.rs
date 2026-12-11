@@ -17,15 +17,11 @@ fn sq_param() {
     );
     assert_eq!(url.base(), "https://x.googlevideo.com/videoplayback/expire/1700000000/itag/299/noclen/1?a=b");
     assert_eq!(url.expires_at(), Some(1_700_000_000), "path style");
-    assert!(url.is_fragmented(), "path style");
-}
-
-#[test]
-fn expiry() {
-    let url = FragmentUrl::with_sq_param("https://h/videoplayback?expire=1700000000&itag=140");
-    assert_eq!(url.expires_at(), Some(1_700_000_000));
     assert!(!url.is_expired(1_699_999_999));
     assert!(url.is_expired(1_700_000_000));
-    let never = FragmentUrl::with_sq_param("https://h/videoplayback?itag=140");
-    assert_eq!(never.expires_at(), None);
+    assert!(url.is_fragmented(), "path style");
+
+    let query_expiry = FragmentUrl::with_sq_param("https://h/videoplayback?expire=1700000000&itag=140");
+    assert_eq!(query_expiry.expires_at(), Some(1_700_000_000));
+    assert_eq!(FragmentUrl::with_sq_param("https://h/videoplayback?itag=140").expires_at(), None);
 }

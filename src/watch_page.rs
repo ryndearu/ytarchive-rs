@@ -5,8 +5,6 @@ use std::collections::HashSet;
 
 use bytes::Bytes;
 use serde::de::DeserializeOwned;
-#[cfg(test)]
-use serde::de::IgnoredAny;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::{Error, Result};
@@ -59,31 +57,10 @@ fn parse_assigned_json<T: DeserializeOwned>(html: &[u8], decl: &[u8]) -> Option<
     Some(T::deserialize(&mut serde_json::Deserializer::from_slice(trimmed)))
 }
 
-/// Returns the JSON object assigned by `decl` inside a `<script>`.
-#[cfg(test)]
-pub fn extract_json<'a>(html: &'a str, decl: &str) -> Option<&'a str> {
-    let decl_at = html.find(decl)?;
-    // The parser stops at the object's end, so the script's end needn't be found.
-    let trimmed = html.get(decl_at + decl.len()..)?.trim_start();
-    if !trimmed.starts_with('{') {
-        return None;
-    }
-    let mut stream = serde_json::Deserializer::from_str(trimmed).into_iter::<IgnoredAny>();
-    match stream.next() {
-        Some(Ok(IgnoredAny)) => trimmed.get(..stream.byte_offset()),
-        _ => None,
-    }
-}
-
 pub fn parse_player_response_bytes(html: &[u8]) -> Result<PlayerResponse> {
     let result = parse_assigned_json(html, PLAYER_RESPONSE_DECL.as_bytes())
         .ok_or_else(|| Error::InvalidFormat("unable to find the player response in the watch page".into()))?;
     Ok(result?)
-}
-
-#[cfg(test)]
-pub fn parse_player_response(html: &str) -> Result<PlayerResponse> {
-    parse_player_response_bytes(html.as_bytes())
 }
 
 /// Video id from the page's canonical link (used when the page came from a
@@ -94,11 +71,6 @@ pub fn video_id_from_watch_page_bytes(html: &[u8]) -> Option<String> {
     let end = rest.iter().position(|&byte| byte == b'"')?;
     let id = std::str::from_utf8(rest.get(..end)?).ok()?;
     (!id.is_empty()).then(|| id.to_string())
-}
-
-#[cfg(test)]
-pub fn video_id_from_watch_page(html: &str) -> Option<String> {
-    video_id_from_watch_page_bytes(html.as_bytes())
 }
 
 /// Watch URL of the first currently-live item on a channel's /streams tab not

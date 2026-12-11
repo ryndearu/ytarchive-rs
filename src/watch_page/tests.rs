@@ -9,30 +9,18 @@ const WATCH_HTML: &str = r#"<html><head>
 
 #[test]
 fn extracts_player_response() {
-    let player_response = parse_player_response(WATCH_HTML).unwrap();
+    let player_response = parse_player_response_bytes(WATCH_HTML.as_bytes()).unwrap();
     assert_eq!(player_response.playability_status.status, "OK");
     assert_eq!(player_response.video_details.video_id, "vid123");
     // A `};` inside a string doesn't end the object early.
     assert_eq!(player_response.video_details.short_description, "};x");
     assert!(player_response.microformat.player_microformat_renderer.live_broadcast_details.is_live_now);
     assert_eq!(player_response.streaming_data.adaptive_formats.first().unwrap().target_duration_sec, 5.0);
-    assert_eq!(extract_json(WATCH_HTML, INITIAL_DATA_DECL), Some(r#"{"x":1}"#));
-    assert_eq!(
-        extract_json(r#"<script>var ytInitialData = {"x":1};var other = {"y":2};</script>"#, INITIAL_DATA_DECL),
-        Some(r#"{"x":1}"#)
-    );
-}
+    assert_eq!(video_id_from_watch_page_bytes(WATCH_HTML.as_bytes()).as_deref(), Some("vid123"));
 
-#[test]
-fn missing_player_response() {
-    assert!(parse_player_response("<html></html>").is_err());
-    assert!(extract_json("<script>var ytInitialPlayerResponse = null;</script>", PLAYER_RESPONSE_DECL).is_none());
-}
-
-#[test]
-fn canonical_id() {
-    assert_eq!(video_id_from_watch_page(WATCH_HTML).as_deref(), Some("vid123"));
-    assert_eq!(video_id_from_watch_page("<html>"), None);
+    assert!(parse_player_response_bytes(b"<html></html>").is_err());
+    assert!(parse_player_response_bytes(b"<script>var ytInitialPlayerResponse = null;</script>").is_err());
+    assert_eq!(video_id_from_watch_page_bytes(b"<html>"), None);
 }
 
 #[derive(Clone, Copy)]
@@ -60,10 +48,6 @@ fn item_in(layout: Layout, id: &str, live: bool, members: bool) -> serde_json::V
         }}),
     };
     serde_json::json!({"richItemRenderer":{"content": content}})
-}
-
-fn item(id: &str, live: bool, members: bool) -> serde_json::Value {
-    item_in(Layout::Lockup, id, live, members)
 }
 
 fn initial_data(items: Vec<serde_json::Value>) -> YtInitialData {
@@ -99,11 +83,9 @@ fn finds_live_stream() {
             assert_eq!(newest_live_stream(data, members, skip_ids), expected, "case {case} ({layout_name})");
         }
     }
-}
 
-#[test]
-fn only_first_five_items() {
-    let mut items: Vec<_> = (0..5).map(|number| item(&number.to_string(), false, false)).collect();
-    items.push(item("late", true, false));
-    assert_eq!(newest_live_stream(&initial_data(items), MembersFilter::Any, &HashSet::new()), None);
+    // Only the first five items on /streams are checked.
+    let mut items: Vec<_> = (0..5).map(|number| item_in(Layout::Lockup, &number.to_string(), false, false)).collect();
+    items.push(item_in(Layout::Lockup, "late", true, false));
+    assert_eq!(newest_live_stream(&initial_data(items), MembersFilter::Any, &empty), None);
 }

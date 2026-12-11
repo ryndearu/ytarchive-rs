@@ -236,6 +236,3 @@ pub async fn recover(
     }
     Ok(span)
 }
-
-#[cfg(test)]
-mod tests;

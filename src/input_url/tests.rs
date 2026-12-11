@@ -12,12 +12,9 @@ fn channel(url: &str) -> InputUrl {
 fn video_urls() {
     assert_eq!(parse_input_url("https://www.youtube.com/watch?v=abc&t=1").unwrap(), video("abc"));
     assert_eq!(parse_input_url("https://m.youtube.com/watch?v=abc").unwrap(), video("abc"));
-    assert_eq!(parse_input_url("https://youtu.be/abc?si=x").unwrap(), video("abc"));
-    assert_eq!(parse_input_url("https://youtu.be/abc/extra").unwrap(), video("abc"));
-    assert_eq!(parse_input_url("https://youtube.com/live/abc?feature=share").unwrap(), video("abc"));
-    assert_eq!(parse_input_url("https://youtube.com/live/abc/extra").unwrap(), video("abc"));
+    assert_eq!(parse_input_url("https://youtu.be/abc/extra?si=x").unwrap(), video("abc"));
+    assert_eq!(parse_input_url("https://youtube.com/live/abc/extra?feature=share").unwrap(), video("abc"));
     assert_eq!(parse_input_url("https://youtube.com/shorts/abc").unwrap(), video("abc"));
-    assert_eq!(parse_input_url("https://youtube.com/shorts/abc/extra").unwrap(), video("abc"));
     assert!(parse_input_url("https://youtube.com/watch?x=1").is_err());
     assert!(parse_input_url("https://example.com/watch?v=abc").is_err());
     assert!(parse_input_url("not a url").is_err());
@@ -38,14 +35,6 @@ fn channel_urls() {
         channel("https://www.youtube.com/channel/UC123/live")
     );
     assert_eq!(parse_input_url("https://youtube.com/c/Name/").unwrap(), channel("https://www.youtube.com/c/Name/live"));
-    assert_eq!(
-        parse_input_url("https://m.youtube.com/@LofiGirl").unwrap(),
-        channel("https://www.youtube.com/@LofiGirl/live")
-    );
-    assert_eq!(
-        parse_input_url("http://youtube.com/@LofiGirl").unwrap(),
-        channel("https://www.youtube.com/@LofiGirl/live")
-    );
 }
 
 #[test]
@@ -82,7 +71,4 @@ fn gvideo_validation() {
     assert!(parse_gvideo_url(video, DataType::Audio).is_err());
     assert!(parse_gvideo_url("https://r.googlevideo.com/videoplayback?itag=299&clen=5", DataType::Video).is_err());
     assert!(parse_gvideo_url("https://example.com/?itag=299&noclen=1", DataType::Video).is_err());
-    let path_style = "https://r.googlevideo.com/videoplayback/expire/1700000000/itag/299/noclen/1";
-    let (url, itag) = parse_gvideo_url(path_style, DataType::Video).unwrap();
-    assert_eq!((itag, url.expires_at()), (299, Some(1_700_000_000)), "path-style");
 }

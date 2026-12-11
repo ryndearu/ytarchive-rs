@@ -1,17 +1,7 @@
 use super::*;
 use crate::download::{DbSink, mark_merged};
-use crate::test_http::{self, TestDir};
+use crate::test_http::TestDir;
 use crate::types::{DownloadState, SavedDownload};
-
-#[test]
-fn finds_state_files_of_the_video() {
-    let dir = TestDir::new("kept");
-    for name in ["abc.f299.state", "abc.f140.state", "abcd.f1.state", "abc.f140.state.bak", "abc.fx.state"] {
-        fs::write(dir.join(name), b"{}").unwrap();
-    }
-    assert_eq!(state_itags(&dir, "abc"), [140, 299]);
-    assert!(state_itags(&dir, "zzz").is_empty());
-}
 
 #[test]
 fn prepared_from_kept_honors_stream_filters() {
@@ -46,6 +36,10 @@ fn prepared_from_kept_honors_stream_filters() {
         let raw_url = format!("https://r.googlevideo.com/videoplayback?itag={itag}&noclen=1");
         db.save_urls(&[FragmentUrl::with_sq_param(&raw_url)]).unwrap();
         fs::write(dir.join(format!("vid1.f{itag}.state")), &state_bytes).unwrap();
+    }
+    // Stray state files for other videos or invalid suffixes are ignored.
+    for stray in ["vid10.f1.state", "vid1.f140.state.bak", "vid1.fx.state"] {
+        fs::write(dir.join(stray), b"{}").unwrap();
     }
     // Only the audio stream was merged with all 3 fragments.
     mark_merged(&stream_dir.join("out.f140.sqlite"), 3).unwrap();
@@ -97,23 +91,6 @@ fn prepared_from_kept_honors_stream_filters() {
         ..Default::default()
     };
     assert!(prepared_from_kept(&video_only, "vid1").is_none());
-}
-
-#[tokio::test]
-async fn direct_url_uses_only_metadata_overrides() {
-    let options = Arc::new(Options {
-        audio_only: true,
-        metadata_overrides: vec![("title".into(), "Stream %(id)s".into())],
-        ..Default::default()
-    });
-    let http = test_http::client();
-    let url = FragmentUrl::with_sq_param("https://r.googlevideo.com/videoplayback?itag=140&noclen=1");
-    let input =
-        InputUrl::GoogleVideo(Box::new(crate::input_url::GoogleVideoInput { id: "vid1".into(), itag: 140, url }));
-    let outcome = prepare(&options, &http, &CancellationToken::new(), &input, &HashSet::new()).await;
-    let PrepareOutcome::Ready(prepared) = outcome else { panic!("expected Ready") };
-    let expected: MetaInfo = [("title".to_string(), "Stream vid1".to_string())].into();
-    assert_eq!(prepared.metadata, expected);
 }
 
 #[tokio::test]

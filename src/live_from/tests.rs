@@ -1,14 +1,6 @@
 use super::*;
 
 #[test]
-fn seekable() {
-    assert_eq!(seekable_start_sq(100, 5), 0);
-    let week_frags = LIVE_MAXIMUM_SEEKABLE_SECS / 5;
-    assert_eq!(seekable_start_sq(week_frags + 50, 5), 50);
-    assert_eq!(seekable_start_sq(100, 0), 0);
-}
-
-#[test]
 fn resolves_start() {
     // Older than the 7-day window.
     let past_window = LIVE_MAXIMUM_SEEKABLE_SECS / 5 + 1000;

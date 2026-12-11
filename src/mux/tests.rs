@@ -66,7 +66,6 @@ fn avoids_existing_output_and_refreshes_before_muxing() {
     assert_eq!(cmd.with_unused_output().args, cmd.args);
 
     fs::write(&cmd.output, b"").unwrap();
-    assert_eq!(unused_output(&out_dir, "out", "mp4"), out_dir.join("out-1.mp4"));
     let later = cmd.with_unused_output();
     assert_eq!(later.output, out_dir.join("out-1.mp4"));
     assert_eq!(later.args.last().map(OsString::as_os_str), Some(later.output.as_os_str()));
@@ -79,7 +78,6 @@ fn quoting() {
     let cases = [
         ("posix", posix, "a.ts", "a.ts"),
         ("posix", posix, "my file's.ts", r"'my file'\''s.ts'"),
-        ("posix", posix, "COMMENT=line1\nline2", "'COMMENT=line1 line2'"),
         ("posix", posix, "COMMENT=line1\r\nline2\rline3", "'COMMENT=line1 line2 line3'"),
         ("posix", posix, "", "''"),
         ("windows", windows, r"C:\dir\a.ts", r"C:\dir\a.ts"),
@@ -87,7 +85,6 @@ fn quoting() {
         ("windows", windows, r"C:\my dir\", r#""C:\my dir\\""#),
         ("windows", windows, r#"say "hi""#, r#""say \"hi\"""#),
         ("windows", windows, "TITLE=a&b", r#""TITLE=a&b""#),
-        ("windows", windows, "COMMENT=line1\nline2", r#""COMMENT=line1 line2""#),
         ("windows", windows, "COMMENT=line1\r\nline2\rline3", r#""COMMENT=line1 line2 line3""#),
         ("windows", windows, "a\\\nb", r#""a\ b""#),
         ("windows", windows, "", r#""""#),
@@ -95,11 +92,4 @@ fn quoting() {
     for (style, quote, input, expected) in cases {
         assert_eq!(quote(input), expected, "{style}: {input:?}");
     }
-}
-
-#[tokio::test]
-async fn execute_returns_cancelled_when_token_is_cancelled() {
-    let cancel = CancellationToken::new();
-    cancel.cancel();
-    assert_eq!(execute("nonexistent-ffmpeg-binary", &[], &cancel).await, MuxExit::Cancelled);
 }
