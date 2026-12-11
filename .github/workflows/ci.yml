@@ -55,11 +55,17 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         id: cache
-      # Updating the crates.io index takes 12s on Windows. An exact cache hit
-      # already has every crate, so the steps below run offline; otherwise
-      # this fetches once.
+      # Updating the crates.io index takes 12s on Windows, and rust-cache
+      # leaves the index out. With both caches matching Cargo.lock, every
+      # crate and its index entry is on disk, so the steps below run offline;
+      # otherwise this fetches once. After rust-cache, so its save runs first.
+      - uses: actions/cache@v6
+        id: index
+        with:
+          path: ~/.cargo/registry/index
+          key: cargo-index-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Fetch dependencies
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: steps.cache.outputs.cache-hit != 'true' || steps.index.outputs.cache-hit != 'true'
         run: cargo fetch --locked
       - name: Format
         if: runner.os == 'Linux'
