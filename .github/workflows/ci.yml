@@ -55,5 +55,4 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test
-        # Network tests are #[ignore]d and don't run here.
         run: cargo test --locked

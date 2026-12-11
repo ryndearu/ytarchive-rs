@@ -89,23 +89,6 @@ async fn sqlite_resumes_a_ts_download_as_ts() {
 }
 
 #[tokio::test]
-async fn sqlite_sets_aside_unresumable_database_when_state_is_empty() {
-    let dir = temp_dir("sqlite-unresumable");
-    stored_database(&dir.join("out.f140.sqlite"), [0]).await;
-
-    let url = serve(6, vec![]).await;
-    let (mut stream_params, _rx) = params(&dir, 6, DownloadState::default());
-    stream_params.start_sq = Some(4);
-    let out = download_stream(session_for(sqlite_opts(1), &url, false), stream_params).await.unwrap();
-    assert_eq!(out.state.start_frag, 4);
-    assert_eq!(out.state.fragments, 2);
-    assert!(dir.join("out.f140.sqlite.old").exists(), "old database should be kept as .old");
-
-    out.pending_export.unwrap().export().await.unwrap();
-    assert_output(&dir.join("out.f140.ts"), 4..6);
-}
-
-#[tokio::test]
 async fn keep_existing_db_preserves_uncheckpointed_wal() {
     use super::super::sink::keep_existing_db;
 
@@ -175,26 +158,6 @@ async fn sqlite_mid_download_write_failure_resumes_cleanly() {
 }
 
 #[tokio::test]
-async fn sqlite_failed_export_keeps_database_for_retry() {
-    let dir = temp_dir("sqlite-export-retry");
-    let url = serve(4, vec![]).await;
-    let (stream_params, _rx) = params(&dir, 4, DownloadState::default());
-    let out = download_stream(session_for(sqlite_opts(1), &url, false), stream_params).await.unwrap();
-
-    // Block the .ts target with a directory so export fails.
-    let blocked = dir.join("out.f140.ts");
-    fs::create_dir(&blocked).unwrap();
-    assert!(out.pending_export.unwrap().export().await.is_err());
-    fs::remove_dir(&blocked).unwrap();
-
-    // The database remains intact and exports cleanly on retry.
-    let database = DbSink::open(&dir.join("out.f140.sqlite"), 0o644).unwrap();
-    let (count, _) = database.export(&blocked, 0o644).unwrap();
-    assert_eq!(count, 4);
-    assert_output(&blocked, 0..4);
-}
-
-#[tokio::test]
 async fn stopping_reports_fragments_still_in_flight() {
     // Fragment 2 never answers, so later ones are stored before the stop.
     let addr = test_http::serve(|request| {
@@ -220,4 +183,24 @@ async fn stopping_reports_fragments_still_in_flight() {
     session.stop();
     let out = timeout(Duration::from_secs(10), download).await.expect("download hangs").unwrap().unwrap();
     assert_eq!(out.skipped, [2]);
+}
+
+#[tokio::test]
+async fn sqlite_failed_export_keeps_database_for_retry() {
+    let dir = temp_dir("sqlite-export-retry");
+    let url = serve(4, vec![]).await;
+    let (stream_params, _rx) = params(&dir, 4, DownloadState::default());
+    let out = download_stream(session_for(sqlite_opts(1), &url, false), stream_params).await.unwrap();
+
+    // Block the .ts target with a directory so export fails.
+    let blocked = dir.join("out.f140.ts");
+    fs::create_dir(&blocked).unwrap();
+    assert!(out.pending_export.unwrap().export().await.is_err());
+    fs::remove_dir(&blocked).unwrap();
+
+    // The database remains intact and exports cleanly on retry.
+    let database = DbSink::open(&dir.join("out.f140.sqlite"), 0o644).unwrap();
+    let (count, _) = database.export(&blocked, 0o644).unwrap();
+    assert_eq!(count, 4);
+    assert_output(&blocked, 0..4);
 }

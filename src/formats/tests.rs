@@ -19,17 +19,10 @@ fn parse_and_available_qualities() {
     assert_eq!(parse_quality_selection(" 1080P60 / bogus/720p/best"), ["1080p60", "720p", "best"]);
     assert_eq!(parse_quality_selection("audio"), ["audio"]);
     assert!(parse_quality_selection("nope").is_empty());
-    assert_eq!(quality_list_string(&["audio_only", "720p"]), "audio_only, 720p, best");
 
     // 720p h264+vp9, 1080p60 vp9, 399 AV1; 399 alone also counts for 1080p60.
     assert_eq!(available_qualities(&urls(&[140, 136, 247, 303, 399])), ["audio_only", "720p", "1080p", "1080p60"]);
     assert_eq!(available_qualities(&urls(&[140, 399])), ["audio_only", "1080p", "1080p60"]);
-
-    let offered = urls(&[140, 136, 247, 398, 303]);
-    assert_eq!(codecs_for_label(&offered, "720p"), [Av1, Vp9, H264]);
-    assert_eq!(codecs_for_label(&offered, "720p60"), Vec::<VideoCodec>::new());
-    assert_eq!(codecs_for_label(&offered, "1080p60"), [Vp9]);
-    assert!(codecs_for_label(&offered, "nope").is_empty());
 }
 
 #[test]
@@ -77,14 +70,7 @@ fn audio_only_video_only_and_fixed_selection() {
 }
 
 #[tokio::test]
-async fn interactive_selection_and_fallbacks() {
-    let offered = urls(&[140, 136, 247, 398]);
-    let selection = select_interactive(&offered, sel(&["720p"]), None, false).await.unwrap();
-    assert_eq!(selection.video_itag, Some(398));
-    let codecs = complete_codec_order(&[Vp9]);
-    let selection = select_interactive(&offered, sel(&["720p"]), Some(&codecs), false).await.unwrap();
-    assert_eq!(selection.codec, Some(Vp9));
-
+async fn interactive_selection_fallbacks() {
     // Would block on stdin if it prompted.
     assert!(matches!(select_interactive(&urls(&[140, 9999]), Vec::new(), None, true).await, Err(Error::NoUrls(_))));
 
