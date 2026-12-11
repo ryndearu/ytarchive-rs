@@ -28,17 +28,21 @@ on:
 permissions:
   contents: read
 
-# A newer push replaces the running check.
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   CARGO_TERM_COLOR: always
+  # Debug info is most of the cached target folder (Windows restores it
+  # 10s faster without); a failing test still shows its panic message.
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
   test:
-    name: test (${{ matrix.os }})
+    # Force pushes here only refold commits already checked.
+    if: github.event_name != 'push' || !github.event.forced
+    # A newer push replaces the running check. Set on the job so a skipped
+    # force push doesn't cancel it.
+    concurrency:
+      group: ci-${{ github.ref }}-${{ matrix.os }}
+      cancel-in-progress: true
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -50,9 +54,17 @@ jobs:
       - name: Install Rust (version and components from rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        id: cache
+      # Updating the crates.io index takes 12s on Windows. An exact cache hit
+      # already has every crate, so the steps below run offline; otherwise
+      # this fetches once.
+      - name: Fetch dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: cargo fetch --locked
       - name: Format
+        if: runner.os == 'Linux'
         run: cargo fmt --check
       - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: cargo clippy --all-targets --locked --offline -- -D warnings
       - name: Test
-        run: cargo test --locked
+        run: cargo test --locked --offline
