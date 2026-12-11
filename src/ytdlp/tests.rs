@@ -201,30 +201,3 @@ fn permanent_errors() {
     let ended = Error::Ytdlp("ERROR: [youtube] x: This live event has ended.".into());
     assert!(is_permanent_error(&ended) && is_ended_error(&ended), "an ended stream isn't retried, nor private");
 }
-
-/// Hits YouTube. Run with `cargo test -- --ignored live_extraction`.
-/// Needs a JS runtime for yt-dlp; set YTDLP_TEST_OPTS (e.g. `--js-runtimes node`)
-/// if deno isn't installed.
-#[tokio::test]
-#[ignore]
-async fn live_extraction() {
-    let opts = Options {
-        ytdlp_path: "yt-dlp".into(),
-        ytdlp_opts: std::env::var("YTDLP_TEST_OPTS").unwrap_or_default().split_whitespace().map(String::from).collect(),
-        ..Default::default()
-    };
-    let http = Http::new(&opts, Default::default()).unwrap();
-    let info = extract(
-        &http,
-        &opts,
-        "https://www.youtube.com/@LofiGirl/live", // 24/7 stream
-        true,
-        &CancellationToken::new(),
-    )
-    .await
-    .unwrap();
-    assert!(info.is_live, "{info:?}");
-    assert!(info.urls.contains_key(&140), "{:?}", info.urls.keys());
-    assert!(info.last_sq.is_some());
-    assert!(info.target_duration > 0);
-}

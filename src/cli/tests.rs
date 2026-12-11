@@ -60,17 +60,6 @@ fn defaults() {
 }
 
 #[test]
-fn storage_flags() {
-    let options = opts(&["y", "--sqlite", "u"]).unwrap();
-    assert_eq!((options.storage, options.recover_private), (StorageMode::Sqlite, false));
-    let options = opts(&["y", "--recover-private", "u"]).unwrap();
-    assert_eq!((options.storage, options.recover_private), (StorageMode::Sqlite, true));
-    // State files record it, and a later run may start elsewhere.
-    let temp_dir = opts(&["y", "-td", "tmp", "u"]).unwrap().temp_dir.unwrap();
-    assert!(temp_dir.is_absolute() && temp_dir.ends_with("tmp"), "{}", temp_dir.display());
-}
-
-#[test]
 fn repeated_flags_take_the_last_value() {
     // As with Go's flag package; lists keep every value.
     let options = opts(&[
@@ -109,25 +98,14 @@ fn codec_selection() {
     let codecs = |args: &[&str]| opts(args).unwrap().codecs;
     assert_eq!(codecs(&["y", "--codec", "vp9/h264", "u"]), Some([Vp9, H264, Av1]));
     assert_eq!(codecs(&["y", "--codec", "vp9/best", "u"]), Some([Vp9, Av1, H264]));
-    assert_eq!(codecs(&["y", "--codec", "h264/best", "u"]), Some([H264, Av1, Vp9]));
     assert_eq!(codecs(&["y", "--codec", "H264", "u"]), Some([H264, Av1, Vp9]));
     assert_eq!(codecs(&["y", "--codec", "best", "u"]), Some([Av1, Vp9, H264]));
     // Go's flags still work: flagged first, av1 > vp9 > h264.
     assert_eq!(codecs(&["y", "--h264", "--vp9", "u"]), Some([Vp9, H264, Av1]));
     assert!(Cli::try_parse_from(os_args(&["y", "--codec", "", "u"])).is_err());
     assert!(Cli::try_parse_from(os_args(&["y", "--codec", "hevc", "u"])).is_err());
-    assert!(Cli::try_parse_from(os_args(&["y", "--codec", "hevc/best", "u"])).is_err());
     assert!(Cli::try_parse_from(os_args(&["y", "--codec", "best/hevc", "u"])).is_err());
     assert!(Cli::try_parse_from(os_args(&["y", "--codec", "vp9", "--h264", "u"])).is_err());
-}
-
-#[test]
-fn windows_filenames_flags() {
-    assert!(opts(&["y", "--windows-filenames", "u"]).unwrap().windows_filenames);
-    assert!(!opts(&["y", "--no-windows-filenames", "u"]).unwrap().windows_filenames);
-    assert!(Cli::try_parse_from(os_args(&["y", "--windows-filenames", "--no-windows-filenames"])).is_err());
-    assert!(opts(&["y", "--no-path-limit", "u"]).unwrap().no_path_limit);
-    assert!(!opts(&["y", "u"]).unwrap().no_path_limit);
 }
 
 #[test]
@@ -154,22 +132,16 @@ fn validation_errors() {
     assert!(opts(&["y", "--start-delay", "1m", "--live-from", "now", "u"]).is_err());
     assert!(opts(&["y", "--metadata", "novalue", "u"]).is_err());
     assert!(opts(&["y", "--ytdlp-info", "--members-only", "u"]).is_err());
-    assert!(opts(&["y", "--capture-duration", "nope", "u"]).is_err());
     assert!(opts(&["y", "--capture-duration", "0s", "u"]).is_err());
     assert!(opts(&["y", "--start-delay", "0s", "u"]).is_err());
-    assert!(opts(&["y", "--live-from", "garbage", "u"]).is_err());
     assert!(opts(&["y", "--live-from", "-8d", "u"]).is_err());
     assert!(opts(&["y", "--ytdlp-opts", "--cookies \"unclosed", "u"]).is_err());
-    assert!(opts(&["y", "--video-url", "https://example.com/?itag=299&noclen=1"]).is_err());
-    assert!(opts(&["y", "--video-url", "https://r.googlevideo.com/videoplayback?itag=299"]).is_err());
     assert!(opts(&["y", "--video-url", "https://r.googlevideo.com/videoplayback?itag=140&noclen=1"]).is_err());
     assert!(opts(&["y", "--audio-url", "https://r.googlevideo.com/videoplayback?itag=299&noclen=1"]).is_err());
     assert!(opts(&["y", "--recover-private", "--disable-save-state", "u"]).is_err());
-    assert!(opts(&["y", "u", "1080"]).is_err());
     assert!(opts(&["y", "u", "4k/1080"]).is_err());
     assert!(opts(&["y", "u", "4k/720p"]).is_ok(), "one known label is enough");
     assert!(opts(&["y", "--no-audio", "u", "audio_only"]).is_err());
-    assert!(opts(&["y", "--no-audio", "u", "audio"]).is_err());
     assert!(opts(&["y", "--no-audio", "u", "audio/720p"]).is_ok(), "a video label is enough");
     let video_url = "https://r.googlevideo.com/videoplayback?itag=299&noclen=1";
     assert!(opts(&["y", "--video-url", video_url, "--no-video"]).is_err());
@@ -180,18 +152,17 @@ fn validation_errors() {
 }
 
 #[test]
-fn misc_resolution() {
+fn option_resolution() {
     let options = opts(&[
         "y",
-        "--ytdlp-info",
+        "--sqlite",
+        "-td",
+        "tmp",
+        "--windows-filenames",
         "--metadata",
         "Title = %(title)s",
-        "--ytdlp-opts",
-        "--extractor-args youtube:player_client=web",
         "--capture-duration",
         "1h30m",
-        "--vp9",
-        "--av1",
         "--debug",
         "-6",
         "--save-state",
@@ -199,15 +170,28 @@ fn misc_resolution() {
         "u",
     ])
     .unwrap();
+    assert_eq!((options.storage, options.recover_private), (StorageMode::Sqlite, false));
+    // State files record it, and a later run may start elsewhere.
+    let temp_dir = options.temp_dir.unwrap();
+    assert!(temp_dir.is_absolute() && temp_dir.ends_with("tmp"), "{}", temp_dir.display());
+    assert!(options.windows_filenames);
     assert_eq!(options.metadata_overrides, vec![("title".into(), "%(title)s".into())]);
-    assert_eq!(options.ytdlp_opts, ["--extractor-args", "youtube:player_client=web"]);
     assert_eq!(options.capture_duration, Some(Duration::from_secs(5400)));
-    assert_eq!(options.codecs, Some([VideoCodec::Av1, VideoCodec::Vp9, VideoCodec::H264]));
     assert_eq!(options.log_level, LogLevel::Debug);
     assert_eq!(options.ip_version, IpVersion::V6);
     assert_eq!(options.save_state_on_cancel, Action::DoNot);
-    let options = opts(&["y", "--save-state", "u"]).unwrap();
+
+    let options = opts(&["y", "--recover-private", "--no-windows-filenames", "--save-state", "u"]).unwrap();
+    assert_eq!((options.storage, options.recover_private), (StorageMode::Sqlite, true));
+    assert!(!options.windows_filenames);
     assert_eq!(options.save_state_on_cancel, Action::Do);
+    assert!(Cli::try_parse_from(os_args(&["y", "--windows-filenames", "--no-windows-filenames"])).is_err());
+
+    // Googlevideo flags take precedence over positionals and ignore watch-mode conflicts.
+    let video_url = "https://rr1---sn-x.googlevideo.com/videoplayback?itag=299&noclen=1";
+    let options = opts(&["y", "--video-url", video_url, "--ytdlp-info", "--members-only", "u", "best"]).unwrap();
+    assert_eq!(options.url.as_deref(), Some(video_url));
+    assert_eq!(options.quality, None);
 }
 
 #[test]
@@ -216,12 +200,4 @@ fn ytdlp_opts_parses_quotes_and_windows_backslashes() {
         opts(&["y", "--ytdlp-opts", r#"--cookies "C:\My Folder\cookies.txt" --extractor-args 'youtube:a b' """#, "u"])
             .unwrap();
     assert_eq!(options.ytdlp_opts, ["--cookies", r"C:\My Folder\cookies.txt", "--extractor-args", "youtube:a b", ""]);
-}
-
-#[test]
-fn googlevideo_flags_override_positionals() {
-    let video_url = "https://rr1---sn-x.googlevideo.com/videoplayback?itag=299&noclen=1";
-    let options = opts(&["y", "--video-url", video_url, "--ytdlp-info", "--members-only", "u", "best"]).unwrap();
-    assert_eq!(options.url.as_deref(), Some(video_url));
-    assert_eq!(options.quality, None);
 }

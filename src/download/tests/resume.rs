@@ -8,14 +8,28 @@ use crate::types::StorageMode;
 
 #[tokio::test]
 async fn keeps_data_that_has_no_usable_state() {
-    let url = serve(3, vec![]).await;
-    let dir = temp_dir("keep-old");
-    fs::write(dir.join("out.f140.ts"), b"earlier download").unwrap();
-    let (stream_params, _receiver) = params(&dir, 3, DownloadState::default());
-    let out = download_stream(session_for(opts(2, false), &url, false), stream_params).await.unwrap();
+    for storage in [StorageMode::DirectTs, StorageMode::Sqlite] {
+        let dir = temp_dir(&format!("keep-old-{storage:?}"));
+        let url = serve(6, vec![]).await;
+        if storage == StorageMode::Sqlite {
+            stored_database(&dir.join("out.f140.sqlite"), [0]).await;
+        } else {
+            fs::write(dir.join("out.f140.ts"), b"earlier download").unwrap();
+        }
+        let (mut stream_params, _receiver) = params(&dir, 6, DownloadState::default());
+        stream_params.start_sq = Some(4);
+        let options = if storage == StorageMode::Sqlite { sqlite_opts(1) } else { opts(2, false) };
+        let out = download_stream(session_for(options, &url, false), stream_params).await.unwrap();
 
-    assert_eq!(out.state.fragments, 3);
-    assert_eq!(fs::read(dir.join("out.f140.ts.old")).unwrap(), b"earlier download");
+        assert_eq!((out.state.start_frag, out.state.fragments), (4, 2), "{storage:?}");
+        if storage == StorageMode::Sqlite {
+            assert!(dir.join("out.f140.sqlite.old").exists(), "old database should be kept as .old");
+            out.pending_export.unwrap().export().await.unwrap();
+        } else {
+            assert_eq!(fs::read(dir.join("out.f140.ts.old")).unwrap(), b"earlier download");
+        }
+        assert_output(&dir.join("out.f140.ts"), 4..6);
+    }
 }
 
 #[tokio::test]
@@ -39,8 +53,10 @@ async fn aborts_when_unresumable_data_cannot_be_moved_aside() {
 
         let options = Options { storage, ..opts(1, storage == StorageMode::Sqlite) };
         let (stream_params, _receiver) = params(&dir, 6, DownloadState::default());
-        let err = download_stream(session_for(options, UNREACHABLE, false), stream_params).await.unwrap_err();
+        let session = session_for(options, UNREACHABLE, false);
+        let err = download_stream(session.clone(), stream_params).await.unwrap_err();
         assert!(matches!(err, Error::OpenStorage(_)), "{storage:?}: {err}");
+        assert!(session.is_stopping(), "{storage:?}");
         assert_eq!(fs::read(&data_file).unwrap(), before, "{storage:?}");
     }
 }

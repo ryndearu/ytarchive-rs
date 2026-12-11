@@ -38,21 +38,6 @@ async fn retry_that_recovered_nothing_skips_export_and_mux() {
     }
 }
 
-/// Ctrl-C with "keep the files" while fragments can still be recovered
-/// moves the files but keeps the database and state for a retry.
-#[tokio::test]
-async fn cancel_keeping_files_keeps_what_a_retry_needs() {
-    let (_dir, plan, state_file) = downloaded("cancel-keep-retry");
-    fs::write(plan.temp(".f140.sqlite"), b"database").unwrap();
-    let opts = Options { merge_on_cancel: Action::DoNot, save_files_on_cancel: Action::Do, ..Default::default() };
-    let mut finish = finish_of(&opts, &plan, &state_file);
-    finish.keep_for_retry = Some(u64::MAX);
-
-    assert_eq!(finish.on_cancel().await, Some(2));
-    assert!(plan.final_path(".f140.ts").exists());
-    assert!(plan.temp(".f140.sqlite").exists() && state_file.exists());
-}
-
 /// A signal after the download ended but before merging: the `.ts` just
 /// exported from the database is deleted, and the rest stays for a resume.
 #[tokio::test]

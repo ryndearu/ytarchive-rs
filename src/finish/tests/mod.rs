@@ -59,20 +59,29 @@ fn finish_of<'a>(opts: &'a Options, plan: &'a OutputPlan, state_file: &Path) -> 
 }
 
 /// Ctrl-C with "keep the files": the downloaded data and thumbnail move
-/// to the final folder, a file that was never created is skipped, and
-/// the temp folder and state file are removed.
+/// to the final folder, a file that was never created is skipped, and the
+/// temp folder and state file stay only when kept for a retry.
 #[tokio::test]
 async fn cancel_keeping_files_moves_them_and_cleans_up() {
-    let (_dir, plan, state_file) = downloaded("cancel");
-    let opts = Options { merge_on_cancel: Action::DoNot, save_files_on_cancel: Action::Do, ..Default::default() };
-    let mut finish = finish_of(&opts, &plan, &state_file);
+    for keep_for_retry in [None, Some(u64::MAX)] {
+        let name = format!("cancel-keep-{}", keep_for_retry.is_some());
+        let (_dir, plan, state_file) = downloaded(&name);
+        if keep_for_retry.is_some() {
+            fs::write(plan.temp(".f140.sqlite"), b"database").unwrap();
+        }
+        let opts = Options { merge_on_cancel: Action::DoNot, save_files_on_cancel: Action::Do, ..Default::default() };
+        let mut finish = finish_of(&opts, &plan, &state_file);
+        finish.keep_for_retry = keep_for_retry;
 
-    assert_eq!(finish.on_cancel().await, Some(2));
-    assert_eq!(fs::read(plan.final_path(".f140.ts")).unwrap(), b"audio");
-    assert_eq!(fs::read(plan.final_path(".jpg")).unwrap(), b"thumbnail");
-    assert!(!plan.final_path(".f299.ts").exists());
-    assert!(!plan.temp_dir.exists());
-    assert!(!state_file.exists());
+        assert_eq!(finish.on_cancel().await, Some(2), "{name}");
+        assert_eq!(fs::read(plan.final_path(".f140.ts")).unwrap(), b"audio", "{name}");
+        assert_eq!(fs::read(plan.final_path(".jpg")).unwrap(), b"thumbnail", "{name}");
+        assert!(!plan.final_path(".f299.ts").exists(), "{name}");
+        let kept = keep_for_retry.is_some();
+        assert_eq!(plan.temp_dir.exists(), kept, "{name}");
+        assert_eq!(state_file.exists(), kept, "{name}");
+        assert_eq!(plan.temp(".f140.sqlite").exists(), kept, "{name}");
+    }
 }
 
 /// A storage error after data was stored leaves the data and its state
@@ -137,22 +146,6 @@ async fn cancel_discard_skips_pending_sqlite_export() {
     assert!(!plan.final_path(".f140.ts").exists());
     assert!(!plan.temp_dir.exists());
     assert!(!state_file.exists());
-}
-
-#[tokio::test]
-async fn terminate_keeps_temp_files_and_state_files() {
-    let (_dir, plan, state_file) = downloaded("terminate");
-    let pending = PendingExport::for_test(&plan.temp(".f140.sqlite"), plan.temp(".f140.ts.exported")).await;
-    let opts = Options::default();
-    let mut finish = finish_of(&opts, &plan, &state_file);
-    finish.pending_exports.push(pending);
-
-    assert_eq!(finish.on_terminate(), 143);
-    assert!(plan.temp_dir.exists());
-    assert_eq!(fs::read(plan.temp(".f140.ts")).unwrap(), b"audio");
-    assert!(state_file.exists());
-    assert!(!plan.temp(".f140.ts.exported").exists());
-    assert!(!plan.final_path(".f140.ts").exists());
 }
 
 #[tokio::test]
@@ -258,4 +251,20 @@ async fn failed_mux_after_moving_counts_as_saved() {
         assert_eq!(fs::read(plan.final_path(".f140.ts")).unwrap(), b"audio", "{name}");
         assert_eq!(state_file.exists(), keep_for_retry.is_some(), "{name}: state kept only for a retry");
     }
+}
+
+#[tokio::test]
+async fn terminate_keeps_temp_files_and_state_files() {
+    let (_dir, plan, state_file) = downloaded("terminate");
+    let pending = PendingExport::for_test(&plan.temp(".f140.sqlite"), plan.temp(".f140.ts.exported")).await;
+    let opts = Options::default();
+    let mut finish = finish_of(&opts, &plan, &state_file);
+    finish.pending_exports.push(pending);
+
+    assert_eq!(finish.on_terminate(), 143);
+    assert!(plan.temp_dir.exists());
+    assert_eq!(fs::read(plan.temp(".f140.ts")).unwrap(), b"audio");
+    assert!(state_file.exists());
+    assert!(!plan.temp(".f140.ts.exported").exists());
+    assert!(!plan.final_path(".f140.ts").exists());
 }

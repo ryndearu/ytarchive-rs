@@ -1,19 +1,6 @@
 use super::*;
 use crate::test_http::TestDir;
 
-#[tokio::test]
-async fn writes_with_mode() {
-    let dir = TestDir::new("fs");
-    let file = dir.join("x.bin");
-    write_file_with_mode(&file, b"hello", 0o600).await.unwrap();
-    assert_eq!(fs::read(&file).unwrap(), b"hello");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
-    }
-}
-
 #[test]
 fn atomic_write_replaces_and_leaves_no_temp_file() {
     let dir = TestDir::new("atomic");

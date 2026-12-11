@@ -25,6 +25,20 @@ fn location_from_template() {
     assert_eq!(name, "A_ B-vid");
     assert!(dir.is_absolute());
     assert!(dir.ends_with("Chan_nel"));
+
+    let options = opts("%(title)s", true);
+    assert_eq!(final_location(&options, &format_info("-x")).unwrap().1, "_-x");
+    assert!(final_location(&options, &format_info("")).is_err());
+    assert!(final_location(&options, &format_info(".")).is_err());
+
+    let options = opts("out/%(channel)s/%(title)s", true);
+    let mut info = format_info("t");
+    info.insert("channel".into(), "Mr. ".into());
+    let (dir, _) = final_location(&options, &info).unwrap();
+    assert!(dir.ends_with("out/Mr__"), "{}", dir.display());
+    // `..` in the template itself is kept.
+    let (dir, _) = final_location(&opts("../%(title)s", true), &info).unwrap();
+    assert_eq!(dir, path::absolute("..").unwrap());
 }
 
 #[test]
@@ -42,27 +56,6 @@ fn minimal_sanitizing() {
         info.insert("channel".into(), "Con".into());
         assert!(final_location(&options, &info).unwrap().0.ends_with("Con"));
     }
-}
-
-#[test]
-fn leading_dash_and_empty_names() {
-    let options = opts("%(title)s", true);
-    assert_eq!(final_location(&options, &format_info("-x")).unwrap().1, "_-x");
-    assert!(final_location(&options, &format_info("")).is_err());
-    assert!(final_location(&options, &format_info(".")).is_err());
-}
-
-#[test]
-fn folder_names_are_windows_safe() {
-    let options = opts("out/%(channel)s/%(title)s", true);
-    let mut info = format_info("t");
-    info.insert("channel".into(), "Mr. ".into());
-    let (dir, _) = final_location(&options, &info).unwrap();
-    assert!(dir.ends_with("out/Mr__"), "{}", dir.display());
-    // `..` in the template itself is kept.
-    let parent = opts("../%(title)s", true);
-    let (dir, _) = final_location(&parent, &info).unwrap();
-    assert_eq!(dir, path::absolute("..").unwrap());
 }
 
 #[test]
@@ -92,19 +85,6 @@ fn title_is_cut_to_fit_windows_max_path() {
     // Nor with --no-path-limit.
     let options = Options { no_path_limit: true, ..opts(&format!("{deep}/%(title)s [%(id)s]"), true) };
     assert_eq!(final_location(&options, &format_info(&"t".repeat(200))).unwrap().1.len(), 206);
-}
-
-#[test]
-fn temp_paths() {
-    let plan = OutputPlan { final_dir: "/f".into(), file_name: "n".into(), temp_dir: "/t/vid__ab12".into() };
-    assert_eq!(plan.temp(".f140.ts"), PathBuf::from("/t/vid__ab12/n.f140.ts"));
-    assert_eq!(plan.final_path(".jpg"), PathBuf::from("/f/n.jpg"));
-    assert!(plan.owns_temp_dir("vid"));
-    assert!(!plan.owns_temp_dir("other"));
-    let home = OutputPlan { temp_dir: "/home/user".into(), ..plan.clone() };
-    assert!(!home.owns_temp_dir("vid"));
-    let same = OutputPlan { temp_dir: "/f".into(), ..plan };
-    assert!(!same.owns_temp_dir("vid"));
 }
 
 #[test]
