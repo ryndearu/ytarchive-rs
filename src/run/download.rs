@@ -9,7 +9,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::start::{live_from_start, select_streams};
+use super::{live_from_start, select_streams};
 use crate::download::{MEMORY_LIMIT, PendingExport, StreamParams, db_path, download_stream};
 use crate::error::Error;
 use crate::finish::{Finish, Moved};

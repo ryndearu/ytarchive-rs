@@ -1,4 +1,6 @@
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path;
 
 use super::*;
@@ -141,8 +143,6 @@ fn state_paths_and_loading() {
 #[cfg(unix)]
 #[test]
 fn ensure_dir_sets_mode_on_newly_created_parents() {
-    use std::os::unix::fs::PermissionsExt;
-
     let base = TestDir::new("ensure-dir");
     fs::set_permissions(&base, fs::Permissions::from_mode(0o755)).unwrap();
 

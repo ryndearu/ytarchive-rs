@@ -16,13 +16,13 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
+use crate::console::{explain, get_user_input};
 use crate::download::{KeptStream, read_kept, read_state};
 use crate::error::Error;
 use crate::formats::parse_quality_selection;
 use crate::http::Http;
 use crate::input_url::{InputUrl, parse_gvideo_url};
 use crate::output::state_file;
-use crate::prompt::{self, get_user_input};
 use crate::stream_meta::apply_metadata;
 use crate::types::{
     AUDIO_ITAG, DEFAULT_TARGET_DURATION_SECS, DataType, DownloadState, FormatInfo, FormatSelection, FragmentUrl,
@@ -129,7 +129,7 @@ async fn prompt_url(data_type: DataType) -> Option<(FragmentUrl, u32)> {
         }
         match parse_gvideo_url(&raw, data_type) {
             Ok(video) => return Some(video),
-            Err(error) => prompt::explain(&error.to_string()),
+            Err(error) => explain(&error.to_string()),
         }
     }
 }

@@ -18,7 +18,7 @@ use crate::error::Error;
 use crate::session::Session;
 use crate::test_http;
 use crate::test_http::TestDir;
-use crate::types::{DataType, DownloadState, FragmentUrl, Options, ProgressInfo};
+use crate::types::{DataType, DownloadState, FragData, Fragment, FragmentMime, FragmentUrl, Options, ProgressInfo};
 
 fn mp4_box(name: &str, payload: &[u8]) -> Vec<u8> {
     let mut bytes = ((payload.len() + 8) as u32).to_be_bytes().to_vec();
@@ -197,8 +197,6 @@ fn assert_output(path: &Path, sequences: impl IntoIterator<Item = u64>) {
 
 /// A database already holding `sequences`, as an earlier run leaves it.
 async fn stored_database(path: &Path, sequences: impl IntoIterator<Item = u64>) {
-    use crate::types::{FragData, Fragment, FragmentMime};
-
     let mut database = DbSink::open(path, 0o644).unwrap();
     for seq in sequences {
         let data = FragData::Memory(bytes::Bytes::from(fragment_body(seq)));
@@ -330,4 +328,19 @@ async fn unopenable_storage_is_reported_as_such() {
     stream_params.data_file = dir.join("missing").join("out.f140.ts");
     let err = download_stream(session, stream_params).await.unwrap_err();
     assert!(matches!(err, Error::OpenStorage(_)), "{err}");
+}
+
+/// Saves faster than the disk replace each other, and `finish` leaves the
+/// newest one on disk.
+#[tokio::test]
+async fn finish_writes_the_newest_state() {
+    let dir = TestDir::new("state-saver");
+    let path = dir.join("abc.f140.state");
+    let saver = StateSaver::start(path.clone(), 0o644);
+    for fragments in 1..=1000 {
+        saver.save(&DownloadState { fragments, ..Default::default() });
+    }
+    saver.finish().await;
+    assert_eq!(load_state(&path).unwrap().fragments, 1000);
+    assert!(!dir.join("abc.f140.state.tmp").exists(), "no temporary file is left");
 }

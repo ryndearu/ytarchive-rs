@@ -2,6 +2,7 @@
 //! for scheduled streams. Called once before downloading and again by the
 //! downloader to refresh URLs / check whether the stream is still live.
 
+mod channel;
 mod player;
 #[cfg(test)]
 mod tests;

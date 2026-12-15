@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use tokio::time::{sleep, timeout};
 
-use super::super::retry::{RetryDecision, continue_fragment_download, retry_delay};
+use super::super::fragment::{RetryDecision, continue_fragment_download, retry_delay};
 use super::*;
 use crate::types::{DEFAULT_FRAG_MAX_TRIES, FragThreadState, StreamProgress};
 

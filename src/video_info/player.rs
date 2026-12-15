@@ -1,17 +1,13 @@
 //! Default mode: stream status from the watch page's player response,
 //! waiting for scheduled streams as needed.
 
-mod channel;
-mod offline;
-
 use std::collections::HashSet;
 use std::time::Duration;
 
-use self::channel::warn_once;
-use self::offline::{OfflineStep, OfflineWaitState};
-use super::wait::PollTimer;
+use super::channel::warn_once;
+use super::wait::{OfflineStep, OfflineWaitState, PollTimer};
 use super::ytdlp_mode::is_transient_error;
-use super::{ENDED_MESSAGE, Extractor, MAX_RETRIES, RETRY_DELAY, sleep_until_unix};
+use super::{ENDED_MESSAGE, Extractor, MAX_RETRIES, RETRY_DELAY};
 use crate::error::Error;
 use crate::types::player_response::{PLAYABLE_ERROR, PLAYABLE_OFFLINE, PLAYABLE_OK, PLAYABLE_UNPLAYABLE};
 use crate::types::{DEFAULT_POLL_SECS, PlayerResponse};
@@ -32,7 +28,7 @@ pub enum Outcome {
 
 pub(super) const POLL: Duration = Duration::from_secs(DEFAULT_POLL_SECS);
 
-fn log_unplayable(player_response: &PlayerResponse, ended: bool, in_progress: bool) {
+pub(super) fn log_unplayable(player_response: &PlayerResponse, ended: bool, in_progress: bool) {
     if ended && !in_progress {
         log_general!("{ENDED_MESSAGE}");
         log_general!("Reason: {}", player_response.playability_status.reason);

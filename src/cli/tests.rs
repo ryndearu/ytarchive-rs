@@ -5,7 +5,8 @@ use clap::Parser;
 
 use super::*;
 use crate::error::Result;
-use crate::types::{Action, DEFAULT_FILENAME_FORMAT, IpVersion, LogLevel, Options, StorageMode, VideoCodec};
+use crate::types::VideoCodec::{Av1, H264, Vp9};
+use crate::types::{Action, DEFAULT_FILENAME_FORMAT, IpVersion, LogLevel, Options, StorageMode};
 
 fn os_args(args: &[&str]) -> Vec<OsString> {
     args.iter().map(OsString::from).collect()
@@ -94,7 +95,6 @@ fn repeated_flags_take_the_last_value() {
 
 #[test]
 fn codec_selection() {
-    use VideoCodec::*;
     let codecs = |args: &[&str]| opts(args).unwrap().codecs;
     assert_eq!(codecs(&["y", "--codec", "vp9/h264", "u"]), Some([Vp9, H264, Av1]));
     assert_eq!(codecs(&["y", "--codec", "vp9/best", "u"]), Some([Vp9, Av1, H264]));

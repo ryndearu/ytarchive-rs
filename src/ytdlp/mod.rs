@@ -1,198 +1,28 @@
-//! Stream info extraction by running yt-dlp and parsing its `--print` JSON.
+//! Stream info extraction: parsing yt-dlp's `--print` JSON into an
+//! extraction, and probing the latest fragment sequence (`X-Head-Seqnum`) via
+//! HEAD, which yt-dlp doesn't report.
 
-mod args;
-mod probe;
+mod command;
 
-use std::path::PathBuf;
-use std::process::Stdio;
 use std::time::Duration;
 
+use reqwest::Url;
+use reqwest::header::{HeaderName, ORIGIN, REFERER};
 use serde::Deserialize;
-use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
-use self::args::build_args;
-use self::probe::PROBE_ATTEMPTS;
-pub use self::probe::{probe_x_head_seqnum_candidates, seq_boundary};
+use self::command::{DEFAULT_ATTEMPTS, run, run_with_retry};
+pub use self::command::{is_ended_error, is_permanent_error, is_start_error};
 use crate::error::{Error, Result};
-use crate::http::{Http, redact_proxy_args, redact_url_for_log};
-use crate::log;
-use crate::types::{
-    FragmentUrl, LiveStatus, LogLevel, Options, YtdlpExtraction, YtdlpFormat, YtdlpRawInfo, is_fragmented,
-};
-use crate::util::{cancelled_soon, resolve_program};
-use crate::{log_debug, log_trace, log_warn};
+use crate::http::Http;
+use crate::log_debug;
+use crate::types::{FragmentUrl, LiveStatus, Options, YtdlpExtraction, YtdlpFormat, YtdlpRawInfo, is_fragmented};
+use crate::util::sleep_or_cancel;
 
-// Go allowed 30 seconds. A run that also solves the JavaScript challenge on a
-// slow machine or connection can need more, and every retry would time out
-// the same way.
-const RUN_TIMEOUT: Duration = Duration::from_secs(60);
-const RETRY_DELAY: Duration = Duration::from_secs(2);
-pub const DEFAULT_ATTEMPTS: u32 = 3;
-
-fn stderr_error_line(stderr: &str) -> &str {
-    stderr
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| line.starts_with("ERROR:"))
-        .or_else(|| stderr.lines().rev().map(str::trim).find(|line| !line.is_empty()))
-        .unwrap_or("")
-}
-
-/// Runs yt-dlp once and returns stdout, stopping early on cancel.
-pub async fn run(opts: &Options, url: &str, ignore_no_formats: bool, cancel: &CancellationToken) -> Result<String> {
-    #[cfg(test)]
-    if let Some(stdout) = &opts.test_ytdlp_stdout {
-        return Ok(stdout.clone());
-    }
-    let args = build_args(opts, url, ignore_no_formats);
-    let executable = resolve_program(&opts.ytdlp_path).unwrap_or_else(|| PathBuf::from(&opts.ytdlp_path));
-    if log::enabled(LogLevel::Trace) {
-        let shown: Vec<String> = args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
-        log_trace!("Running {} {:?}", executable.display(), redact_proxy_args(&shown));
-    }
-
-    let child = Command::new(&executable)
-        .args(&args)
-        .env("PYTHONIOENCODING", "utf-8")
-        .env("PYTHONUTF8", "1")
-        // FORCE_COLOR would color the `ERROR:` prefix past --color no_color.
-        .env("NO_COLOR", "1")
-        .env_remove("FORCE_COLOR")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| Error::Ytdlp(format!("failed to start '{}': {error}", opts.ytdlp_path)))?;
-
-    let out = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => return Err(Error::Cancelled),
-        result = tokio::time::timeout(RUN_TIMEOUT, child.wait_with_output()) => {
-            result.map_err(|_| Error::Ytdlp(format!("timed out after {}s", RUN_TIMEOUT.as_secs())))??
-        }
-    };
-
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    // A missing JS runtime or rejected cookies only warn, yet leave formats
-    // out, or explain a failure.
-    if log::enabled(LogLevel::Debug) {
-        for line in stderr.lines().map(str::trim).filter(|line| !line.is_empty()) {
-            log_debug!("yt-dlp: {}", redact_urls(line));
-        }
-    }
-    if !out.status.success() {
-        if cancelled_soon(cancel).await {
-            return Err(Error::Cancelled);
-        }
-        let line = stderr_error_line(&stderr);
-        return Err(Error::Ytdlp(format!("{}: {line}", out.status)));
-    }
-    Ok(String::from_utf8(out.stdout).unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
-}
-
-/// Drops the query strings of URLs in yt-dlp's messages (signatures, your IP).
-fn redact_urls(line: &str) -> String {
-    if !line.contains("://") {
-        return line.to_string();
-    }
-    line.split(' ').map(redact_word).collect::<Vec<_>>().join(" ")
-}
-
-/// A URL in a word may be quoted, bracketed, or follow `key=`; only the URL
-/// itself is redacted.
-fn redact_word(word: &str) -> String {
-    let Some(separator) = word.find("://") else {
-        return word.to_string();
-    };
-    let before = word.get(..separator).unwrap_or("");
-    let start = before
-        .char_indices()
-        .rev()
-        .find(|(_, ch)| !(ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.')))
-        .map_or(0, |(at, ch)| at + ch.len_utf8());
-    let rest = word.get(start..).unwrap_or("");
-    let url = rest.trim_end_matches(['\'', '"', ')', ']', '>', ',', ';', '.']);
-    let prefix = word.get(..start).unwrap_or("");
-    let suffix = rest.get(url.len()..).unwrap_or("");
-    format!("{prefix}{}{suffix}", redact_url_for_log(url))
-}
-
-/// Whether `error` came from failing to spawn the yt-dlp binary itself
-/// (e.g. not found or not executable), so retrying won't help.
-pub fn is_start_error(error: &Error) -> bool {
-    matches!(error, Error::Ytdlp(message) if message.starts_with("failed to start '"))
-}
-
-/// yt-dlp's answer won't change on a retry (e.g. a private video), so
-/// `--recover-private` can take over without waiting.
-pub fn is_permanent_error(error: &Error) -> bool {
-    let Error::Ytdlp(message) = error else {
-        return false;
-    };
-    let lower = message.to_ascii_lowercase();
-    [
-        "private video",
-        "this video is private",
-        "requires payment to watch",
-        "blocked it in your country",
-        "on copyright grounds",
-        "video unavailable",
-        "available to this channel's members",
-        "members-only content",
-        "has been removed",
-        "account associated with this video has been terminated",
-        "unsupported url",
-        "available in your country",
-        "sign in to confirm your age",
-        "this video is no longer available",
-        "copyright claim",
-        "this live event has ended",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
-}
-
-/// A permanent error that means the stream ended, not that it went private.
-pub fn is_ended_error(error: &Error) -> bool {
-    matches!(error, Error::Ytdlp(message) if message.to_ascii_lowercase().contains("this live event has ended"))
-}
-
-/// Runs yt-dlp up to `attempts` times, 2s apart, until its output parses.
-/// Stops early on cancel, spawn errors, or errors a retry can't fix.
-pub async fn run_with_retry(
-    opts: &Options,
-    url: &str,
-    ignore_no_formats: bool,
-    attempts: u32,
-    cancel: &CancellationToken,
-) -> Result<YtdlpRawInfo> {
-    let mut last_err = Error::Ytdlp("not run".into());
-    for attempt in 1..=attempts {
-        // Empty or cut-off output on exit 0 happens too.
-        let parsed = run(opts, url, ignore_no_formats, cancel).await.and_then(|out| parse_output(&out));
-        match parsed {
-            Ok(out) => return Ok(out),
-            Err(Error::Cancelled) => return Err(Error::Cancelled),
-            Err(error) if is_start_error(&error) || is_permanent_error(&error) => return Err(error),
-            Err(error) => {
-                log_warn!("yt-dlp attempt {attempt}/{attempts} failed: {error}");
-                last_err = error;
-            }
-        }
-        if attempt < attempts {
-            tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err(Error::Cancelled),
-                _ = tokio::time::sleep(RETRY_DELAY) => {}
-            }
-        }
-    }
-    log_warn!("Failed to get stream info from yt-dlp after {attempts} attempts");
-    Err(last_err)
-}
+const PROBE_ATTEMPTS: u32 = 3;
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+const PROBE_RETRY_DELAY: Duration = Duration::from_secs(1);
+const X_HEAD_SEQNUM: HeaderName = HeaderName::from_static("x-head-seqnum");
 
 /// Parses the first JSON object in yt-dlp's output, skipping any leading
 /// non-JSON lines. Anything after the object (e.g. further playlist entries)
@@ -348,6 +178,56 @@ pub async fn extract_once(
 ) -> Result<YtdlpExtraction> {
     let raw = parse_output(&run(opts, url, ignore_no_formats, cancel).await?)?;
     finish_extraction(http, raw, cancel).await
+}
+
+/// Reads the `X-Head-Seqnum` header (latest available fragment) via HEAD,
+/// rotating across candidate adaptive format URLs on retry.
+async fn probe_x_head_seqnum_candidates(http: &Http, urls: &[String], cancel: &CancellationToken) -> Option<u64> {
+    if urls.is_empty() {
+        return None;
+    }
+    for attempt in 1..=PROBE_ATTEMPTS {
+        let url = urls.get((attempt as usize - 1) % urls.len())?;
+        let referer = Url::parse(url).ok().and_then(|parsed| Some(format!("https://{}/", parsed.host_str()?)));
+        let mut req = http.client.head(url).header(ORIGIN, "https://www.youtube.com").timeout(PROBE_TIMEOUT);
+        if let Some(value) = &referer {
+            req = req.header(REFERER, value);
+        }
+        let resp = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return None,
+            result = req.send() => result,
+        };
+        match resp {
+            Ok(response) => {
+                if let Some(head) = response
+                    .headers()
+                    .get(&X_HEAD_SEQNUM)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|text| text.trim().parse().ok())
+                {
+                    return Some(head);
+                }
+                log_debug!(
+                    "X-Head-Seqnum probe returned HTTP {} without header (attempt {attempt}/{PROBE_ATTEMPTS})",
+                    response.status()
+                );
+            }
+            Err(error) => {
+                log_debug!("X-Head-Seqnum probe failed (attempt {attempt}/{PROBE_ATTEMPTS}): {}", error.without_url());
+            }
+        }
+        if attempt < PROBE_ATTEMPTS && !sleep_or_cancel(cancel, PROBE_RETRY_DELAY).await {
+            return None;
+        }
+    }
+    None
+}
+
+/// Sequence boundary for downloading. Post-live, the last couple of fragments
+/// tend to return 503, so stop one short of the head.
+fn seq_boundary(head: u64, post_live: bool) -> Option<u64> {
+    if post_live { (head > 1).then(|| head - 1) } else { Some(head) }
 }
 
 #[cfg(test)]

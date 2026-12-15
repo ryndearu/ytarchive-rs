@@ -7,10 +7,10 @@ use reqwest::Url;
 
 use super::Cli;
 use super::args::split_ytdlp_opts;
-use crate::duration::parse_duration_or_time;
 use crate::error::{Error, Result};
 use crate::formats::{parse_quality_selection, quality_list_string, selectable_qualities};
 use crate::input_url::{InputUrl, parse_gvideo_url, parse_input_url};
+use crate::live_from::parse_duration_or_time;
 use crate::live_from::validate_live_from;
 use crate::types::{
     Action, DEFAULT_MONITOR_SECS, DEFAULT_POLL_SECS, DataType, IpVersion, LogLevel, MINIMUM_MONITOR_SECS, Options,

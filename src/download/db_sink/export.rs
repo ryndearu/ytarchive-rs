@@ -9,9 +9,9 @@ use rusqlite::types::ValueRef;
 use rusqlite::{MAIN_DB, params};
 
 use super::DbSink;
+use crate::download::sink::{concat_ranges, write_for_concat};
 use crate::error::Result;
 use crate::log_debug;
-use crate::mp4_atoms::{concat_ranges, write_for_concat};
 use crate::util::{apply_mode, lock, remove_file_with_retry};
 
 /// Smaller than most fragments, so `BufWriter` writes them directly instead of

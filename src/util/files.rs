@@ -3,6 +3,8 @@
 
 use std::fs;
 use std::io::{self, BufWriter, Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process;
 #[cfg(windows)]
@@ -20,7 +22,6 @@ const COPY_CHUNK: u64 = 16 << 20;
 fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(mode))
     }
     #[cfg(not(unix))]
@@ -33,10 +34,7 @@ fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
 /// `apply_mode` for a file already open, without looking its path up again.
 fn apply_file_mode(file: &fs::File, path: &Path, mode: u32) {
     #[cfg(unix)]
-    let result = {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(fs::Permissions::from_mode(mode))
-    };
+    let result = file.set_permissions(fs::Permissions::from_mode(mode));
     #[cfg(not(unix))]
     let result: io::Result<()> = {
         let _ = (file, mode);

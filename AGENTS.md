@@ -13,7 +13,7 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (fork of 
 
 - Windows, Linux, macOS, each x64 and arm64. Every change builds and passes tests on all three.
 - Names go through `util::sterilize_filename` (with a `NameStyle`), plus `util::portable_file_name` under `--windows-filenames`. A suffix longer than `.f{itag}.frag{seq}.ts` needs a larger `SUFFIX_ROOM` (`output::final_location` keeps paths within MAX_PATH).
-- No Unix assumptions in code or tests: no hard-coded `/tmp` or `sh`, no unescaped paths in JSON. Gate platform code with `#[cfg(windows)]`/`#[cfg(unix)]` (see `platform.rs`, `util::files::set_mode`).
+- No Unix assumptions in code or tests: no hard-coded `/tmp` or `sh`, no unescaped paths in JSON. Gate platform code with `#[cfg(windows)]`/`#[cfg(unix)]` (see `console::setup`, `util::files::set_mode`).
 - `rust-toolchain.toml` pins Rust; raise it in its own commit. If a dependency needs newer Rust, update `rust-version` in `Cargo.toml` and the README's "Building from source".
 - TLS: rustls with `ring` and the OS certificate store. No OpenSSL. rustls stays pinned at `=0.23.47`: 0.23.48 and later deprecate `ring::default_provider()`.
 - No custom allocator without measuring (mimalloc used 2–4× the memory).
@@ -23,24 +23,24 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (fork of 
 
 ## Code
 
-- One module per file. Shared types go in `src/types/`, updated before the feature using them.
-- Split a file over 400 lines only when editing it, and say so in the commit. Don't refactor untouched files unless asked.
-- No crate-wide `allow(...)`. Fix clippy findings; suppress only false positives, narrowly, with `reason`. Remove unused code, dependencies, and their tests.
-- Dependencies via `cargo add`/`cargo remove`; never hand-edit `Cargo.lock`.
+- One primary component/module per file. Shared types go in `src/types/`, updated before the feature using them.
+- Split files >400 lines only when already editing them; report splits. Never refactor untouched files unless asked.
+- Fix clippy warnings; no crate-wide `allow(...)`. Suppress false positives narrowly with `#[expect(..., reason = "...")]`. Delete unused code, deps, and obsolete tests.
+- Dependencies via `cargo add`/`cargo remove`; never edit `Cargo.lock`.
 - Update each direct dependency to its newest release within the same major version (`0.x` counts as major). Move to a new major version only when asked.
-- No `unsafe` unless truly necessary; prefer a safe wrapper. Lifting `#![forbid(unsafe_code)]` needs a good reason and a `// SAFETY:` comment per block.
-- Outside tests: no `unwrap()`/`expect()` (use `?`), no unchecked indexing or slicing, no `let _ =` on a `Result`. Clippy enforces this (`[lints.clippy]` in `Cargo.toml`; `clippy.toml` exempts tests). Use `util::lock` for mutexes and `util::apply_mode` for permissions that may fail.
-- Full-word names (`sequence`, not `sq`), closure parameters too.
-- Import with `use` (std, external, `crate::`): `Duration::from_secs(5)`. A one-off may stay inline if the short name is unclear (`std::env::temp_dir()`).
-- Clone into a spawned async block under the same name: `tokio::spawn({ let session = session.clone(); async move { … } })`.
+- No `unsafe` unless truly necessary; prefer a safe crate or wrapper. Lifting `#![forbid(unsafe_code)]` needs a good reason and a `// SAFETY:` comment per block.
+- Outside tests: no `unwrap()`/`expect()` (use `?`), no unchecked indexing or slicing, no `let _ =` on a `Result` (handle or log it). Clippy enforces this (`[lints.clippy]` in `Cargo.toml`; `clippy.toml` exempts tests). Use `util::lock` for mutexes and `util::apply_mode` for permissions that may fail.
+- Clear variable names.
+- Import at file top, grouped: `std`, external, `crate::`. Keep one-off paths inline if short names are unclear (e.g., `std::env::temp_dir()`).
+- Clone/shadow variables before `async move` blocks.
 - Comments only for a non-obvious *why* (especially differences from Go) or an unseen contract (when data is copied, what `None` means, why a value is clamped). No summaries or section headers.
 - Paths stay `OsString`/`PathBuf` until shown to a person, including in ffmpeg and yt-dlp arguments; `to_string_lossy` only for display.
-- Cookies are read twice on purpose: `cookies.rs` follows Go for our requests; `ytdlp_cookies/` mirrors yt-dlp's loader only to decide whether yt-dlp needs a repaired copy. Keep them separate.
+- Cookies are read twice on purpose: `cookies` follows Go for our requests; `ytdlp_cookies/` mirrors yt-dlp's loader only to decide whether yt-dlp needs a repaired copy. Keep them separate.
 - Never pass yt-dlp `--extractor-args`: a later `youtube:` set replaces the user's whole set (PO tokens, `player_client`).
 
 ## Testing
 
-Before pushing, as separate commands (clippy is the typecheck; no `cargo check`). If a quiet command fails, rerun only that target once without `-q`.
+Before pushing, as separate commands (clippy is the typecheck; no `cargo check`). Filter `cargo test` unless the change is broad. If a quiet command fails, rerun only that target once without `-q`.
 
 ```sh
 cargo fmt
@@ -48,14 +48,14 @@ cargo test -q
 cargo clippy -q --all-targets -- -D warnings
 ```
 
-- While working: tests for what changed (`cargo test <name>`) after each change, clippy after related changes, the full suite for broad changes and before pushing. A passing run stays valid while its inputs don't change.
+- While working: tests for what changed (`cargo test -q <name>`) after each change, clippy after related changes; full suite only if the change is broad. Reuse passing checks while inputs are unchanged.
 - Baseline only when a failure may predate your change; report such failures.
 - Local binary: `cargo build --profile fast` (`target/fast/`).
 - Keep tests essential: every option in "Usage and options", downloads and storage, quality/codec selection, file names, ffmpeg arguments, and parsing (URLs, yt-dlp output, watch pages, durations, cookies). None for logging, the progress line, help, versions, or small helpers.
 - Bug fixes need no new test if types, existing tests, or a real run already cover them.
 - Minor-feature tests only in `src/minor_tests.rs` (`#[cfg(test)] mod minor_tests;`, created with the first), so they can be deleted together.
 - Download tests use the fake googlevideo server and helpers in `download/tests/`.
-- Unit tests live with the module they call, in its own `tests.rs`, never inline (`db_sink/tests.rs`; `foo.rs` uses `foo/tests.rs`).
+- Unit tests live with the module they call. A module in `src/` may be a single file with inline tests (`#[cfg(test)] mod tests { … }`) if both fit in 400 lines. Otherwise, and inside a folder, a module with tests is a folder with its own `tests.rs` (`db_sink/tests.rs`).
 - Don't repeat a test for another input: add a case to a table-driven test, naming the case in each assert.
 - Local HTTP servers and temp dirs come from `test_http.rs`.
 - Download or mux changes also need a short real run (`--live-from now --capture-duration 10s -o '/tmp/x/%(id)s'`) checked with ffprobe.
@@ -74,15 +74,15 @@ cargo clippy -q --all-targets -- -D warnings
 - Measure on a slow disk before changing `wal_autocheckpoint` (`db_sink/mod.rs`); larger values make single inserts pause longer.
 - Don't rename the SQLite `urls`/`meta` tables or keys without handling old databases; `--recover-private` reads them later.
 - No index on `segments`: tried, resume wasn't faster and inserts were 7% slower.
-- A prompt where an empty answer means "go ahead" must tell closed stdin from an empty line (`prompt::get_user_input` returns `""` for both) and treat closed stdin as "no".
+- A prompt where an empty answer means "go ahead" must tell closed stdin from an empty line (`console::get_user_input` returns `""` for both) and treat closed stdin as "no".
 
 ## Working in the repo
 
-- Grep before opening files; read only what you need (`offset`/`limit`); cap output (`| head`, `| tail` for failures). Don't re-read after editing. Never read lockfiles or build outputs.
+- Grep to locate before Read when path is unknown; use offset/limit. Don't re-read a file after Edit. Cap noisy output with `| head`; use `| tail` for test/build failures. Never read lockfiles, dependency dirs, or build outputs.
 - Git: `git status -s`, `git diff --stat`, `git log --oneline -n 20`.
-- Delete temp files and folders you made after pushing or before finishing.
-- Report completion in one sentence, then only what applies: failing tests, untested changes, file splits, skipped steps, assumptions.
-- Keep code, comments, commits, issues, PRs, handoffs, and docs brief but in plain sentences.
+- Delete temp files after pushing or before finishing.
+- State completion in 1 sentence, then list only non-empty: failing tests, untested changes, file splits, skipped steps, assumptions.
+- Keep code, comments, commits, issues, PRs, handoffs, and docs brief, in plain sentences; no long prose.
 
 ## Commits
 
@@ -103,29 +103,28 @@ cargo clippy -q --all-targets -- -D warnings
 
 ## Map
 
-Flow: `main` → `cli` → `monitor` → `run` → `prepare` → `download` → `finish`.
+Flow: `main` → `cli` → `run` → `prepare` → `download` → `finish`.
 
 | Path | Does |
 |---|---|
-| `main.rs` | Startup checks (template, yt-dlp present), then `monitor` |
+| `main.rs` | Startup checks (template, yt-dlp present), then `run::start` |
 | `cli/` | clap flags (Go names), `args` rewrites `-threads`-style flags, `resolve` builds `Options` |
 | `types/` | Shared types: `Options`, fragments and `FragmentUrl`, `player_response`, state, yt-dlp output |
-| `monitor.rs` | One run, or the `--monitor-channel` loop |
-| `run/` | One stream: `start` (streams and start sequence), `download` (paths, tasks, hand-off to `finish`) |
+| `run/` | `mod` (one run, or the `--monitor-channel` loop; streams and start sequence), `download` (paths, tasks, hand-off to `finish`) |
 | `prepare/` | Input URL → formats and stream facts (extraction, direct googlevideo URLs, kept databases) |
-| `input_url.rs` | Classifies the command-line URL |
-| `video_info/` | Status, metadata, URLs, scheduled waits: `watch_mode` (default), `ytdlp_mode` (`--ytdlp-info`), `player/` (watch page, channel `/live`, offline), `wait` |
-| `watch_page.rs` | Embedded JSON from watch and `/streams` pages |
-| `ytdlp/` | Runs yt-dlp (`args`), parses its JSON, `probe` reads `X-Head-Seqnum` |
-| `formats/` | Quality and codec selection |
-| `live_from.rs`, `duration.rs` | `--live-from`/`--start-delay` sequence math, duration parsing |
+| `input_url` | Classifies the command-line URL |
+| `video_info/` | Status, metadata, URLs, scheduled waits: `watch_mode` (default), `ytdlp_mode` (`--ytdlp-info`), `player` (watch page), `wait` (scheduled streams), `channel` (channel `/live`) |
+| `watch_page` | Embedded JSON from watch and `/streams` pages |
+| `ytdlp/` | `command` (runs yt-dlp: arguments, timeout, retries, errors), `mod` (parses its JSON, probes `X-Head-Seqnum`) |
+| `formats` | Quality and codec selection |
+| `live_from` | `--live-from`/`--start-delay` sequence math, duration parsing |
 | `session/` | Per-stream shared state: URLs, live/unavailable flags, refreshes (`periodic`: 5-hour refresh) |
-| `download/` | `stream` (workers → sink), `worker` (dispatch), `fragment` (one request), `retry`, `recovery` (`--recover-private`), `sink/` (`ts` writer), `db_sink/` (SQLite), `state_saver` |
-| `mp4_atoms.rs` | Strips `sidx`/`ftyp` so fragments concatenate |
+| `stream_meta` | Filename-template values and file metadata |
+| `download/` | `mod` (`StreamParams`, `MEMORY_LIMIT`, `StateSaver`), `stream` (workers → sink), `worker` (dispatch), `fragment` (one request and its retries), `recovery` (`--recover-private`), `sink/` (`ts` writer, strips `sidx`/`ftyp` so fragments concatenate), `db_sink/` (SQLite) |
 | `finish/` | Ctrl-C choices, moves, `merge` (normal end) |
-| `mux/` | ffmpeg command |
+| `mux` | ffmpeg command |
 | `output/` | Final/temp paths, state files, cleanup |
-| `http/`, `cookies.rs`, `ytdlp_cookies/` | HTTP client; cookies for our requests; repaired copy for yt-dlp |
+| `http/`, `cookies`, `ytdlp_cookies/` | HTTP client; cookies for our requests; repaired copy for yt-dlp |
 | `util/` | Files (permissions, Windows retries, atomic writes), filenames, locks, sleeps |
-| `log.rs`, `prompt.rs`, `interrupt.rs`, `platform.rs` | Go-style logs, stdin prompts, signals, Windows console |
+| `log.rs`, `interrupt.rs`, `console.rs`, `error.rs` | Go-style logs, signals, Windows console and stdin prompts, crate error type |
 | `test_http.rs` | Test HTTP server and `TestDir` |

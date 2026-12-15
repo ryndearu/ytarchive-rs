@@ -1,3 +1,6 @@
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+
 use super::*;
 use crate::test_http::TestDir;
 
@@ -11,7 +14,6 @@ fn atomic_write_replaces_and_leaves_no_temp_file() {
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         write_atomic(&file, b"newer", 0o600).unwrap();
         assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
     }

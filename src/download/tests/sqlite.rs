@@ -6,6 +6,7 @@ use rusqlite::Connection;
 use tokio::time::timeout;
 
 use super::*;
+use crate::download::sink::keep_existing_db;
 use crate::error::Error;
 use crate::types::StorageMode;
 
@@ -90,8 +91,6 @@ async fn sqlite_resumes_a_ts_download_as_ts() {
 
 #[tokio::test]
 async fn keep_existing_db_preserves_uncheckpointed_wal() {
-    use super::super::sink::keep_existing_db;
-
     let dir = temp_dir("sqlite-keep-wal");
     let live_db = dir.join("live.sqlite");
     let conn = Connection::open(&live_db).unwrap();

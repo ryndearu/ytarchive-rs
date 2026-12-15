@@ -183,9 +183,10 @@ async fn recovery_starts_at_the_url_that_worked() {
     let working = serve(42, vec![]).await;
     let session = session_for(recovery_opts(1), &working, false);
     for _ in 0..3 {
-        let count = Arc::clone(&dead_requests);
+        let dead_requests = Arc::clone(&dead_requests);
         let dead =
-            serve_with_status(42, vec![], "", 0, None, Some(Arc::new(move |_| *count.lock().unwrap() += 1))).await;
+            serve_with_status(42, vec![], "", 0, None, Some(Arc::new(move |_| *dead_requests.lock().unwrap() += 1)))
+                .await;
         session.remember(DataType::Audio, &FragmentUrl::with_sq_param(&dead));
     }
     session.set_unavailable();

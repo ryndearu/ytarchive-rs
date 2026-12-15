@@ -6,9 +6,9 @@
 const VERSION: &str = env!("YTARCHIVE_VERSION_STRING");
 
 mod cli;
+mod console;
 mod cookies;
 mod download;
-mod duration;
 mod error;
 mod finish;
 mod formats;
@@ -17,13 +17,9 @@ mod input_url;
 mod interrupt;
 mod live_from;
 mod log;
-mod monitor;
-mod mp4_atoms;
 mod mux;
 mod output;
-mod platform;
 mod prepare;
-mod prompt;
 mod run;
 mod session;
 mod stream_meta;
@@ -42,7 +38,7 @@ use std::sync::Arc;
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let cli = cli::Cli::parse_normalized();
-    if !platform::enable_ansi() {
+    if !console::enable_ansi() {
         log::disable_ansi();
     }
     let mut options = match cli.into_options() {
@@ -56,7 +52,7 @@ async fn main() -> ExitCode {
     log::set_newlines(options.status_newlines);
     // Restored when main returns; runs after log setup so --debug captures
     // Windows setup messages and --help/--version don't alter console state.
-    let _console = platform::setup();
+    let _console = console::setup();
     // Go printed its version at startup too.
     if options.log_level > types::LogLevel::Quiet {
         eprintln!("ytarchive {VERSION}");
@@ -176,5 +172,5 @@ async fn main() -> ExitCode {
         log_debug!("{logged:#?}");
     }
     let interrupt = interrupt::Interrupt::install();
-    monitor::start(Arc::new(options), http, interrupt).await
+    run::start(Arc::new(options), http, interrupt).await
 }

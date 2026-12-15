@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::types::LogLevel;
 use crate::util::sleep_wall_clock;
-use crate::{log, log_warn, platform, ytdlp_cookies};
+use crate::{console, log, log_warn, ytdlp_cookies};
 
 /// True while waiting on an interactive stdin prompt, so an interrupt exits
 /// immediately without a competing signal listener.
@@ -99,9 +99,9 @@ pub struct Interrupt {
 
 impl Interrupt {
     pub fn install() -> Arc<Self> {
-        let installed = Arc::new(Self { signal: AtomicI32::new(0), token: CancellationToken::new() });
+        let interrupt = Arc::new(Self { signal: AtomicI32::new(0), token: CancellationToken::new() });
         tokio::spawn({
-            let interrupt = installed.clone();
+            let interrupt = interrupt.clone();
             async move {
                 let Ok(mut signals) = Signals::new() else { return };
                 while let Some(code) = signals.recv().await {
@@ -113,7 +113,7 @@ impl Interrupt {
                         if !quiet {
                             eprintln!("\nExiting...");
                         }
-                        platform::restore();
+                        console::restore();
                         ytdlp_cookies::remove();
                         process::exit(exit_code);
                     }
@@ -129,7 +129,7 @@ impl Interrupt {
                 }
             }
         });
-        installed
+        interrupt
     }
 
     /// An interrupt that already got `code` (130 or 143), without listening.
