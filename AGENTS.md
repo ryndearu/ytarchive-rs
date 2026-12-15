@@ -15,7 +15,7 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (fork of 
 - Names go through `util::sterilize_filename` (with a `NameStyle`), plus `util::portable_file_name` under `--windows-filenames`. A suffix longer than `.f{itag}.frag{seq}.ts` needs a larger `SUFFIX_ROOM` (`output::final_location` keeps paths within MAX_PATH).
 - No Unix assumptions in code or tests: no hard-coded `/tmp` or `sh`, no unescaped paths in JSON. Gate platform code with `#[cfg(windows)]`/`#[cfg(unix)]` (see `platform.rs`, `util::files::set_mode`).
 - `rust-toolchain.toml` pins Rust; raise it in its own commit. If a dependency needs newer Rust, update `rust-version` in `Cargo.toml` and the README's "Building from source".
-- TLS: rustls with `ring` and the OS certificate store. No OpenSSL.
+- TLS: rustls with `ring` and the OS certificate store. No OpenSSL. rustls stays pinned at `=0.23.47`: 0.23.48 and later deprecate `ring::default_provider()`.
 - No custom allocator without measuring (mimalloc used 2–4× the memory).
 - Tokio is `current_thread`: ~30% less CPU and up to 6 MiB less memory than multi-thread, as fast at 20 ms latency (13–18% slower with `-t 4` only on a zero-latency local server). Keep blocking work (files, SQLite) in `spawn_blocking`, or it stalls every download.
 - Boxing rarely awaited futures isn't worth it: the URL refresh is 2.6 KiB of each worker's 6.6 KiB future.
@@ -27,6 +27,7 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (fork of 
 - Split a file over 400 lines only when editing it, and say so in the commit. Don't refactor untouched files unless asked.
 - No crate-wide `allow(...)`. Fix clippy findings; suppress only false positives, narrowly, with `reason`. Remove unused code, dependencies, and their tests.
 - Dependencies via `cargo add`/`cargo remove`; never hand-edit `Cargo.lock`.
+- Update each direct dependency to its newest release within the same major version (`0.x` counts as major). Move to a new major version only when asked.
 - No `unsafe` unless truly necessary; prefer a safe wrapper. Lifting `#![forbid(unsafe_code)]` needs a good reason and a `// SAFETY:` comment per block.
 - Outside tests: no `unwrap()`/`expect()` (use `?`), no unchecked indexing or slicing, no `let _ =` on a `Result`. Clippy enforces this (`[lints.clippy]` in `Cargo.toml`; `clippy.toml` exempts tests). Use `util::lock` for mutexes and `util::apply_mode` for permissions that may fail.
 - Full-word names (`sequence`, not `sq`), closure parameters too.
