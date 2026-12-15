@@ -49,7 +49,8 @@ pub async fn run(opts: &Options, url: &str, ignore_no_formats: bool, cancel: &Ca
     let args = build_args(opts, url, ignore_no_formats);
     let executable = resolve_program(&opts.ytdlp_path).unwrap_or_else(|| PathBuf::from(&opts.ytdlp_path));
     if log::enabled(LogLevel::Trace) {
-        log_trace!("Running {} {:?}", executable.display(), redact_proxy_args(&args));
+        let shown: Vec<String> = args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        log_trace!("Running {} {:?}", executable.display(), redact_proxy_args(&shown));
     }
 
     let child = Command::new(&executable)

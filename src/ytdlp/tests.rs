@@ -51,13 +51,13 @@ fn args() {
         ]
     );
     assert_eq!(&args[args.len() - 2..], ["--", "https://youtu.be/x"]);
-    assert!(!build_args(&Options::default(), "u", false).contains(&"--ignore-no-formats-error".to_string()));
+    assert!(!build_args(&Options::default(), "u", false).iter().any(|arg| arg == "--ignore-no-formats-error"));
     let repaired = Options { ytdlp_cookies_file: Some("fixed.txt".into()), ..opts };
     assert_eq!(&build_args(&repaired, "u", false)[17..19], ["--cookies", "fixed.txt"]);
     let v4 = Options { ip_version: IpVersion::V4, ..Options::default() };
-    assert!(build_args(&v4, "u", false).contains(&"--force-ipv4".to_string()));
+    assert!(build_args(&v4, "u", false).iter().any(|arg| arg == "--force-ipv4"));
     let v6 = Options { ip_version: IpVersion::V6, ..Options::default() };
-    assert!(build_args(&v6, "u", false).contains(&"--force-ipv6".to_string()));
+    assert!(build_args(&v6, "u", false).iter().any(|arg| arg == "--force-ipv6"));
 }
 
 #[test]

@@ -1,10 +1,12 @@
 //! yt-dlp's command line.
 
+use std::ffi::OsString;
+
 use crate::types::{IpVersion, Options, YTDLP_INFO_PRINT_TEMPLATE};
 
 /// Arguments for one yt-dlp invocation. `ignore_no_formats` keeps yt-dlp from
 /// failing on upcoming streams so we can still read their status.
-pub fn build_args(opts: &Options, url: &str, ignore_no_formats: bool) -> Vec<String> {
+pub fn build_args(opts: &Options, url: &str, ignore_no_formats: bool) -> Vec<OsString> {
     // UTF-8 output regardless of the console code page (Windows), so titles
     // aren't mangled; user --ytdlp-opts come later and can override it.
     // A user's yt-dlp config with an archive or a match filter (often
@@ -17,7 +19,7 @@ pub fn build_args(opts: &Options, url: &str, ignore_no_formats: bool) -> Vec<Str
     // marking the stream watched.
     // `--color always` would hide the `ERROR:` prefix behind escape codes.
     let mut args = vec![
-        "--encoding".to_string(),
+        OsString::from("--encoding"),
         "utf-8".into(),
         "--color".into(),
         "no_color".into(),
@@ -38,11 +40,11 @@ pub fn build_args(opts: &Options, url: &str, ignore_no_formats: bool) -> Vec<Str
         // Not mixed with --cookies-from-browser from a yt-dlp config.
         args.push("--no-cookies-from-browser".into());
         args.push("--cookies".into());
-        args.push(path.to_string_lossy().into_owned());
+        args.push(path.into());
     }
     if let Some(url) = &opts.proxy {
         args.push("--proxy".into());
-        args.push(url.to_string());
+        args.push(url.as_str().into());
     }
     match opts.ip_version {
         IpVersion::Any => {}
@@ -52,7 +54,7 @@ pub fn build_args(opts: &Options, url: &str, ignore_no_formats: bool) -> Vec<Str
     if ignore_no_formats {
         args.push("--ignore-no-formats-error".into());
     }
-    args.extend(opts.ytdlp_opts.iter().cloned());
+    args.extend(opts.ytdlp_opts.iter().map(OsString::from));
     // After the user's options, so `--no-simulate` in a yt-dlp config or
     // --ytdlp-opts can't start a real download.
     args.push("--simulate".into());
