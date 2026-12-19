@@ -268,7 +268,9 @@ pub(super) async fn worker(
             if let Some(stop) = end_at {
                 dispatch.stop_from(stop);
             }
-            if matches!(outcome, FragOutcome::Downloaded(_) | FragOutcome::Missing) {
+            // Only temp files need it. A resumed database never delivers its
+            // stored fragments, so `delivered_ahead` would grow until the end.
+            if frag_prefix.is_some() && matches!(outcome, FragOutcome::Downloaded(_) | FragOutcome::Missing) {
                 dispatch.deliver(seq);
             }
             dispatch.complete(downloaded, head);
