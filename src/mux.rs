@@ -1,6 +1,3 @@
-//! Building and running the ffmpeg command that muxes the downloaded
-//! audio/video into the final file.
-
 use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -230,7 +227,6 @@ fn exit_code(status: ExitStatus) -> i32 {
 pub enum MuxExit {
     /// Process exited with this code (-1 if it failed to start).
     Code(i32),
-    /// Cancelled by an interrupt/termination signal while muxing.
     Cancelled,
 }
 

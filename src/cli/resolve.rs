@@ -1,5 +1,3 @@
-//! Validating flag combinations and resolving them into `Options`.
-
 use std::path;
 use std::time::Duration;
 
@@ -33,7 +31,7 @@ pub fn is_googlevideo(url: &str) -> bool {
 
 impl Cli {
     /// `--codec`, else Go's `--av1`/`--vp9`/`--h264` flags (flagged codecs
-    /// first in av1 > vp9 > h264 order), else `None` (ask later).
+    /// first in av1 > vp9 > h264 order), else `None` (`BEST_CODEC_ORDER`).
     fn codec_order(&self) -> Option<[VideoCodec; 3]> {
         if let Some(list) = self.codec {
             return Some(list.0);
@@ -49,7 +47,6 @@ impl Cli {
         (len > 0).then(|| complete_codec_order(flagged.get(..len).unwrap_or_default()))
     }
 
-    /// Validates flag combinations and resolves them into `Options`.
     pub fn into_options(self) -> Result<Options> {
         // --no-video downloads audio whatever the quality says.
         if self.monitor_channel && (self.url.is_none() || (self.quality.is_none() && !self.no_video)) {
@@ -202,7 +199,6 @@ impl Cli {
             // directory must still find it.
             temp_dir: self.temporary_dir.map(|dir| path::absolute(&dir).unwrap_or(dir)),
             lookalike_chars: self.lookalike_chars,
-            // Explicit flag wins; otherwise on for Windows builds only.
             windows_filenames: self.windows_filenames || (!self.no_windows_filenames && cfg!(windows)),
             no_path_limit: self.no_path_limit,
             add_metadata: self.add_metadata,

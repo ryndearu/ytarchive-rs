@@ -1,5 +1,3 @@
-//! Tests for watch-page channel polling and state transitions.
-
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

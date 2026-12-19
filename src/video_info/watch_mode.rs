@@ -1,6 +1,3 @@
-//! Default mode: combines watch-page player response status with yt-dlp URL
-//! extraction.
-
 use super::{ENDED_MESSAGE, Extractor, player, ytdlp_mode};
 use crate::error::Error;
 use crate::stream_meta::{format_info_from_player_response, local_timestamp};

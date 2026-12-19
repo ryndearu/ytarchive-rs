@@ -2,7 +2,6 @@
 //! `YTARCHIVE_VERSION`), else `v0.1.0+abc1234 (2026-11-07)`. The commit is
 //! SemVer build metadata (`+`), so the build still compares equal to its
 //! version; the date is the commit's, so rebuilds give the same string.
-//! Without git (a source archive), only `v0.1.0`.
 
 use std::env;
 use std::path::Path;

@@ -1,5 +1,3 @@
-# cargo-deny (audit.yml): advisories, licenses, duplicate versions, and sources.
-
 [graph]
 # Only what the supported platforms pull in.
 targets = [

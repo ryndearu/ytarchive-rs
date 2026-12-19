@@ -1,7 +1,3 @@
-//! Netscape cookies.txt loading.
-//! (Go's SAPISIDHASH auth was only used by its unreachable InnerTube
-//! request, so it isn't ported.)
-
 use std::net::IpAddr;
 use std::str;
 
@@ -69,12 +65,10 @@ fn sanitize_value(name: &str, value: &[u8]) -> String {
     if clean.contains([' ', ',']) { format!("\"{clean}\"") } else { clean }
 }
 
-/// URL the cookie belongs to, for inserting into a cookie jar.
 pub fn cookie_url(cookie: &NetscapeCookie) -> Option<reqwest::Url> {
     reqwest::Url::parse(&format!("https://{}{}", cookie.domain.trim_start_matches('.'), cookie.path)).ok()
 }
 
-/// Renders the cookie as a `Set-Cookie` header value.
 /// Session cookies (expiry 0) get no `Expires`, unlike Go which set them to
 /// 1970 and so silently dropped them.
 pub fn to_set_cookie(cookie: &NetscapeCookie) -> String {

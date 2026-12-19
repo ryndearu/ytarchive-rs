@@ -1,6 +1,3 @@
-//! Default mode: stream status from the watch page's player response,
-//! waiting for scheduled streams as needed.
-
 use std::collections::HashSet;
 use std::time::Duration;
 

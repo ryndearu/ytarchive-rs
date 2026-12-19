@@ -1,5 +1,3 @@
-//! Filename-template values (`FormatInfo`) and file metadata (`MetaInfo`).
-
 use chrono::{DateTime, Local, Utc};
 
 use crate::types::{FormatInfo, MetaInfo, PlayerResponse, YtdlpExtraction, new_format_info};
@@ -115,7 +113,6 @@ pub fn format_info_from_ytdlp(info: YtdlpExtraction, page_url: String) -> Format
         }
         None => String::new(),
     };
-    // Without a start time, the date parts still come from the upload date.
     if start_date.is_empty() {
         let (date_buf, date_len) = take_digits::<8>(&info.upload_date);
         let date_str = std::str::from_utf8(date_buf.get(..date_len).unwrap_or_default()).unwrap_or("");

@@ -1,5 +1,3 @@
-//! `--ytdlp-info` mode: yt-dlp provides status, metadata, and URLs.
-
 use std::mem;
 
 use super::wait::PollTimer;
@@ -134,8 +132,6 @@ impl Extractor {
         }
     }
 
-    /// Runs yt-dlp until the stream is no longer upcoming (waiting as
-    /// configured) and has usable URLs and a sequence boundary.
     async fn extract_usable(&mut self, probe_head: bool) -> Option<YtdlpExtraction> {
         let waiting_on_channel = self.is_channel && !self.in_progress && self.retry_secs.is_some();
         let mut retries = 0u32;

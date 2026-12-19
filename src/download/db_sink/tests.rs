@@ -27,7 +27,6 @@ async fn stores_out_of_order_and_exports_in_order() {
     assert!(matches!(sink.push(4, None).await.unwrap()[..], [Event::Gap(4)]));
     drop(sink);
 
-    // Reopen: data persisted, duplicates replaced.
     let mut sink = DbSink::open(&database_path, 0o644).unwrap();
     assert_eq!(sink.stored_async().await.unwrap(), HashSet::from([1, 2, 3]));
     sink.push(2, Some(frag(2, b"<2>"))).await.unwrap();

@@ -1,6 +1,3 @@
-//! Shared types. The small ones live here; the larger groups have their own
-//! files.
-
 pub mod fragment;
 pub mod options;
 pub mod player_response;
@@ -32,7 +29,6 @@ pub const DEFAULT_FRAG_MAX_TRIES: u32 = 10;
 /// Background URL refresh interval (dreammu: 5h).
 pub const URL_REFRESH_INTERVAL_SECS: u64 = 5 * 3600;
 
-/// Every key available to the `%(key)s` output template.
 pub const FORMAT_INFO_KEYS: &[&str] = &[
     "id",
     "title",
@@ -91,7 +87,6 @@ pub fn itags_for_label(label: &str) -> Option<VideoItag> {
 /// `--print` template used with yt-dlp to get only the fields we need.
 pub const YTDLP_INFO_PRINT_TEMPLATE: &str = r#"{"id":%(id|null)j,"title":%(fulltitle,title|null)j,"channel_id":%(channel_id,uploader_id|null)j,"channel":%(channel,uploader|null)j,"description":%(description|null)j,"thumbnail":%(thumbnail|null)j,"upload_date":%(upload_date|null)j,"release_timestamp":%(release_timestamp|null)j,"timestamp":%(timestamp|null)j,"live_status":%(live_status|null)j,"is_live":%(is_live|null)j,"formats":%(formats.:.{format_id,url,protocol,manifest_url,target_duration})j}"#;
 
-/// One format in yt-dlp's JSON output (from `YTDLP_INFO_PRINT_TEMPLATE`).
 #[derive(Debug, Deserialize)]
 pub struct YtdlpFormat {
     #[serde(default)]
@@ -130,7 +125,6 @@ pub struct YtdlpRawInfo {
     pub formats: Option<Vec<YtdlpFormat>>,
 }
 
-/// yt-dlp's `live_status` values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LiveStatus {
     IsLive,
@@ -157,7 +151,6 @@ impl LiveStatus {
     }
 }
 
-/// Parsed and itag-indexed yt-dlp extraction result.
 #[derive(Debug, Clone, Default)]
 pub struct YtdlpExtraction {
     /// itag -> adaptive fragment URL.
@@ -180,7 +173,6 @@ pub struct YtdlpExtraction {
     pub is_live: bool,
 }
 
-/// One cookies.txt (Netscape format) entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetscapeCookie {
     /// Lowercased, without the `#HttpOnly_` prefix; may start with `.`.
@@ -209,7 +201,6 @@ pub struct DownloadState {
     pub skipped: u64,
     pub size: u64,
     pub temp_dir: PathBuf,
-    /// Path of the state file itself; not serialized.
     #[serde(skip)]
     pub file: PathBuf,
 }
@@ -218,7 +209,6 @@ fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 
-/// Values exposed to the `%(key)s` filename template.
 pub type FormatInfo = BTreeMap<String, String>;
 
 /// Metadata written to the final file (key -> value, values may be templates
@@ -249,7 +239,6 @@ pub struct SavedDownload {
     pub video_itag: Option<u32>,
 }
 
-/// Result of choosing which audio/video streams to download.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormatSelection {
     /// Quality label that matched, e.g. `1080p60` or `audio_only`.
@@ -268,7 +257,6 @@ impl FormatSelection {
     }
 }
 
-/// One value for the audio stream and one for the video stream.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PerType<T> {
     pub audio: T,

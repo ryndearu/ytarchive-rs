@@ -1,7 +1,5 @@
 name: Release
 
-# A pushed v* tag builds every platform and publishes the release, with a
-# changelog since the previous v* tag.
 on:
   push:
     tags: ["v*"]

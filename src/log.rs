@@ -1,5 +1,4 @@
-//! Leveled, colored logging to stderr, matching Go ytarchive's output format:
-//! `2006/01/02 15:04:05 LEVEL: message`.
+//! Lines match Go ytarchive's format: `2006/01/02 15:04:05 LEVEL: message`.
 
 use std::env;
 use std::fmt::Arguments;
@@ -46,7 +45,6 @@ impl Totals {
     }
 }
 
-/// Prints a status line per progress message until the channel closes.
 pub async fn report_progress(mut receiver: mpsc::UnboundedReceiver<ProgressInfo>, newlines: bool) -> Totals {
     let mut totals = Totals::default();
     let verbose = enabled(LogLevel::Info);
@@ -127,7 +125,6 @@ fn style(at: LogLevel, general: bool) -> (Option<&'static str>, &'static str) {
     }
 }
 
-/// Builds the line without the timestamp.
 fn format_line_styled(at: LogLevel, general: bool, msg: &str, color_on: bool, clear_line: bool) -> String {
     let clear = if clear_line { "\x1b[K" } else { "" };
     match style(at, general) {

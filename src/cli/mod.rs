@@ -1,7 +1,3 @@
-//! Command-line definition. Flag names match Go ytarchive so existing scripts
-//! work, including Go-style single-dash long flags (`-threads 4`, `-td DIR`).
-//! Options are grouped under headings like yt-dlp's help output.
-
 mod args;
 mod resolve;
 #[cfg(test)]

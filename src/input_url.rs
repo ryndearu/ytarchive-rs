@@ -1,5 +1,3 @@
-//! Classifies the URL given on the command line.
-
 use crate::error::{Error, Result};
 use crate::types::{AUDIO_ITAG, DataType, FragmentUrl, gvideo_param};
 
@@ -22,7 +20,6 @@ pub enum InputUrl {
 }
 
 impl InputUrl {
-    /// URL to hand to yt-dlp / fetch the watch page with.
     pub fn page_url(&self) -> String {
         match self {
             InputUrl::Video { id } => format!("https://www.youtube.com/watch?v={id}"),
@@ -94,8 +91,6 @@ pub fn parse_input_url(raw: &str) -> Result<InputUrl> {
     Err(Error::InvalidArg("the provided URL is not a known valid YouTube URL".into()))
 }
 
-/// Validates a googlevideo fragment URL for `data_type` and returns it as a
-/// fragment template plus its itag.
 pub fn parse_gvideo_url(raw: &str, data_type: DataType) -> Result<(FragmentUrl, u32)> {
     let parsed = reqwest::Url::parse(raw.trim())
         .map_err(|error| Error::InvalidArg(format!("error parsing Google Video URL: {error}")))?;

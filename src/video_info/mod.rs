@@ -1,7 +1,3 @@
-//! Retrieving stream status, metadata, and download URLs, including waiting
-//! for scheduled streams. Called once before downloading and again by the
-//! downloader to refresh URLs / check whether the stream is still live.
-
 mod channel;
 mod player;
 #[cfg(test)]
@@ -34,8 +30,6 @@ const MIN_UPDATE_INTERVAL: Duration = Duration::from_secs(DEFAULT_POLL_SECS);
 const MAX_RETRIES: u32 = 3;
 const RETRY_DELAY: Duration = Duration::from_secs(2);
 
-/// Shown when a stream is over and its live (fragmented) download is gone,
-/// whether or not YouTube has finished processing it.
 const ENDED_MESSAGE: &str = "Livestream has already ended; its live download no longer exists. Use yt-dlp instead.";
 
 pub struct Extractor {
@@ -46,7 +40,6 @@ pub struct Extractor {
     /// Page to query: a watch URL, or a channel's /live URL until resolved.
     pub page_url: String,
     pub is_channel: bool,
-    /// The channel's /live URL when the input was a channel.
     pub channel_url: Option<String>,
     pub members_only: bool,
     pub video_id: String,
@@ -256,7 +249,6 @@ impl Extractor {
         self.thumbnail = thumbnail;
         self.in_progress = true;
         self.live = live;
-        // Temporary channel-wait tracking is no longer needed once downloading.
         self.channel_skip_ids.clear();
         self.channel_skip_polls.clear();
         self.reported_unusable.clear();

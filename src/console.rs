@@ -1,10 +1,3 @@
-//! The console for the run (port of Go's util_windows.go, no-op outside
-//! Windows): keep the system from sleeping, enable ANSI colors, and turn off
-//! the console's QuickEdit mode, where a stray click starts a selection that
-//! pauses all output (and with it the download progress) until a key is
-//! pressed. All of it goes through safe wrapper crates, so there is no
-//! `unsafe` here. Also the stdin prompts, which exit on the first signal.
-
 use std::io::{self, BufRead, Write};
 #[cfg(windows)]
 use std::sync::OnceLock;
@@ -86,8 +79,9 @@ pub fn setup() -> ConsoleGuard {
     ConsoleGuard { _awake: awake }
 }
 
-/// Turns QuickEdit off, remembering the previous input mode. Fails quietly
-/// when stdin isn't a console (redirected, or no console at all).
+/// QuickEdit turns a stray click into a selection that pauses all output
+/// (and the progress line) until a key is pressed. Fails quietly when stdin
+/// isn't a console (redirected, or no console at all).
 #[cfg(windows)]
 fn disable_quick_edit() -> Option<()> {
     let stdin = io::stdin();

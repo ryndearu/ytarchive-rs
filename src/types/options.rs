@@ -1,5 +1,5 @@
-//! Immutable run options, resolved once from the CLI.
-//! Mutable runtime data lives in `session.rs` and `video_info/` so options can be shared freely.
+//! Mutable runtime data lives in `session/` and `video_info/`, so options can
+//! be shared freely.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -125,14 +125,12 @@ pub enum LogLevel {
     Trace,
 }
 
-/// How fragments are persisted before muxing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StorageMode {
     /// Append in order to a .ts file; out-of-order fragments buffered as temp
     /// files (or in RAM with `--no-frag-files`).
     #[default]
     DirectTs,
-    /// Store fragments in SQLite keyed by sequence; robust to gaps/recovery.
     Sqlite,
 }
 
@@ -145,7 +143,6 @@ pub struct Options {
     pub video_url: Option<String>,
     pub audio_url: Option<String>,
 
-    // Auth / extraction
     pub cookies_file: Option<PathBuf>,
     /// Repaired copy of `cookies_file` for yt-dlp, set when yt-dlp couldn't
     /// read the original (`ytdlp_cookies`); `None` = pass the original.
@@ -165,9 +162,7 @@ pub struct Options {
     pub output_format: String,
     pub temp_dir: Option<PathBuf>,
     pub lookalike_chars: bool,
-    /// Make file/folder names valid on Windows (default on Windows only).
     pub windows_filenames: bool,
-    /// Don't shorten titles to fit MAX_PATH (for Windows with long paths on).
     pub no_path_limit: bool,
     pub add_metadata: bool,
     /// `--metadata KEY=VALUE` overrides; empty value omits the key.
@@ -210,7 +205,6 @@ pub struct Options {
     pub ip_version: IpVersion,
     pub proxy: Option<reqwest::Url>,
 
-    // Output/logging
     pub log_level: LogLevel,
     pub status_newlines: bool,
     #[cfg(test)]

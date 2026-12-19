@@ -1,5 +1,3 @@
-//! Downloads kept for a `--recover-private` retry.
-
 use std::fs;
 
 use super::*;

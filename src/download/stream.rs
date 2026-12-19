@@ -1,6 +1,3 @@
-//! Downloading one stream (audio or video): parallel fragment workers feeding
-//! a storage sink, with resumable state.
-
 use std::collections::{BTreeSet, HashSet};
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -43,7 +40,6 @@ fn fresh_start(params: &StreamParams, target_duration: u32) -> u64 {
     cur
 }
 
-/// Accounts for a stored fragment of `bytes` bytes.
 fn record(params: &mut StreamParams, saver: Option<&StateSaver>, max_seq: Option<u64>, bytes: u64) {
     params.state.fragments += 1;
     params.state.size += bytes;
@@ -73,7 +69,6 @@ fn still_live(session: &Session) -> bool {
     session.is_live() && !session.is_unavailable()
 }
 
-/// Downloads one stream until it ends, is stopped, or fails to store data.
 pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) -> Result<StreamOutcome> {
     let data_type = params.data_type;
     let name = format!("{}-download", data_type.as_str());

@@ -1,6 +1,3 @@
-//! Waiting on a channel's `/live` page: polling an idle channel and going
-//! back to `/live` when the stream it showed can't be used.
-
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -77,12 +74,10 @@ impl Extractor {
         self.recheck_channel_after(secs).await;
     }
 
-    /// Waits `secs`, then has `fetch_video_info` look up the channel again.
     pub(super) async fn recheck_channel_after(&mut self, secs: u64) {
         self.recheck_channel = sleep_wall_clock(&self.cancel, Duration::from_secs(secs)).await;
     }
 
-    /// Restores channel `/live` polling and waits one poll interval.
     pub(super) async fn reset_and_wait_on_channel(&mut self, poll: &mut PollTimer) -> bool {
         self.reset_to_channel();
         let secs = self.retry_secs.unwrap_or(DEFAULT_POLL_SECS);

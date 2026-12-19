@@ -1,5 +1,3 @@
-//! SQLite storage tests.
-
 use std::fs;
 
 use rusqlite::Connection;
@@ -30,7 +28,6 @@ async fn sqlite_resume_fills_gap() {
         assert!(dir.join(format!("{old_name}.f140.sqlite")).exists());
         // Dropping PendingExport closes the DB without exporting yet.
         drop(first.pending_export);
-        // No temp fragment files are used in SQLite mode.
         assert!(
             !fs::read_dir(&dir).unwrap().any(|entry| entry.unwrap().file_name().to_string_lossy().contains(".frag"))
         );
@@ -118,7 +115,6 @@ async fn keep_existing_db_preserves_uncheckpointed_wal() {
     assert!(dir.join("out.f140.sqlite.old").exists());
     assert!(dir.join("out.f140.sqlite.old-wal").exists());
 
-    // The uncheckpointed row must still be readable from the .old backup.
     let old_conn = Connection::open(dir.join("out.f140.sqlite.old")).unwrap();
     let data: Vec<u8> = old_conn.query_row("SELECT data FROM segments WHERE seq = 7", [], |row| row.get(0)).unwrap();
     assert_eq!(data, [0xDE, 0xAD, 0xBE, 0xEF]);
@@ -197,7 +193,6 @@ async fn sqlite_failed_export_keeps_database_for_retry() {
     assert!(out.pending_export.unwrap().export().await.is_err());
     fs::remove_dir(&blocked).unwrap();
 
-    // The database remains intact and exports cleanly on retry.
     let database = DbSink::open(&dir.join("out.f140.sqlite"), 0o644).unwrap();
     let (count, _) = database.export(&blocked, 0o644).unwrap();
     assert_eq!(count, 4);

@@ -3,8 +3,6 @@ use std::fs;
 use super::*;
 use crate::test_http::TestDir;
 
-/// A `.ts` resumed after YouTube stopped serving its next fragments starts
-/// at the oldest one it still serves, counting the rest as skipped.
 #[tokio::test]
 async fn resumed_start_skips_expired_fragments() {
     let dir = TestDir::new("sink-skip");

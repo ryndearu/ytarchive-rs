@@ -314,7 +314,6 @@ fn cleanup_stale_cookie_files(dir: &Path, current: &Path, cutoff: SystemTime) {
     }
 }
 
-/// Deletes the repaired copy, if any.
 pub fn remove() {
     if let Some(active) = lock(&ACTIVE).take() {
         // Release the lock handle before removing the lock file (required on Windows).

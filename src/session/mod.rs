@@ -1,6 +1,3 @@
-//! State shared by all download tasks of one stream: current fragment URLs,
-//! live/unavailable/finished flags, and URL refreshing.
-
 mod periodic;
 #[cfg(test)]
 mod tests;
@@ -87,7 +84,6 @@ impl Session {
         *lock(self.urls.get(data_type)) = url;
     }
 
-    /// Adds `url` to the URLs recovery can use.
     pub fn remember(&self, data_type: DataType, url: &FragmentUrl) {
         let mut known = lock(self.known.get(data_type));
         if !known.contains(url) {
@@ -121,7 +117,6 @@ impl Session {
         lock(self.urls.get(data_type)).as_ref() == Some(url)
     }
 
-    /// Whether `data_type` has a URL other than `old`.
     fn has_url_other_than(&self, data_type: DataType, old: &FragmentUrl) -> bool {
         lock(self.urls.get(data_type)).as_ref().is_some_and(|url| url != old)
     }
@@ -136,7 +131,6 @@ impl Session {
         lock(self.known.get(data_type)).clone()
     }
 
-    /// Number of distinct URLs recorded for `data_type`.
     pub fn known_url_count(&self, data_type: DataType) -> usize {
         lock(self.known.get(data_type)).len()
     }
@@ -234,7 +228,6 @@ impl Session {
         self.has_url_other_than(data_type, current)
     }
 
-    /// Session for tests: fixed URLs, no extractor.
     #[cfg(test)]
     pub fn for_test(opts: Options, audio: Option<FragmentUrl>, live: bool) -> Arc<Self> {
         Self::for_test_inner(opts, audio, live, None)

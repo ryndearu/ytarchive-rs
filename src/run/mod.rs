@@ -1,8 +1,3 @@
-//! Entry point for downloads: one run, or with `--monitor-channel` a loop
-//! that keeps recording a channel's streams. A run is the top-level flow for
-//! one stream: resolve the URL, fetch info, download (output paths, the
-//! audio/video download tasks), and finish (merge or handle an interrupt).
-
 mod download;
 #[cfg(test)]
 mod tests;
@@ -29,8 +24,6 @@ pub fn exit_code(code: i32) -> ExitCode {
     ExitCode::from(u8::try_from(code).unwrap_or(1))
 }
 
-/// Result of one run: exit code, the video it was for (if resolved), and
-/// whether a download was attempted.
 pub struct RunResult {
     pub code: i32,
     pub video_id: Option<String>,
@@ -46,8 +39,8 @@ impl RunResult {
     }
 }
 
-/// Downloads one stream. `skip_ids`: videos already recorded by the channel
-/// monitor, which are not downloaded again.
+/// `skip_ids`: videos already recorded by the channel monitor, which are not
+/// downloaded again.
 pub async fn run(
     opts: Arc<Options>,
     http: Http,

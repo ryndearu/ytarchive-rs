@@ -1,6 +1,3 @@
-//! After downloading: Ctrl-C choices (merge / keep files / keep resume
-//! state), moving files to the final directory, and muxing.
-
 mod merge;
 
 use std::mem;
@@ -18,7 +15,6 @@ use crate::types::{Action, Options};
 use crate::util::{try_delete, try_move};
 use crate::{log_error, log_warn};
 
-/// A file produced in the temp dir and where it ends up.
 #[derive(Debug, Clone)]
 pub struct Moved {
     pub temp: PathBuf,
@@ -141,7 +137,6 @@ impl Finish<'_> {
         self.keep_for_retry
     }
 
-    /// After merging: removes the temp dir, or keeps it for retrying.
     fn cleanup_or_keep(&self, moves_ok: bool) {
         let Some(until) = self.retry_until() else {
             self.cleanup_temp(moves_ok);

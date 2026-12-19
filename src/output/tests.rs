@@ -15,7 +15,6 @@ fn format_info(title: &str) -> FormatInfo {
     info
 }
 
-/// Options with `--windows-filenames` on or off.
 fn opts(format: &str, windows: bool) -> Options {
     Options { output_format: format.into(), windows_filenames: windows, ..Default::default() }
 }

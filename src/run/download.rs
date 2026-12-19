@@ -1,6 +1,3 @@
-//! One stream's download once its info is known: output paths, the
-//! audio/video download tasks, and handing over to `Finish`.
-
 use std::fs;
 use std::mem;
 use std::sync::Arc;

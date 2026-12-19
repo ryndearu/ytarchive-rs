@@ -1,11 +1,6 @@
-//! `--recover-private`: recovering fragments after a stream goes private or
-//! unavailable mid-download (idea from livestream_dl). Download URLs that were already handed out keep
-//! working for a while (until their `expire` time, usually about 6 hours
-//! after they were issued), even when the watch page no longer gives out new
-//! ones. So instead of giving up, every missing fragment is retried in rounds
-//! with every URL the session has used, until all are stored, the URLs expire,
-//! or rounds stop making progress. Needs SQLite storage, since recovered
-//! fragments arrive out of order.
+//! Download URLs already handed out keep working until their `expire` time
+//! (usually about 6 hours after issue), even when the watch page no longer
+//! gives out new ones. Needs SQLite: recovered fragments arrive out of order.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -39,7 +34,6 @@ const MAX_IDLE_ROUNDS: u32 = 12;
 #[derive(Debug, Clone, Copy)]
 pub struct Span {
     pub start: u64,
-    /// Newest known fragment.
     pub head: u64,
     pub end: Option<u64>,
 }
@@ -66,7 +60,6 @@ impl Span {
     }
 }
 
-/// The URLs that haven't expired.
 fn usable(urls: Vec<FragmentUrl>) -> Vec<FragmentUrl> {
     let now = unix_now();
     urls.into_iter().filter(|url| !url.is_expired(now)).collect()
@@ -78,7 +71,6 @@ pub fn usable_until(urls: &[FragmentUrl]) -> Option<u64> {
     usable(urls.to_vec()).iter().map(|url| url.expires_at().unwrap_or(u64::MAX)).max()
 }
 
-/// Local time for Unix seconds, for messages.
 pub fn local_time(unix: u64) -> String {
     local_unix_timestamp(i64::try_from(unix).unwrap_or(i64::MAX))
 }

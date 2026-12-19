@@ -118,7 +118,6 @@ fn retry_stream_clamping() {
     assert_eq!(options.merge_on_cancel, Action::Do);
     let options = opts(&["y", "--monitor-channel", "--no-merge", channel, "best"]).unwrap();
     assert_eq!(options.merge_on_cancel, Action::DoNot);
-    // A video URL is downloaded once, without the monitoring defaults.
     let options = opts(&["y", "--monitor-channel", "-r", "20", "https://youtu.be/abcdefghijk", "best"]).unwrap();
     assert_eq!(options.retry_stream, Some(Duration::from_secs(20)));
     assert_eq!(options.merge_on_cancel, Action::Ask);
@@ -171,7 +170,6 @@ fn option_resolution() {
     ])
     .unwrap();
     assert_eq!((options.storage, options.recover_private), (StorageMode::Sqlite, false));
-    // State files record it, and a later run may start elsewhere.
     let temp_dir = options.temp_dir.unwrap();
     assert!(temp_dir.is_absolute() && temp_dir.ends_with("tmp"), "{}", temp_dir.display());
     assert!(options.windows_filenames);
@@ -187,7 +185,6 @@ fn option_resolution() {
     assert_eq!(options.save_state_on_cancel, Action::Do);
     assert!(Cli::try_parse_from(os_args(&["y", "--windows-filenames", "--no-windows-filenames"])).is_err());
 
-    // Googlevideo flags take precedence over positionals and ignore watch-mode conflicts.
     let video_url = "https://rr1---sn-x.googlevideo.com/videoplayback?itag=299&noclen=1";
     let options = opts(&["y", "--video-url", video_url, "--ytdlp-info", "--members-only", "u", "best"]).unwrap();
     assert_eq!(options.url.as_deref(), Some(video_url));

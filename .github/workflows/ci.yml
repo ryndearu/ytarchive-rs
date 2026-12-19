@@ -28,7 +28,6 @@ on:
 permissions:
   contents: read
 
-# A newer push replaces the running check.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true

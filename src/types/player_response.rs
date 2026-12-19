@@ -1,5 +1,4 @@
-//! `ytInitialPlayerResponse` / `ytInitialData` from YouTube pages, trimmed to
-//! the fields used. Every field defaults so partial responses still parse.
+//! Every field defaults so partial responses still parse.
 
 use std::fmt;
 use std::marker::PhantomData;

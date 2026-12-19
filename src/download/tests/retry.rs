@@ -1,6 +1,3 @@
-//! Retrying fragments: streams that end or expire mid-download, backing
-//! off, near-head handling, and giving up on stuck live fragments.
-
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use tokio::time::{sleep, timeout};

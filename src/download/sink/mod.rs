@@ -1,6 +1,3 @@
-//! Where downloaded fragments are stored: the in-order `.ts` writer
-//! (default) or the SQLite store (`--sqlite`).
-
 mod ts;
 
 use std::collections::HashSet;
@@ -24,7 +21,6 @@ use crate::types::{FragData, FragmentMime};
 use crate::util::{remove_file_with_retry, rename_with_retry, rename_with_retry_async};
 use crate::{log_debug, log_info, log_warn};
 
-/// What happened to fragments handed to a sink.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
     /// A fragment was stored; bytes stored.
@@ -38,7 +34,6 @@ pub enum Sink {
     Db(DbSink, PathBuf),
 }
 
-/// An opened sink plus where downloading starts and what to skip.
 pub struct Opened {
     pub sink: Sink,
     pub cur: u64,
@@ -83,7 +78,6 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Extracts `.f{itag}` from a `{base}.f{itag}.ts` data file path.
 fn itag_suffix(data_file: &Path) -> Option<String> {
     let stem = data_file.file_stem()?.to_str()?;
     let (_, itag) = stem.rsplit_once(".f")?;
@@ -113,8 +107,6 @@ fn find_unique_by_suffix(dir: &Path, suffixes: [&str; 2]) -> io::Result<[Option<
     Ok(found.map(|(count, path)| path.filter(|_| count == 1)))
 }
 
-/// Renames SQLite `-wal` and `-shm` sidecars alongside a moved database,
-/// removing any stale destination sidecar when the source has none.
 fn rename_db_sidecars(from: &Path, to: &Path, name: &str) -> io::Result<()> {
     for suffix in ["-wal", "-shm"] {
         let sidecar_path = with_suffix(from, suffix);
@@ -169,7 +161,6 @@ fn adopt_renamed_storage(data_file: &Path, database_path: &Path, name: &str) -> 
     Ok(())
 }
 
-/// Runs blocking file work off the async threads.
 async fn blocking(work: impl FnOnce() -> io::Result<()> + Send + 'static) -> io::Result<()> {
     spawn_blocking(work).await.unwrap_or_else(|error| Err(io::Error::other(error)))
 }
@@ -280,7 +271,6 @@ pub(super) async fn keep_existing_db(database_path: &Path, name: &str) -> io::Re
     .await
 }
 
-/// A SQLite database ready to export to `.ts`, deferred until all streams finish.
 pub struct PendingExport {
     database: DbSink,
     out: PathBuf,

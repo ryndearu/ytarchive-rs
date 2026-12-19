@@ -1,6 +1,3 @@
-//! File operations: permissions, Windows lock retries, atomic writes, and
-//! moves across filesystems.
-
 use std::fs;
 use std::io::{self, BufWriter, Read, Write};
 #[cfg(unix)]
@@ -215,7 +212,6 @@ pub fn try_delete(path: &Path) {
     }
 }
 
-/// Creates a new uniquely named directory `{parent}/{prefix}{random}`.
 pub fn create_temp_dir(parent: &Path, prefix: &str, mode: u32) -> io::Result<PathBuf> {
     let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |duration| duration.as_nanos())
         ^ u128::from(process::id());

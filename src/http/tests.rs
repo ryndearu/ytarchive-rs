@@ -36,7 +36,6 @@ async fn non_success_status_is_error_without_query() {
     }
 }
 
-/// An empty or HTML response isn't saved as the thumbnail.
 #[tokio::test]
 async fn thumbnail_must_be_an_image() {
     let addr = test_http::serve(|request| {

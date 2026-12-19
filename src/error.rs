@@ -2,7 +2,6 @@ use std::io;
 
 use thiserror::Error;
 
-/// Crate-wide error type.
 #[derive(Debug, Error)]
 pub enum Error {
     #[error("http error: {0}")]

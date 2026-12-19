@@ -1,5 +1,3 @@
-//! Downloader tests against a local fake googlevideo server.
-
 mod recovery;
 mod resume;
 mod retry;
@@ -27,7 +25,6 @@ fn mp4_box(name: &str, payload: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// What the fake server returns for a sequence number.
 fn fragment_body(seq: u64) -> Vec<u8> {
     [
         mp4_box("ftyp", b"iso6"),
@@ -179,7 +176,6 @@ async fn download_quickly(session: Arc<Session>, dir: &Path, head: u64) -> Strea
         .unwrap()
 }
 
-/// Asserts that `0..fragments` were all stored, in order.
 fn assert_complete(out: &StreamOutcome, dir: &Path, fragments: u64) {
     assert!(out.skipped.is_empty(), "{:?}", out.skipped);
     assert_eq!(out.state.fragments, fragments);
@@ -253,7 +249,6 @@ async fn downloads_ended_stream_in_order() {
         assert!(out.skipped.is_empty());
 
         assert_eq!(progress_counts(&mut receiver).len(), 20);
-        // State file reflects the final state; no fragment files left behind.
         let saved = load_state(&dir.join("out.f140.state")).unwrap();
         assert_eq!(saved.fragments, 20);
         let leftovers: Vec<_> = fs::read_dir(&dir)

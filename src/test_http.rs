@@ -1,5 +1,3 @@
-//! Local HTTP/1.1 server and temp-directory helpers for tests.
-
 use std::fs;
 use std::future::Future;
 use std::net::SocketAddr;

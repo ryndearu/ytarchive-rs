@@ -1,6 +1,3 @@
-//! A fragment download worker: takes sequence numbers from the dispatcher
-//! and sends the results to the stream's writer.
-
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::mem;

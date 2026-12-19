@@ -1,5 +1,3 @@
-//! Writes the stored fragments in order to the `.ts` file.
-
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
@@ -23,9 +21,8 @@ const EXPORT_BUFFER: usize = 128 * 1024;
 const STREAM_ABOVE: i64 = 1024 * 1024;
 
 impl DbSink {
-    /// Writes all stored fragments in order to `out` (replacing it). The
-    /// first fragment keeps its `ftyp` box. Returns (fragments, bytes).
-    /// Deletes a partial `out` if writing fails.
+    /// Replaces `out`. The first fragment keeps its `ftyp` box. Returns
+    /// (fragments, bytes). Deletes a partial `out` if writing fails.
     pub fn export(&self, out: &Path, mode: u32) -> Result<(u64, u64)> {
         let res = self.write_export(out, mode);
         if res.is_err()
@@ -73,7 +70,6 @@ impl DbSink {
     }
 }
 
-/// `write_for_concat` for a row read in `chunk`-sized parts.
 fn write_blob(out: &mut impl Write, blob: &Blob, mime: &str, first: bool, chunk: &mut [u8]) -> Result<u64> {
     let ranges = concat_ranges(blob.len(), mime, first, |ofs| {
         let mut header = [0u8; 8];

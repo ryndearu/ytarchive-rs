@@ -1,7 +1,3 @@
-//! Small helpers: filesystem (honoring `--file-permissions` /
-//! `--directory-permissions`), locking and sleeping, and human-readable
-//! sizes and durations.
-
 pub mod filename;
 mod files;
 
@@ -94,7 +90,7 @@ pub fn format_size(bytes: u64) -> String {
     }
 }
 
-/// `1d2h3m4s`; zero-valued leading units are omitted, seconds always shown.
+/// `1d2h3m4s`; zero units are omitted, seconds always shown.
 pub fn seconds_to_duration_str(seconds: u64) -> String {
     let days = seconds / 86_400;
     let hours = seconds % 86_400 / 3600;

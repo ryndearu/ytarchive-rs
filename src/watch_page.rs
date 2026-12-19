@@ -1,6 +1,3 @@
-//! Scraping YouTube watch/channel pages for embedded JSON
-//! (`ytInitialPlayerResponse`, `ytInitialData`).
-
 use std::collections::HashSet;
 
 use bytes::Bytes;
@@ -22,7 +19,6 @@ const MAX_STREAM_ITEM_CHECK: usize = 5;
 /// Which `/streams` items count, by their members-only badge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MembersFilter {
-    /// `--members-only`.
     Only,
     /// No cookies: a members-only stream can't be played.
     Exclude,
@@ -147,7 +143,6 @@ fn stream_item(content: &RichItemContent) -> Option<StreamItem<'_>> {
     Some(StreamItem { id: &video.video_id, live, content })
 }
 
-/// Looks for a live stream on the /streams tab of a channel's /live URL.
 pub async fn fetch_newest_live_stream(
     http: &Http,
     live_url: &str,
@@ -302,7 +297,6 @@ mod tests {
             }
         }
 
-        // Only the first five items on /streams are checked.
         let mut items: Vec<_> =
             (0..5).map(|number| item_in(Layout::Lockup, &number.to_string(), false, false)).collect();
         items.push(item_in(Layout::Lockup, "late", true, false));

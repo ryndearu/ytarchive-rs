@@ -1,5 +1,3 @@
-//! Private-stream recovery tests (`--recover-private`).
-
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -7,7 +5,6 @@ use super::sqlite::sqlite_opts;
 use super::*;
 use crate::types::SavedDownload;
 
-/// `--recover-private` (which turns on SQLite).
 fn recovery_opts(threads: usize) -> Options {
     Options { recover_private: true, ..sqlite_opts(threads) }
 }
@@ -62,7 +59,6 @@ async fn recovery_gives_up_and_a_later_run_retries() {
     out.pending_export.unwrap().export().await.unwrap();
     assert_output(&dir.join("out.f140.ts"), 0..5);
 
-    // The database has what a later run needs.
     let kept = read_kept(&dir, 140).unwrap();
     assert_eq!(kept.info, *saved);
     assert_eq!(kept.head, Some(12));

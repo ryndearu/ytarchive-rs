@@ -1,5 +1,3 @@
-//! Quality parsing and audio/video format selection.
-
 use std::collections::HashMap;
 
 use crate::console::read_answer;
@@ -29,7 +27,6 @@ pub fn selectable_qualities(video_only: bool) -> Vec<&'static str> {
     out
 }
 
-/// `a, b, c, best`
 pub fn quality_list_string(qualities: &[&str]) -> String {
     let mut text: String = qualities.iter().map(|quality| format!("{quality}, ")).collect();
     text.push_str(DEFAULT_QUALITY);
@@ -160,7 +157,6 @@ pub fn select_fixed(urls: &UrlMap, video_itag: Option<u32>, video_only: bool) ->
     }
 }
 
-/// Ensures the URLs needed for the requested streams are present.
 pub fn validate(sel: &FormatSelection, video_only: bool) -> Result<()> {
     if video_only && sel.is_audio_only() {
         return Err(Error::NoUrls("video".into()));
@@ -314,7 +310,6 @@ mod tests {
             selection.audio_url.is_none() && validate(&selection, true).is_ok() && validate(&selection, false).is_err()
         );
 
-        // --no-audio skips audio_only and fails if no video formats are offered.
         assert!(try_select(&offered, &sel(&["audio_only"]), None, true).is_none());
         let selection = try_select(&offered, &sel(&["audio", "720p"]), None, true).unwrap();
         assert_eq!(selection.label, "720p");

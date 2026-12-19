@@ -1,8 +1,3 @@
-//! `--sqlite` storage (from livestream_dl): every fragment goes into a SQLite
-//! table keyed by sequence as soon as it arrives, so nothing waits in memory
-//! behind a slow or missing fragment. Resuming skips fragments already
-//! stored. At the end the table is exported in order to the `.ts` file.
-
 use std::collections::HashSet;
 use std::fs;
 use std::io;
@@ -24,14 +19,12 @@ pub struct DbSink {
     path: PathBuf,
 }
 
-/// Metadata updates committed alongside a fragment insert inside `push_with_meta`.
 #[derive(Default)]
 pub struct MetaUpdate {
     pub head: Option<u64>,
     pub urls: Vec<FragmentUrl>,
 }
 
-/// `x.f140.ts` -> `x.f140.sqlite`
 pub fn db_path(data_file: &Path) -> PathBuf {
     data_file.with_extension("sqlite")
 }
@@ -130,7 +123,6 @@ impl DbSink {
         &self.path
     }
 
-    /// Sequence numbers already stored.
     pub async fn stored_async(&self) -> Result<HashSet<u64>> {
         run_blocking(&self.conn, |conn| stored_with(conn)).await
     }
@@ -246,7 +238,6 @@ pub(super) struct Saved {
     pub head: Option<u64>,
 }
 
-/// At the end of a download: the URLs and the newest known fragment.
 pub(super) async fn save_end_async(
     session: &Session,
     data_type: DataType,
@@ -266,10 +257,8 @@ pub(super) async fn save_end_async(
     .await
 }
 
-/// One stream of a kept download.
 pub struct KeptStream {
     pub info: SavedDownload,
-    /// Newest known fragment.
     pub head: Option<u64>,
     /// Download URLs used, oldest first.
     pub urls: Vec<FragmentUrl>,

@@ -1,6 +1,4 @@
-//! Sequence-number math for `--live-from`, `--start-delay`, and the 7-day
-//! seek window, and the duration (`1d8h10m`, `-30m`) and time (`12:30:05`)
-//! strings they take, parsed like Go's str2duration and hhmmss.
+//! Durations and time strings are parsed like Go's str2duration and hhmmss.
 
 use std::time::Duration;
 
@@ -8,7 +6,6 @@ use crate::error::{Error, Result};
 use crate::types::LIVE_MAXIMUM_SEEKABLE_SECS;
 use crate::util::seconds_to_duration_and_time_str;
 
-/// Where to start downloading, and a message describing it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveFrom {
     pub start_sq: u64,
@@ -23,7 +20,6 @@ pub fn seekable_start_sq(last_sq: u64, target_duration: u32) -> u64 {
     last_sq.saturating_sub(LIVE_MAXIMUM_SEEKABLE_SECS / u64::from(target_duration))
 }
 
-/// Number of fragments covering `secs`, rounded up to whole fragments.
 fn frags_for(secs: u64, target_duration: u32) -> u64 {
     secs.div_ceil(u64::from(target_duration.max(1)))
 }
@@ -194,7 +190,6 @@ pub fn parse_time_string(input: &str) -> Option<Duration> {
     let mut secs: u64 = 0;
     for (index, part) in parts.iter().enumerate() {
         let value: u64 = part.parse().ok()?;
-        // Minutes/seconds after the first component must be < 60.
         if index > 0 && value >= 60 {
             return None;
         }

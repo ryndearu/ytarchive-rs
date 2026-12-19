@@ -1,5 +1,3 @@
-# Prints a collapsible list of the commits since the last v* tag before a
-# commit, for the release and nightly notes.
 # Usage: bash changelog.sh SHA COMPARE_END [TAG_TO_SKIP]
 set -euo pipefail
 sha=$1

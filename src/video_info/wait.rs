@@ -1,6 +1,3 @@
-//! Waiting for a stream: the wall-clock sleep, the prompts, and a scheduled
-//! (`PLAYABLE_OFFLINE`) stream.
-
 use std::time::Duration;
 
 use chrono::Utc;
@@ -15,7 +12,6 @@ use crate::types::{Action, DEFAULT_POLL_SECS, PlayerResponse};
 use crate::util::{sleep_or_cancel, sleep_wall_clock};
 use crate::{log, log_debug, log_error, log_general, log_warn};
 
-/// Tracks retry count and elapsed wait seconds across polling loops.
 pub(super) struct PollTimer {
     pub waited: u64,
     pub retries: u32,
@@ -104,7 +100,6 @@ impl Extractor {
         poll.step(&self.cancel, secs).await
     }
 
-    /// Asks whether to wait for the scheduled time, poll, or give up.
     pub(super) async fn ask_wait_for_stream(&mut self) -> bool {
         explain(
             "This stream is likely a future scheduled livestream.\n\
@@ -149,8 +144,6 @@ impl Extractor {
         Some(Duration::from_secs(until_start.map_or(DEFAULT_POLL_SECS, |seconds| seconds as u64)))
     }
 
-    /// Waits for a `PLAYABLE_OFFLINE` (scheduled) stream according to `--wait`
-    /// / `--retry-stream` or its scheduled start time.
     pub(super) async fn handle_offline(
         &mut self,
         player_response: &PlayerResponse,

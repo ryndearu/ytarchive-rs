@@ -1,8 +1,6 @@
 name: Audit
 
-# Checks the dependencies in Cargo.lock with cargo-deny (deny.toml): weekly (new
-# advisories appear without any change here), and whenever the dependencies
-# change.
+# Weekly too: new advisories appear without any change here.
 on:
   schedule:
     - cron: "23 17 * * 5" # Saturday 00:23 GMT+7
@@ -30,7 +28,5 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
-      # A vulnerable dependency, a license not in deny.toml, or a source other
-      # than crates.io fails.
       - name: Deny
         run: cargo deny --locked check -W unmaintained -W unsound

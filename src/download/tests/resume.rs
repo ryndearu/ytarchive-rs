@@ -1,5 +1,3 @@
-//! Resuming `.ts` downloads from a state file.
-
 use std::fs;
 
 use super::sqlite::sqlite_opts;

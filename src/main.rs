@@ -1,4 +1,3 @@
-// Unsafe code is only allowed where it's truly necessary; there is none now.
 #![forbid(unsafe_code)]
 
 /// Version string stamped by build.rs: `v0.1.0 (date)` for releases,

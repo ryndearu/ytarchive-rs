@@ -1,5 +1,3 @@
-//! Fragment-level data passed between download workers and the writer.
-
 use std::borrow::Cow;
 use std::fmt;
 use std::path::PathBuf;
@@ -9,7 +7,6 @@ use bytes::Bytes;
 use reqwest::Url;
 use reqwest::header::HeaderValue;
 
-/// Which half of the stream a worker is handling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DataType {
     Audio,
@@ -25,7 +22,6 @@ impl DataType {
     }
 }
 
-/// Where a downloaded fragment's bytes are held until written in order.
 #[derive(Debug, Clone)]
 pub enum FragData {
     Memory(Bytes),
@@ -84,7 +80,6 @@ impl fmt::Display for FragmentMime {
     }
 }
 
-/// A downloaded fragment ready to be written.
 #[derive(Debug, Clone)]
 pub struct Fragment {
     pub seq: u64,
@@ -109,7 +104,6 @@ pub struct ProgressInfo {
 /// failing.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StreamProgress {
-    /// Fragments downloaded so far.
     pub downloaded: u64,
     /// No new fragments are started: too much data is waiting in memory
     /// behind one that is missing, or every fragment of the capture has
@@ -118,11 +112,9 @@ pub struct StreamProgress {
     /// Every fragment of a `--capture-duration` download has been handed
     /// out, so nothing may download again to show a fragment is stuck.
     pub capture_done: bool,
-    /// Newest known head sequence number across the stream.
     pub max_seq: Option<u64>,
 }
 
-/// Per-worker retry state for a single fragment.
 #[derive(Debug, Clone)]
 pub struct FragThreadState {
     pub name: String,
@@ -218,7 +210,6 @@ impl FragmentUrl {
         (&self.prefix, &self.suffix)
     }
 
-    /// Rebuilds a URL stored with `parts`.
     pub fn from_parts(prefix: String, suffix: String) -> Self {
         let mut url = Self { prefix, suffix, referer: None, expires_at: None };
         if let Ok(parsed) = Url::parse(&url.base()) {
@@ -301,7 +292,6 @@ fn split_path_style(url: &str) -> Option<(String, String)> {
     Some((format!("{start}/videoplayback/{}", kept.join("/")), query))
 }
 
-/// Removes every `sq=` query parameter, keeping the rest of the URL as-is.
 fn strip_sq_param(url: &str) -> String {
     let Some((base, query)) = url.split_once('?') else {
         return url.to_string();

@@ -1,7 +1,3 @@
-//! Stream info extraction: parsing yt-dlp's `--print` JSON into an
-//! extraction, and probing the latest fragment sequence (`X-Head-Seqnum`) via
-//! HEAD, which yt-dlp doesn't report.
-
 mod command;
 
 use std::time::Duration;
@@ -139,7 +135,6 @@ async fn finish_extraction(http: &Http, raw: YtdlpRawInfo, cancel: &Cancellation
     Ok(info)
 }
 
-/// Full extraction: run yt-dlp (with retries), parse, and probe the last sequence.
 pub async fn extract(
     http: &Http,
     opts: &Options,
@@ -180,8 +175,8 @@ pub async fn extract_once(
     finish_extraction(http, raw, cancel).await
 }
 
-/// Reads the `X-Head-Seqnum` header (latest available fragment) via HEAD,
-/// rotating across candidate adaptive format URLs on retry.
+/// The latest available fragment (`X-Head-Seqnum`, which yt-dlp doesn't
+/// report), read via HEAD, rotating across candidate URLs on retry.
 async fn probe_x_head_seqnum_candidates(http: &Http, urls: &[String], cancel: &CancellationToken) -> Option<u64> {
     if urls.is_empty() {
         return None;

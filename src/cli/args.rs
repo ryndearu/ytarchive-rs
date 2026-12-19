@@ -1,5 +1,3 @@
-//! Rewriting Go-style flags for clap, and splitting `--ytdlp-opts`.
-
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::mem;
@@ -95,7 +93,6 @@ pub(super) fn split_ytdlp_opts(input: &str) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// Go flag aliases that are multi-character but single-dash.
 const GO_SHORT_ALIASES: &[(&str, &str)] =
     &[("td", "temporary-dir"), ("dp", "directory-permissions"), ("fp", "file-permissions")];
 
@@ -174,7 +171,6 @@ where
                 None => (None, None),
             }
         } else if let Some(character) = text.strip_prefix('-').and_then(|rest| rest.chars().next()) {
-            // Plain single-char short flag like `-o`.
             if short_takes_value.contains(&character) && text.len() == 2 {
                 skip_next = true;
             }

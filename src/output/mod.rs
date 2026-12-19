@@ -1,5 +1,3 @@
-//! Output file naming, final/temporary directories, and resume state files.
-
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -37,9 +35,6 @@ impl OutputPlan {
             && dir.file_name().is_some_and(|name| name.to_string_lossy().starts_with(&format!("{video_id}__")))
     }
 
-    /// Whether the temp dir is ours to delete afterwards: it must be a
-    /// `{video_id}__XXXX` dir we create, never an arbitrary dir named in a
-    /// state file.
     pub fn owns_temp_dir(&self, video_id: &str) -> bool {
         self.owns_dir(&self.temp_dir, video_id)
     }
@@ -97,8 +92,6 @@ impl OutputPlan {
     }
 }
 
-/// Deletes each `.ts` path with every extension in `extensions`, then
-/// `extra_files`.
 pub fn remove_stream_files(ts_files: &[&Path], extensions: &[&str], extra_files: &[&Path]) {
     for path in ts_files {
         for extension in extensions {
@@ -158,7 +151,6 @@ pub fn final_location(opts: &Options, format_info: &FormatInfo) -> Result<(PathB
     Ok((dir, name))
 }
 
-/// Absolute directory part of a formatted output path.
 fn output_dir(opts: &Options, full: &str, style: NameStyle) -> PathBuf {
     let mut dir = Path::new(full).parent().map(Path::to_path_buf).unwrap_or_default();
     // Relative templates must stay relative (a value can't make them absolute).

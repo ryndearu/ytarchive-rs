@@ -1,6 +1,3 @@
-//! Downloading one fragment: when to retry it, give up on it, or end the
-//! stream, and how long to wait between attempts.
-
 use std::fmt::Display;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -87,7 +84,6 @@ pub(super) fn header_u64(headers: &HeaderMap, name: &str) -> Option<u64> {
     headers.get(name)?.to_str().ok()?.trim().parse().ok()
 }
 
-/// The request for fragment `seq` from `url`, with the headers YouTube expects.
 pub(super) fn fragment_request(session: &Session, url: &FragmentUrl, seq: u64) -> reqwest::RequestBuilder {
     let mut req =
         session.http.client.get(url.for_seq(seq)).header(ORIGIN, HeaderValue::from_static("https://www.youtube.com"));
@@ -273,7 +269,6 @@ fn stuck_while_live(state: &mut FragThreadState, progress: StreamProgress) -> bo
     state.stuck_rounds >= STUCK_ROUNDS && behind >= enough
 }
 
-/// Decision after a failed fragment attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetryDecision {
     Retry,
@@ -284,11 +279,6 @@ pub enum RetryDecision {
     EndOfStream,
 }
 
-/// Whether to keep retrying after a failed attempt. When the per-fragment
-/// try limit is hit: while live and available, start over (unless only this
-/// fragment is failing); once the stream has ended or gone unavailable, give
-/// up (or allow a few extra rounds for fragments well behind the head, or end
-/// the stream near the head).
 pub fn continue_fragment_download(
     session: &Session,
     state: &mut FragThreadState,

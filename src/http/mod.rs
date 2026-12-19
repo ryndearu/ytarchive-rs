@@ -1,5 +1,3 @@
-//! Shared HTTP client: proxy, forced IP version, timeouts, and cookies.
-
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
@@ -39,7 +37,6 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 /// Above any fragment, so a wrong `Content-Length` can't reserve much.
 const PREALLOCATE_LIMIT: u64 = 64 << 20;
 
-/// Reads a small error body so its HTTP/1.1 connection can be reused.
 pub async fn drain(cancel: &CancellationToken, mut response: Response) {
     let closing =
         response.headers().get(CONNECTION).is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"close"));
@@ -130,7 +127,6 @@ impl Http {
         Ok(Self { client: builder.build()? })
     }
 
-    /// GETs `url` and returns the body, stopping immediately if `cancel` triggers.
     pub async fn get_bytes_cancellable(&self, url: &str, cancel: &CancellationToken) -> Result<Bytes> {
         let resp = tokio::select! {
             biased;
@@ -196,7 +192,6 @@ fn needs_default_consent(cookies: &CookieSet) -> bool {
     })
 }
 
-/// A status worth retrying later: a timeout, rate limit, or server error.
 pub fn is_transient_status(status: u16) -> bool {
     status == 408 || status == 429 || status >= 500
 }
@@ -220,7 +215,6 @@ fn redact_videoplayback_path(path: &str) -> &str {
     path.find(MARKER).and_then(|at| path.get(..at + MARKER.len() - 1)).unwrap_or(path)
 }
 
-/// Clears embedded credentials from a proxy URL before logging it.
 pub fn redact_proxy(url: &Url) -> Url {
     let mut redacted = url.clone();
     if !redacted.username().is_empty() && redacted.set_username("").is_err() {
@@ -349,7 +343,6 @@ pub fn redact_proxy_args(args: &[String]) -> Vec<String> {
     out
 }
 
-/// Drops the query string, which for googlevideo URLs carries signatures and IPs.
 fn redact_query(url: &str) -> String {
     redact_videoplayback_path(url.split_once('?').map_or(url, |(base, _)| base)).to_string()
 }

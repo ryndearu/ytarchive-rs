@@ -36,7 +36,6 @@ pub fn enter_prompt() -> PromptGuard {
     PromptGuard
 }
 
-/// The signals that count as an interrupt.
 struct Signals {
     #[cfg(windows)]
     ctrl_c: CtrlC,
@@ -132,7 +131,6 @@ impl Interrupt {
         interrupt
     }
 
-    /// An interrupt that already got `code` (130 or 143), without listening.
     #[cfg(test)]
     pub fn for_test(code: i32) -> Self {
         let interrupt = Self { signal: AtomicI32::new(code), token: CancellationToken::new() };
@@ -153,7 +151,6 @@ impl Interrupt {
         if self.terminated() { 143 } else { 2 }
     }
 
-    /// A token for one run, cancelled on interrupt.
     pub fn child_token(&self) -> CancellationToken {
         self.token.child_token()
     }

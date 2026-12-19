@@ -1,7 +1,3 @@
-//! In-order `.ts` writer (default storage): appends fragments in sequence
-//! order, buffering out-of-order arrivals in memory or as temp files, and
-//! stripping the MP4 boxes that keep fragments from concatenating.
-
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, SeekFrom, Write};
@@ -19,8 +15,6 @@ use crate::types::{DownloadState, FragData, Fragment};
 use crate::util::{apply_mode, remove_file_with_retry};
 use crate::{log_debug, log_info, log_warn};
 
-/// Default storage: fragments appended in sequence order to the `.ts` file;
-/// out-of-order arrivals wait in memory (or as temp files) until their turn.
 pub struct TsSink {
     /// Written only on the blocking pool, unbuffered, so a write error is
     /// reported for the fragment that caused it.
@@ -50,7 +44,6 @@ pub async fn fragment_bytes(data: &FragData) -> io::Result<Bytes> {
     }
 }
 
-/// `remove_frag_file` for many fragments, on one blocking thread.
 pub async fn remove_frag_files(fragments: impl IntoIterator<Item = Fragment>) {
     let paths: Vec<PathBuf> = fragments
         .into_iter()
@@ -226,8 +219,6 @@ fn scan_boxes(total: usize, mut header_at: impl FnMut(usize) -> Option<[u8; 8]>)
     out
 }
 
-/// The byte ranges of `total` bytes that remain without the named top-level
-/// boxes.
 fn kept_ranges(total: usize, names: &[&str], header_at: impl FnMut(usize) -> Option<[u8; 8]>) -> Vec<Range<usize>> {
     let mut kept = Vec::new();
     let mut pos = 0;
@@ -244,7 +235,6 @@ fn kept_ranges(total: usize, names: &[&str], header_at: impl FnMut(usize) -> Opt
     kept
 }
 
-/// Passes `data` to `write` in parts, without the named top-level boxes.
 fn write_without<E>(data: &[u8], names: &[&str], mut write: impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
     for range in kept_ranges(data.len(), names, |ofs| data.get(ofs..ofs + 8)?.first_chunk().copied()) {
         write(data.get(range).unwrap_or_default())?;
@@ -274,8 +264,6 @@ pub fn write_for_concat(out: &mut impl Write, data: &[u8], mime_type: &str, firs
     Ok(written)
 }
 
-/// The byte ranges `write_for_concat` would write, for a fragment of `total`
-/// bytes read in parts through `header_at`.
 pub fn concat_ranges(
     total: usize,
     mime_type: &str,

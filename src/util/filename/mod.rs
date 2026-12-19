@@ -1,5 +1,3 @@
-//! Output filename templating (`%(key)s`) and sanitizing.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -30,7 +28,6 @@ fn lookalike(character: char) -> Option<char> {
     })
 }
 
-/// How file and folder names are sanitized.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NameStyle {
     /// Replace forbidden characters with full-width lookalikes instead of `_`.
@@ -114,7 +111,6 @@ pub fn format_python_map(format: &str, vals: &BTreeMap<String, String>) -> Resul
 
 enum Piece<'a> {
     Text(&'a str),
-    /// The `key` of a `%(key)s` field.
     Key(&'a str),
 }
 

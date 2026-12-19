@@ -1,7 +1,3 @@
-//! Getting from an input URL to selected formats and stream facts, in one of
-//! three ways: extraction (the usual case), direct googlevideo URLs from the
-//! command line, or a kept download.
-//!
 //! A kept download is run again after its stream can no longer be looked up
 //! (it went private, or its live download is gone). With --recover-private,
 //! when a download ends with fragments missing, its database is kept with the
@@ -31,7 +27,6 @@ use crate::types::{
 use crate::video_info::Extractor;
 use crate::{log_error, log_general, log_warn};
 
-/// Everything known about the stream once formats are selected.
 pub struct Prepared {
     /// `None` for direct googlevideo URLs.
     pub extractor: Option<Extractor>,
@@ -178,7 +173,6 @@ async fn gvideo_selection(opts: &Options, input_itag: u32, input_url: FragmentUr
     })
 }
 
-/// Itags with a `{video_id}.f{itag}.state` file in `dir`.
 fn state_itags(dir: &Path, video_id: &str) -> Vec<u32> {
     let prefix = format!("{video_id}.f");
     let Ok(entries) = fs::read_dir(if dir.as_os_str().is_empty() { Path::new(".") } else { dir }) else {

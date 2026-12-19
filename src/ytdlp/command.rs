@@ -1,6 +1,3 @@
-//! Running yt-dlp: its command line, the process with a timeout, retries, and
-//! what its errors mean.
-
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -34,7 +31,6 @@ fn stderr_error_line(stderr: &str) -> &str {
         .unwrap_or("")
 }
 
-/// Runs yt-dlp once and returns stdout, stopping early on cancel.
 pub async fn run(opts: &Options, url: &str, ignore_no_formats: bool, cancel: &CancellationToken) -> Result<String> {
     #[cfg(test)]
     if let Some(stdout) = &opts.test_ytdlp_stdout {

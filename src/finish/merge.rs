@@ -1,5 +1,3 @@
-//! The normal end of a download: moving files into place and muxing.
-
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -23,7 +21,7 @@ async fn keep_copy(from: &Path, to: &Path, mode: u32) -> io::Result<()> {
 }
 
 impl Finish<'_> {
-    /// Moves files into place and muxes. Returns the exit code.
+    /// Returns the exit code.
     pub async fn finish(&mut self) -> i32 {
         if self.total_frags() == 0 {
             log_error!("No fragments were downloaded.");
@@ -239,7 +237,6 @@ impl Finish<'_> {
         self.mux.output.exists() && self.audio_mux.as_ref().is_none_or(|audio_mux| audio_mux.output.exists())
     }
 
-    /// Leaves only the given commands in the moved mux file.
     async fn rewrite_mux_file(&self, mux: Option<&MuxCommand>, audio_mux: Option<&MuxCommand>) {
         let Some(first) = mux.or(audio_mux) else {
             return;
