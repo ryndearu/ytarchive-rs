@@ -1,18 +1,19 @@
-mod periodic;
-#[cfg(test)]
-mod tests;
-
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::error::Result;
 use crate::http::Http;
-use crate::log_debug;
-use crate::types::{DataType, FormatSelection, FragmentUrl, Options, PerType};
-use crate::util::{clock_now, lock};
+use crate::types::{
+    AUDIO_ITAG, DataType, FormatSelection, FragmentUrl, LiveStatus, Options, PerType, URL_REFRESH_INTERVAL_SECS,
+    YtdlpExtraction,
+};
+use crate::util::{clock_now, elapsed_at_least, lock};
 use crate::video_info::Extractor;
+use crate::{log_debug, log_warn, ytdlp};
 
 #[cfg(test)]
 type RefreshHook = Arc<dyn Fn() -> Option<FragmentUrl> + Send + Sync>;
@@ -280,5 +281,207 @@ impl Session {
         };
         session.apply_selection(&sel);
         Arc::new(session)
+    }
+}
+
+const REFRESH_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+/// A failed scheduled refresh is tried again this soon rather than after
+/// another full interval, by which time the URLs would have expired.
+const FAILED_REFRESH_RETRY: Duration = Duration::from_secs(5 * 60);
+
+impl Session {
+    /// Background task replacing URLs every 5 hours (before they expire)
+    /// without pausing downloads. A failed refresh keeps the current URLs.
+    pub fn spawn_periodic_refresh(self: &Arc<Self>) -> Option<JoinHandle<()>> {
+        self.extractor.as_ref()?;
+        Some(tokio::spawn({
+            let session = Arc::clone(self);
+            async move {
+                let interval = Duration::from_secs(URL_REFRESH_INTERVAL_SECS);
+                let mut failed_at: Option<(SystemTime, Instant)> = None;
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = session.cancel.cancelled() => return,
+                        _ = tokio::time::sleep(REFRESH_CHECK_INTERVAL) => {}
+                    }
+                    let last = *lock(&session.last_url_refresh);
+                    if !elapsed_at_least(last, interval) {
+                        failed_at = None;
+                        continue;
+                    }
+                    if failed_at.is_some_and(|at| !elapsed_at_least(at, FAILED_REFRESH_RETRY)) {
+                        continue;
+                    }
+                    failed_at = if session.periodic_refresh_once().await { None } else { Some(clock_now()) };
+                }
+            }
+        }))
+    }
+
+    fn periodic_refresh_targets(&self) -> (bool, bool) {
+        let need_audio = !self.opts.video_only && self.has_url(DataType::Audio) && !self.is_finished(DataType::Audio);
+        let need_video =
+            self.video_itag.is_some() && self.has_url(DataType::Video) && !self.is_finished(DataType::Video);
+        (need_audio, need_video)
+    }
+
+    /// Returns `false` if the refresh failed and should be tried again soon.
+    async fn periodic_refresh_once(&self) -> bool {
+        let Some(mutex) = &self.extractor else { return true };
+        // Don't overlap with a retry-triggered refresh.
+        let Ok(mut extractor) = mutex.try_lock() else { return true };
+        if self.is_stopping() || self.is_unavailable() {
+            return true;
+        }
+        let (need_audio, need_video) = self.periodic_refresh_targets();
+        if !need_audio && !need_video {
+            return true;
+        }
+        log_debug!("Refreshing download URLs in background (5-hour interval)");
+        let info = ytdlp::extract_urls(&self.opts, &self.page_url, true, &self.cancel).await;
+        if self.is_stopping() || self.is_unavailable() {
+            return true;
+        }
+        let applied = self.apply_periodic_refresh(info);
+        // A later retry refresh that fails copies `extractor.live` back into
+        // the session, which would mark the ended stream live (or the
+        // private one available) again.
+        if !self.is_live() {
+            extractor.live = false;
+        }
+        extractor.unavailable |= self.is_unavailable();
+        applied
+    }
+
+    pub(crate) fn apply_periodic_refresh(&self, info: Result<YtdlpExtraction>) -> bool {
+        let (need_audio, need_video) = self.periodic_refresh_targets();
+        if !need_audio && !need_video {
+            return true;
+        }
+        let info = match info {
+            Ok(info) => info,
+            Err(error) if ytdlp::is_ended_error(&error) => {
+                log_debug!("Scheduled URL refresh: the stream ended: {error}");
+                self.live.store(false, Ordering::Relaxed);
+                return true;
+            }
+            Err(error) if ytdlp::is_permanent_error(&error) => {
+                log_warn!("Scheduled URL refresh: the stream can no longer be downloaded: {error}");
+                self.live.store(false, Ordering::Relaxed);
+                self.set_unavailable();
+                return true;
+            }
+            Err(error) => {
+                log_warn!(
+                    "Scheduled URL refresh failed ({error}); continuing with existing URLs and trying again in {} minutes",
+                    FAILED_REFRESH_RETRY.as_secs() / 60
+                );
+                return false;
+            }
+        };
+        let fresh = |itag: u32| info.urls.get(&itag).filter(|url| url.is_fragmented()).cloned();
+        let audio_url = need_audio.then(|| fresh(AUDIO_ITAG)).flatten();
+        let video_url = need_video.then(|| self.video_itag.and_then(fresh)).flatten();
+        let audio_ok = !need_audio || audio_url.is_some();
+        let video_ok = !need_video || video_url.is_some();
+        let applied_any = audio_url.is_some() || video_url.is_some();
+        if let Some(url) = audio_url {
+            self.set_url(DataType::Audio, Some(url));
+        }
+        if let Some(url) = video_url {
+            self.set_url(DataType::Video, Some(url));
+        }
+        if audio_ok && video_ok {
+            *lock(&self.last_url_refresh) = clock_now();
+            return true;
+        }
+        if matches!(info.live_status, LiveStatus::WasLive | LiveStatus::PostLive | LiveStatus::NotLive)
+            && info.urls.is_empty()
+        {
+            self.live.store(false, Ordering::Relaxed);
+            *lock(&self.last_url_refresh) = clock_now();
+            log_debug!("Scheduled URL refresh saw stream ended without live URLs; stopping periodic retries");
+            return true;
+        }
+        let detail = if applied_any {
+            "Scheduled URL refresh only partially refreshed active URLs"
+        } else {
+            "Scheduled URL refresh failed"
+        };
+        log_warn!(
+            "{detail}; continuing with existing URLs and trying again in {} minutes",
+            FAILED_REFRESH_RETRY.as_secs() / 60
+        );
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use tokio_util::sync::CancellationToken;
+
+    use super::*;
+    use crate::error::Error;
+    use crate::test_http;
+    use crate::types::{DataType, FormatSelection, FragmentUrl, LiveStatus, Options, YtdlpExtraction};
+
+    fn session_with_audio_and_video() -> Arc<Session> {
+        let opts = Arc::new(Options::default());
+        let selection = FormatSelection {
+            label: "1080p60".into(),
+            codec: None,
+            video_itag: Some(299),
+            audio_url: Some(FragmentUrl::with_sq_param("https://old/a?itag=140&noclen=1")),
+            video_url: Some(FragmentUrl::with_sq_param("https://old/v?itag=299&noclen=1")),
+        };
+        Session::new(opts, test_http::client(), CancellationToken::new(), None, &selection, true, 5)
+    }
+
+    #[test]
+    fn periodic_refresh_updates_urls_and_handles_finished_or_ended_streams() {
+        for (case, finish_audio, update_video, live_status, expect_stop, expect_live, expect_new_video) in [
+            ("partial", false, true, LiveStatus::IsLive, false, true, true),
+            ("finished-audio", true, true, LiveStatus::IsLive, true, true, true),
+            ("ended", false, false, LiveStatus::WasLive, true, false, false),
+        ] {
+            let session = session_with_audio_and_video();
+            if finish_audio {
+                session.set_finished(DataType::Audio);
+            }
+            let mut urls = HashMap::new();
+            if update_video {
+                urls.insert(299, FragmentUrl::with_sq_param("https://new/v?itag=299&noclen=1"));
+            }
+            let info = YtdlpExtraction { urls, live_status, ..Default::default() };
+            assert_eq!(session.apply_periodic_refresh(Ok(info)), expect_stop, "{case}");
+            assert_eq!(session.is_live(), expect_live, "{case}");
+            assert_eq!(
+                session.url(DataType::Audio).unwrap().for_seq(1),
+                "https://old/a?itag=140&noclen=1&sq=1",
+                "{case}"
+            );
+            let expected_video = if expect_new_video {
+                "https://new/v?itag=299&noclen=1&sq=1"
+            } else {
+                "https://old/v?itag=299&noclen=1&sq=1"
+            };
+            assert_eq!(session.url(DataType::Video).unwrap().for_seq(1), expected_video, "{case}");
+        }
+    }
+
+    #[test]
+    fn periodic_refresh_failures() {
+        let session = session_with_audio_and_video();
+        assert!(!session.apply_periodic_refresh(Err(Error::Ytdlp("ERROR: timed out".into()))), "transient");
+        assert!(session.is_live() && !session.is_unavailable(), "transient");
+        assert!(
+            session.apply_periodic_refresh(Err(Error::Ytdlp("ERROR: [youtube] x: Private video".into()))),
+            "private"
+        );
+        assert!(!session.is_live() && session.is_unavailable(), "private");
     }
 }

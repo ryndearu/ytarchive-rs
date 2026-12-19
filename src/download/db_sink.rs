@@ -1,17 +1,20 @@
 use std::collections::HashSet;
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::blob::Blob;
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, MAIN_DB, OpenFlags, params};
 use tokio::task::spawn_blocking;
 
-use super::sink::{Event, fragment_bytes, remove_frag_file};
+use super::sink::{Event, concat_ranges, fragment_bytes, remove_frag_file, write_for_concat};
 use crate::error::{Error, Result};
+use crate::log_debug;
 use crate::session::Session;
 use crate::types::{DataType, Fragment, FragmentUrl, SavedDownload};
-use crate::util::{apply_mode, lock};
+use crate::util::{apply_mode, lock, remove_file_with_retry};
 
 pub struct DbSink {
     /// Shared so database operations can run on a blocking thread.
@@ -321,6 +324,196 @@ pub fn read_kept(temp_dir: &Path, itag: u32) -> Option<KeptStream> {
     }
 }
 
-mod export;
+/// Smaller than most fragments, so `BufWriter` writes them directly instead of
+/// copying them into its buffer first (1 MiB was 7–13% slower).
+const EXPORT_BUFFER: usize = 128 * 1024;
+
+/// Larger rows are read in parts: loading one whole makes SQLite allocate and
+/// fill a buffer its size for every fragment.
+const STREAM_ABOVE: i64 = 1024 * 1024;
+
+impl DbSink {
+    /// Replaces `out`. The first fragment keeps its `ftyp` box. Returns
+    /// (fragments, bytes). Deletes a partial `out` if writing fails.
+    pub fn export(&self, out: &Path, mode: u32) -> Result<(u64, u64)> {
+        let res = self.write_export(out, mode);
+        if res.is_err()
+            && let Err(error) = remove_file_with_retry(out)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            log_debug!("Could not delete the partial export {}: {error}", out.display());
+        }
+        res
+    }
+
+    fn write_export(&self, out: &Path, mode: u32) -> Result<(u64, u64)> {
+        let mut file = BufWriter::with_capacity(EXPORT_BUFFER, File::create(out)?);
+        apply_mode(out, mode);
+        let conn = lock(&self.conn);
+        // `data` is NULL for rows to stream; `length` doesn't read the blob.
+        let mut stmt =
+            conn.prepare("SELECT seq, mime, CASE WHEN length(data) <= ?1 THEN data END FROM segments ORDER BY seq")?;
+        let mut rows = stmt.query(params![STREAM_ABOVE])?;
+        let mut blob: Option<Blob> = None;
+        let mut chunk = vec![0u8; EXPORT_BUFFER];
+        let (mut count, mut bytes) = (0u64, 0u64);
+        while let Some(row) = rows.next()? {
+            // Borrowed from SQLite's row buffer: no copy per fragment.
+            let mime = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
+            let first = count == 0;
+            bytes += match row.get_ref(2)? {
+                ValueRef::Blob(raw) => write_for_concat(&mut file, raw, mime, first)?,
+                _ => {
+                    let seq: i64 = row.get(0)?;
+                    let reader = match blob.as_mut() {
+                        Some(open) => {
+                            open.reopen(seq)?;
+                            open
+                        }
+                        None => blob.insert(conn.blob_open(MAIN_DB, "segments", "data", seq, true)?),
+                    };
+                    write_blob(&mut file, reader, mime, first, &mut chunk)?
+                }
+            };
+            count += 1;
+        }
+        file.flush()?;
+        Ok((count, bytes))
+    }
+}
+
+fn write_blob(out: &mut impl Write, blob: &Blob, mime: &str, first: bool, chunk: &mut [u8]) -> Result<u64> {
+    let ranges = concat_ranges(blob.len(), mime, first, |ofs| {
+        let mut header = [0u8; 8];
+        blob.read_at_exact(&mut header, ofs).ok().map(|()| header)
+    });
+    let mut written = 0;
+    for range in ranges {
+        let mut pos = range.start;
+        while pos < range.end {
+            let Some(part) = chunk.get_mut(..(range.end - pos).min(EXPORT_BUFFER)) else { break };
+            blob.read_at_exact(part, pos)?;
+            out.write_all(part)?;
+            pos += part.len();
+            written += part.len() as u64;
+        }
+    }
+    Ok(written)
+}
+
 #[cfg(test)]
-mod tests;
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::test_http::TestDir;
+    use crate::types::{FragData, FragmentMime};
+
+    fn frag(seq: u64, body: &[u8]) -> Fragment {
+        Fragment {
+            seq,
+            x_head_seqnum: None,
+            data: FragData::Memory(bytes::Bytes::copy_from_slice(body)),
+            mime_type: FragmentMime::VideoWebm,
+        }
+    }
+
+    #[tokio::test]
+    async fn stores_out_of_order_and_exports_in_order() {
+        let dir = TestDir::new("db");
+        let database_path = db_path(&dir.join("x.f140.ts"));
+        assert!(database_path.ends_with("x.f140.sqlite"));
+
+        let mut sink = DbSink::open(&database_path, 0o644).unwrap();
+        for seq in [3u64, 1, 2] {
+            let events = sink.push(seq, Some(frag(seq, format!("<{seq}>").as_bytes()))).await.unwrap();
+            assert!(matches!(events[..], [Event::Wrote(3)]));
+        }
+        assert!(matches!(sink.push(4, None).await.unwrap()[..], [Event::Gap(4)]));
+        drop(sink);
+
+        let mut sink = DbSink::open(&database_path, 0o644).unwrap();
+        assert_eq!(sink.stored_async().await.unwrap(), HashSet::from([1, 2, 3]));
+        sink.push(2, Some(frag(2, b"<2>"))).await.unwrap();
+        assert_eq!(sink.stored_and_size_async().await.unwrap(), (HashSet::from([1, 2, 3]), 9));
+
+        let out = dir.join("x.f140.ts");
+        assert_eq!(sink.export(&out, 0o644).unwrap(), (3, 9));
+        assert_eq!(fs::read(&out).unwrap(), b"<1><2><3>");
+
+        let first = FragmentUrl::with_sq_param("https://a/videoplayback?itag=140");
+        let second = FragmentUrl::with_sq_param("https://b/videoplayback?itag=140");
+        sink.save_urls(&[first.clone(), second.clone()]).unwrap();
+        sink.save_urls(std::slice::from_ref(&first)).unwrap();
+        assert_eq!(sink.urls().unwrap(), [first, second]);
+        assert_eq!(sink.meta("head").unwrap(), None);
+        sink.set_meta("head", "9").unwrap();
+        sink.set_meta("head", "10").unwrap();
+        assert_eq!(sink.meta("head").unwrap().as_deref(), Some("10"));
+    }
+
+    #[tokio::test]
+    async fn export_strips_boxes_from_small_and_streamed_rows() {
+        fn mp4_box(name: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+            [&((payload.len() + 8) as u32).to_be_bytes()[..], name, payload].concat()
+        }
+        let large: Vec<u8> = (0..3 * 1024 * 1024 + 7).map(|index| (index % 251) as u8).collect();
+        let small = [mp4_box(b"ftyp", b"iso6"), mp4_box(b"sidx", b"s"), mp4_box(b"mdat", b"first")].concat();
+        let big = [mp4_box(b"ftyp", b"iso6"), mp4_box(b"sidx", b"s"), mp4_box(b"moof", b"m"), mp4_box(b"mdat", &large)]
+            .concat();
+        let dir = TestDir::new("db-stream");
+        let mut sink = DbSink::open(&dir.join("x.sqlite"), 0o644).unwrap();
+        for (seq, body) in [(1, &small), (2, &big)] {
+            let fragment = Fragment { mime_type: FragmentMime::VideoMp4, ..frag(seq, body) };
+            sink.push(seq, Some(fragment)).await.unwrap();
+        }
+
+        let out = dir.join("x.ts");
+        let expected =
+            [mp4_box(b"ftyp", b"iso6"), mp4_box(b"mdat", b"first"), mp4_box(b"moof", b"m"), mp4_box(b"mdat", &large)]
+                .concat();
+        assert_eq!(sink.export(&out, 0o644).unwrap(), (2, expected.len() as u64));
+        assert!(fs::read(&out).unwrap() == expected);
+    }
+
+    #[tokio::test]
+    async fn empty_meta_update_keeps_saved_meta() {
+        let dir = TestDir::new("db-meta");
+        let mut sink = DbSink::open(&dir.join("x.f140.sqlite"), 0o644).unwrap();
+        let url = FragmentUrl::with_sq_param("https://r1/videoplayback?itag=140");
+
+        sink.push_with_meta(1, Some(frag(1, b"<1>")), MetaUpdate { head: Some(42), urls: vec![url.clone()] })
+            .await
+            .unwrap();
+        sink.push_with_meta(2, Some(frag(2, b"<2>")), MetaUpdate::default()).await.unwrap();
+        assert_eq!(sink.meta("head").unwrap().as_deref(), Some("42"));
+        assert_eq!(sink.urls().unwrap(), [url]);
+    }
+
+    #[test]
+    fn read_kept_recovers_wal_without_shm() {
+        let base = TestDir::new("db-wal");
+        let live_dir = base.join("live");
+        let crash_dir = base.join("crash");
+        fs::create_dir_all(&live_dir).unwrap();
+        fs::create_dir_all(&crash_dir).unwrap();
+
+        let db = live_dir.join("stream.f140.sqlite");
+        let sink = DbSink::open(&db, 0o644).unwrap();
+        let saved = SavedDownload { video_id: "vid123".into(), target_duration: 5, ..Default::default() };
+        sink.set_meta("download", &serde_json::to_string(&saved).unwrap()).unwrap();
+        sink.set_meta("head", "42").unwrap();
+        let url = FragmentUrl::with_sq_param("https://r.googlevideo.com/v?itag=140&noclen=1");
+        sink.save_urls(std::slice::from_ref(&url)).unwrap();
+
+        // Copy the DB and its uncheckpointed -wal without -shm (simulating a crash).
+        fs::copy(&db, crash_dir.join("stream.f140.sqlite")).unwrap();
+        fs::copy(wal_path(&db), crash_dir.join("stream.f140.sqlite-wal")).unwrap();
+        drop(sink);
+
+        let kept = read_kept(&crash_dir, 140).expect("should recover kept metadata from WAL");
+        assert_eq!(kept.info.video_id, "vid123");
+        assert_eq!(kept.head, Some(42));
+        assert_eq!(kept.urls, [url]);
+    }
+}

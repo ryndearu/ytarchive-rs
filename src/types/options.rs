@@ -1,4 +1,4 @@
-//! Mutable runtime data lives in `session/` and `video_info/`, so options can
+//! Mutable runtime data lives in `session` and `video_info/`, so options can
 //! be shared freely.
 
 use std::path::PathBuf;

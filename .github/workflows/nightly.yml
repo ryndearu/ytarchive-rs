@@ -43,7 +43,7 @@ jobs:
           short=$(git rev-parse --short=7 "$SHA")
           version="v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)+${short} ($(git log -1 --format=%cs "$SHA"))"
           {
-            echo "Automated nightly build of [\`${short}\`]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$SHA): \`ytarchive $version\`. Checksums are in \`SHA256SUMS\`."
+            echo "Nightly build of [\`${short}\`]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$SHA): \`ytarchive $version\`. Checksums are in \`SHA256SUMS\`."
             echo
             bash .github/changelog.sh "$SHA" "$SHA"
           } > notes.md
