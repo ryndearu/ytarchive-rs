@@ -13,7 +13,6 @@ mod finish;
 mod formats;
 mod http;
 mod input_url;
-mod interrupt;
 mod live_from;
 mod log;
 mod mux;
@@ -170,6 +169,6 @@ async fn main() -> ExitCode {
         logged.ytdlp_opts = http::redact_proxy_args(&logged.ytdlp_opts);
         log_debug!("{logged:#?}");
     }
-    let interrupt = interrupt::Interrupt::install();
+    let interrupt = console::Interrupt::install();
     run::start(Arc::new(options), http, interrupt).await
 }

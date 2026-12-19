@@ -1,8 +1,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use super::channel::warn_once;
-use super::wait::{OfflineStep, OfflineWaitState, PollTimer};
+use super::wait::{OfflineStep, OfflineWaitState, PollTimer, warn_once};
 use super::ytdlp_mode::is_transient_error;
 use super::{ENDED_MESSAGE, Extractor, MAX_RETRIES, RETRY_DELAY};
 use crate::error::Error;

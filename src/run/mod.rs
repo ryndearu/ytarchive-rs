@@ -9,10 +9,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use download::download;
 
-use crate::console::read_answer;
+use crate::console::{Interrupt, read_answer};
 use crate::http::Http;
 use crate::input_url::{InputUrl, parse_input_url};
-use crate::interrupt::Interrupt;
 use crate::live_from::resolve_live_from;
 use crate::prepare::{PrepareOutcome, Prepared, prepare, prepared_from_kept};
 use crate::types::{AUDIO_ITAG, DEFAULT_MONITOR_SECS, DataType, FormatSelection, Options};

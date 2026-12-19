@@ -7,11 +7,11 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::{live_from_start, select_streams};
+use crate::console::Interrupt;
 use crate::download::{MEMORY_LIMIT, PendingExport, StreamParams, db_path, download_stream};
 use crate::error::Error;
 use crate::finish::{Finish, Moved};
 use crate::http::Http;
-use crate::interrupt::Interrupt;
 use crate::live_from::start_delay;
 use crate::log::{finish_inline, report_progress};
 use crate::mux::{MuxInput, ffmpeg_args, mux_file_contents};

@@ -1,4 +1,3 @@
-mod channel;
 mod player;
 #[cfg(test)]
 mod tests;
