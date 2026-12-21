@@ -15,7 +15,7 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (fork of 
 - File names go through `util::sterilize_filename` (`NameStyle`), plus `util::portable_file_name` with `--windows-filenames`. A suffix longer than `.f{itag}.frag{seq}.ts` needs a bigger `SUFFIX_ROOM` (`output::final_location` keeps paths within MAX_PATH).
 - No Unix assumptions in code or tests (hard-coded `/tmp` or `sh`, unescaped paths in JSON). Gate platform code with `#[cfg(windows)]`/`#[cfg(unix)]` (e.g. `console::setup`, `util::files::set_mode`).
 - `rust-toolchain.toml` pins Rust; bump it in its own commit. If a dependency needs newer Rust, update `rust-version` in `Cargo.toml` and README's "Building from source".
-- TLS: rustls with `ring` and the OS certificate store, no OpenSSL. Keep rustls at `=0.23.47` (0.23.48+ deprecates `ring::default_provider()`).
+- TLS: rustls with `ring` and the OS certificate store, no OpenSSL. rustls 0.23.48+ deprecates `ring::default_provider()`; `http.rs` silences that.
 - Measured, keep as is: Tokio `current_thread` (less CPU and memory, same speed), the default allocator (mimalloc used 2–4× the memory), unboxed rarely awaited futures.
 - Blocking work (files, SQLite) goes in `spawn_blocking`, or it stalls every download.
 - Keep panic unwinding: download code catches panicked workers, and `ConsoleGuard` restores the Windows console.

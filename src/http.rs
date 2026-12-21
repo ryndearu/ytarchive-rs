@@ -16,7 +16,8 @@ use crate::types::{CookieSet, IpVersion, Options};
 use crate::util::write_file_with_mode;
 use crate::{log_debug, log_trace};
 
-pub const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:152.0) Gecko/20100101 Firefox/152.0";
+/// Keep near the current release: https://www.firefox.com/releases/
+const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0";
 
 const DEFAULT_CONSENT_COOKIE: &str = "SOCS=CAI; Domain=.youtube.com; Path=/; Secure";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -83,8 +84,13 @@ pub struct Http {
 
 impl Http {
     pub fn new(opts: &Options, cookies: CookieSet) -> Result<Self> {
+        #[expect(
+            deprecated,
+            reason = "only for lacking post-quantum key exchange; aws-lc-rs is larger and needs clang-cl"
+        )]
+        let provider = rustls::crypto::ring::default_provider();
         // Errors only if a provider is already installed, which is fine.
-        if rustls::crypto::ring::default_provider().install_default().is_err() {
+        if provider.install_default().is_err() {
             log_trace!("A TLS crypto provider is already installed");
         }
 
@@ -268,24 +274,35 @@ fn redact_proxy_str(raw: &str) -> String {
 }
 
 fn redact_extractor_args(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut rest = value;
-    while let Some(pos) = rest.find("po_token=") {
-        let (before, after_pos) = rest.split_at(pos);
-        out.push_str(before);
-        out.push_str("po_token=<redacted>");
-        let token_start = after_pos.strip_prefix("po_token=").unwrap_or("");
-        match token_start.find(';') {
-            Some(end) => rest = token_start.split_at(end).1,
-            None => return out,
+    let redacted = |part: &str| match part.split_once('=') {
+        // As yt-dlp reads the names; the first one follows `youtube:`.
+        Some((name, _))
+            if SECRET_ARGS.iter().any(|arg| name.trim().to_lowercase().replace('-', "_").ends_with(arg)) =>
+        {
+            format!("{name}=<redacted>")
         }
-    }
-    out.push_str(rest);
-    out
+        _ => part.to_string(),
+    };
+    value.split(';').map(redacted).collect::<Vec<_>>().join(";")
 }
 
-/// Returns `args` with proxy credentials, passwords, and `po_token` values
-/// removed, for `--debug`/`--trace` logging.
+/// yt-dlp extractor arguments that identify a session.
+const SECRET_ARGS: [&str; 3] = ["po_token", "visitor_data", "data_sync_id"];
+/// yt-dlp options whose value is a password, a one-time code, or a header
+/// (`Authorization`, `Cookie`).
+const SECRET_FLAGS: [&str; 7] = [
+    "--password",
+    "--video-password",
+    "--twofactor",
+    "--ap-password",
+    "--client-certificate-password",
+    "--add-headers",
+    "--add-header",
+];
+const SHORT_SECRET_FLAGS: [&str; 2] = ["-p", "-2"];
+
+/// Returns `args` with proxy credentials, passwords, headers, and session
+/// tokens removed, for `--debug`/`--trace` logging.
 pub fn redact_proxy_args(args: &[String]) -> Vec<String> {
     enum Expect {
         None,
@@ -321,16 +338,13 @@ pub fn redact_proxy_args(args: &[String]) -> Vec<String> {
             out.push(format!("--proxy={}", redact_proxy_str(raw)));
         } else if let Some(raw) = arg.strip_prefix("--geo-verification-proxy=") {
             out.push(format!("--geo-verification-proxy={}", redact_proxy_str(raw)));
-        } else if matches!(arg.as_str(), "--password" | "-p" | "--ap-password" | "--client-certificate-password") {
+        } else if SECRET_FLAGS.contains(&arg.as_str()) || SHORT_SECRET_FLAGS.contains(&arg.as_str()) {
             expect = Expect::Secret;
             out.push(arg.clone());
-        } else if let Some((flag, _)) = arg
-            .split_once('=')
-            .filter(|(flag, _)| matches!(*flag, "--password" | "--ap-password" | "--client-certificate-password"))
-        {
+        } else if let Some((flag, _)) = arg.split_once('=').filter(|(flag, _)| SECRET_FLAGS.contains(flag)) {
             out.push(format!("{flag}=<redacted>"));
-        } else if arg.starts_with("-p") && arg.len() > 2 {
-            out.push("-p<redacted>".into());
+        } else if let Some(flag) = SHORT_SECRET_FLAGS.into_iter().find(|flag| arg.starts_with(flag)) {
+            out.push(format!("{flag}<redacted>"));
         } else if arg == "--extractor-args" {
             expect = Expect::ExtractorArgs;
             out.push(arg.clone());
@@ -468,8 +482,16 @@ mod tests {
             "--client-certificate-password",
             "certsecret",
             "--client-certificate-password=certsecret",
+            "--video-password",
+            "videosecret",
+            "--twofactor=123456",
+            "-2",
+            "123456",
+            "-2123456",
             "--extractor-args",
-            "youtube:po_token=web.gvs+SECRET_A,web.player+SECRET_B;player_client=web",
+            "youtube:po_token=web.gvs+SECRET_A,web.player+SECRET_B;player_client=web;visitor-data=SECRET",
+            "--add-headers",
+            "Cookie:SECRET=1",
         ]
         .into_iter()
         .map(String::from)
@@ -486,8 +508,16 @@ mod tests {
                 "--client-certificate-password",
                 "<redacted>",
                 "--client-certificate-password=<redacted>",
+                "--video-password",
+                "<redacted>",
+                "--twofactor=<redacted>",
+                "-2",
+                "<redacted>",
+                "-2<redacted>",
                 "--extractor-args",
-                "youtube:po_token=<redacted>;player_client=web",
+                "youtube:po_token=<redacted>;player_client=web;visitor-data=<redacted>",
+                "--add-headers",
+                "<redacted>",
             ]
         );
     }

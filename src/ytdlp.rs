@@ -292,7 +292,7 @@ async fn run(opts: &Options, url: &str, ignore_no_formats: bool, cancel: &Cancel
         if cancelled_soon(cancel).await {
             return Err(Error::Cancelled);
         }
-        let line = stderr_error_line(&stderr);
+        let line = redact_urls(stderr_error_line(&stderr));
         return Err(Error::Ytdlp(format!("{}: {line}", out.status)));
     }
     Ok(String::from_utf8(out.stdout).unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
