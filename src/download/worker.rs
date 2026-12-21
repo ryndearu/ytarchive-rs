@@ -3,6 +3,7 @@ use std::ffi::OsString;
 use std::mem;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Duration;
 
 use tokio::sync::mpsc::error::SendError;
@@ -184,6 +185,18 @@ pub(super) enum Msg {
     StorageError(u64, Error),
 }
 
+/// Stops the download when its worker panics. The lost fragment counts as in
+/// flight forever, so the other workers would wait for it without end.
+struct StopOnPanic(Arc<Session>);
+
+impl Drop for StopOnPanic {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.0.stop();
+        }
+    }
+}
+
 pub(super) async fn worker(
     session: Arc<Session>,
     data_type: DataType,
@@ -193,6 +206,7 @@ pub(super) async fn worker(
     frag_prefix: Option<PathBuf>,
     retry_sleep: Duration,
 ) {
+    let _stop_on_panic = StopOnPanic(session.clone());
     let mut state = FragThreadState::new(name.clone(), data_type, retry_sleep);
     // Built from the OS string, as `display()` would mangle a non-UTF-8 path.
     let frag_prefix = frag_prefix.map(|path| {

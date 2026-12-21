@@ -251,6 +251,28 @@ async fn fragments_waiting_in_memory_are_limited() {
     assert_output(&dir.join("out.f140.ts"), (0..60).filter(|sequence| *sequence != 3));
 }
 
+/// A login page sent with 200 is retried like an error, not stored.
+#[tokio::test]
+async fn a_response_that_is_not_media_is_retried() {
+    for (name, always, skipped) in [("once", false, vec![]), ("always", true, vec![2])] {
+        let attempts = AtomicUsize::new(0);
+        let addr = test_http::serve(move |request| {
+            let seq = request_sequence(&request);
+            let response = if seq == 2 && (attempts.fetch_add(1, Ordering::SeqCst) == 0 || always) {
+                test_http::response("200 OK", "content-type: text/html\r\n", b"<!DOCTYPE html><html>login</html>")
+            } else {
+                fragment_response("200 OK", 6, &fragment_body(seq))
+            };
+            async move { Some(response) }
+        })
+        .await;
+        let dir = temp_dir(&format!("not-media-{name}"));
+        let out = download_quickly(session_for(opts(2, false), &fragment_url(addr), false), &dir, 6).await;
+        assert_eq!(out.skipped, skipped, "{name}");
+        assert_output(&dir.join("out.f140.ts"), (0..6).filter(|sequence| !skipped.contains(sequence)));
+    }
+}
+
 #[test]
 fn waits_longer_after_repeated_server_failures() {
     let mut state = FragThreadState::new("audio1", DataType::Audio, Duration::from_secs(2));

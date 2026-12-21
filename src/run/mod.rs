@@ -209,7 +209,7 @@ pub async fn start(opts: Arc<Options>, http: Http, interrupt: Arc<Interrupt>) ->
             match tracker.record_result(id, code) {
                 MonitorOutcome::Finished if outcome.code != 0 => {
                     log_warn!(
-                        "{display_id} was downloaded but not muxed (exit code {}); its .ts files were kept. Continuing to monitor the channel.",
+                        "{display_id} was downloaded but not muxed completely (exit code {}); its .ts files were kept. Continuing to monitor the channel.",
                         outcome.code
                     );
                 }

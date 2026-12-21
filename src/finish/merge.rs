@@ -1,15 +1,16 @@
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use tokio::task::spawn_blocking;
 use tokio_util::sync::CancellationToken;
 
-use super::Finish;
+use super::{Finish, Moved};
 use crate::download::{db_path, mark_merged};
 use crate::interrupt::Interrupt;
 use crate::mux::{self, MuxCommand, MuxExit};
 use crate::output::remove_stream_files;
-use crate::util::{apply_mode, try_delete, write_atomic, write_file_with_mode};
+use crate::util::{apply_mode, format_size, try_delete, write_atomic, write_file_with_mode};
 use crate::{log_debug, log_error, log_general, log_warn};
 
 /// Copies a small file whole or not at all: a retry reuses any file it
@@ -18,6 +19,32 @@ async fn keep_copy(from: &Path, to: &Path, mode: u32) -> io::Result<()> {
     let data = tokio::fs::read(from).await?;
     let to = to.to_path_buf();
     spawn_blocking(move || write_atomic(&to, &data, mode)).await.map_err(io::Error::other)?
+}
+
+/// Smallest plausible size of a muxed file, in percent of the media in its
+/// inputs.
+const MIN_OUTPUT_PERCENT: u64 = 80;
+/// Headers of one fragment, which muxing drops. Measured at up to 1.9 KB for
+/// 30 fps: a sixth of a 144p stream of a still picture. 60 fps needs more.
+const FRAGMENT_HEADERS: u64 = 4096;
+
+/// Whether `output` is too small to hold the `fragments` in `inputs`: ffmpeg
+/// stops at data it can't read, yet exits with 0 and says nothing.
+pub(super) fn cut_short(output: &Path, inputs: &[&Option<Moved>], fragments: u64) -> bool {
+    let size = |path: &Path| fs::metadata(path).map_or(0, |metadata| metadata.len());
+    let written = size(output);
+    let downloaded: u64 = inputs.iter().copied().flatten().map(|moved| size(&moved.dest)).sum();
+    let media = downloaded.saturating_sub(fragments.saturating_mul(FRAGMENT_HEADERS));
+    let cut = written.saturating_mul(100) < media.saturating_mul(MIN_OUTPUT_PERCENT);
+    if cut {
+        log_error!(
+            "{} has only {} of the {} downloaded, so part of the stream is probably missing from it.",
+            output.display(),
+            format_size(written),
+            format_size(downloaded)
+        );
+    }
+    cut
 }
 
 impl Finish<'_> {
@@ -155,7 +182,7 @@ impl Finish<'_> {
         let cancel_code = || self.interrupt.map_or(2, Interrupt::cancel_code);
 
         log_general!("Muxing final file...");
-        let code = match mux::execute(&options.ffmpeg_path, &mux.args, &mux_cancel).await {
+        let mut code = match mux::execute(&options.ffmpeg_path, &mux.args, &mux_cancel).await {
             MuxExit::Cancelled => {
                 log_warn!(
                     "Muxing interrupted; keeping .ts files. The ffmpeg command was written to {}",
@@ -172,6 +199,9 @@ impl Finish<'_> {
             // --file-permissions afterwards. Go never did.
             apply_mode(&mux.output, options.file_mode);
             log_general!("Final file: {}", mux.output.display());
+            if cut_short(&mux.output, &[&self.audio_ts, &self.video_ts], self.total_frags()) {
+                code = 1;
+            }
         } else {
             log_error!("ffmpeg returned code {code}. Something must have gone wrong with ffmpeg.");
         }
@@ -196,6 +226,9 @@ impl Finish<'_> {
             if audio_code == 0 {
                 apply_mode(&audio_mux.output, options.file_mode);
                 log_general!("Final audio file: {}", audio_mux.output.display());
+                if cut_short(&audio_mux.output, &[&self.audio_ts], self.audio_frags.unwrap_or(0)) {
+                    audio_code = 1;
+                }
             } else {
                 log_error!("ffmpeg returned code {audio_code} for the separate audio file.");
             }

@@ -252,6 +252,36 @@ async fn failed_mux_after_moving_counts_as_saved() {
     }
 }
 
+/// ffmpeg exits with 0 after stopping at data it can't read. The downloaded
+/// data is then the only complete copy, so it stays.
+#[tokio::test]
+async fn output_cut_short_keeps_the_ts_files() {
+    let (_dir, plan, state_file) = downloaded("cut-short");
+    // Exits with 0 whatever the arguments, and writes nothing.
+    let program = if cfg!(windows) { "cmd" } else { "true" };
+    let opts = Options { ffmpeg_path: program.into(), ..Default::default() };
+    fs::write(plan.temp(".f140.ts"), [0; 80_000]).unwrap();
+    let mut finish = finish_of(&opts, &plan, &state_file);
+    assert_eq!(finish.finish().await, 1);
+    assert!(finish.saved, "the monitor must not download it again");
+    assert_eq!(fs::metadata(plan.final_path(".f140.ts")).unwrap().len(), 80_000);
+
+    // Sizes of real streams (12 fragments of 5 s each), then of cut ones.
+    let output = plan.final_path(".mp4");
+    let input = Some(Moved { temp: PathBuf::new(), dest: plan.final_path(".f299.ts") });
+    for (name, downloaded, muxed, cut) in [
+        ("audio", 983_046, 971_258, false),
+        ("144p", 518_182, 495_424, false),
+        ("144p still picture", 132_201, 109_467, false),
+        ("audio cut", 983_046, 700_000, true),
+        ("144p cut", 518_182, 250_000, true),
+    ] {
+        fs::write(plan.final_path(".f299.ts"), vec![0; downloaded]).unwrap();
+        fs::write(&output, vec![0; muxed]).unwrap();
+        assert_eq!(merge::cut_short(&output, &[&input, &None], 12), cut, "{name}");
+    }
+}
+
 #[tokio::test]
 async fn terminate_keeps_temp_files_and_state_files() {
     let (_dir, plan, state_file) = downloaded("terminate");

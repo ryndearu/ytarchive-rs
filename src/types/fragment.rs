@@ -72,6 +72,17 @@ impl FragmentMime {
             Self::Other(other) => other.ends_with("/mp4") || other.ends_with("/webm"),
         }
     }
+
+    /// Whether a response of this type holds a fragment. An unknown type is
+    /// judged by how `body` starts: an MP4 box, a WebM header, or a cluster.
+    pub fn is_media(&self, body: &[u8]) -> bool {
+        self.is_known_media()
+            || body.starts_with(&[0x1A, 0x45, 0xDF, 0xA3])
+            || body.starts_with(&[0x1F, 0x43, 0xB6, 0x75])
+            || body.get(4..8).is_some_and(|name| {
+                matches!(name, b"ftyp" | b"styp" | b"sidx" | b"emsg" | b"prft" | b"free" | b"moov" | b"moof" | b"mdat")
+            })
+    }
 }
 
 impl fmt::Display for FragmentMime {

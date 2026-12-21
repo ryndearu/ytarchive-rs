@@ -65,6 +65,7 @@ cargo clippy -q --all-targets -- -D warnings
 - Give up a live fragment only while others download, while the stream is held at `MEMORY_LIMIT`, or once a `--capture-duration` download started its last fragment. Remove none of these, or a download can wait forever.
 - State may lag the data, never lead it: save state only after its fragment is stored.
 - Never merge a download that returned an error (merging moves data away from its state); `run/download.rs` treats every `download_stream` error as a storage error.
+- Never delete `.ts` files on ffmpeg's exit code 0 alone: it stops at bad data without an error, so `finish/merge.rs` also compares sizes (`cut_short`).
 - No `sync_all` in `util::write_atomic`: saves get 20× slower and resume gets no safer (`.ts` data isn't synced either).
 - Measure on a slow disk before changing `wal_autocheckpoint` (`download/db_sink.rs`); larger values make single inserts pause longer.
 - Renaming the SQLite `urls`/`meta` tables or keys needs handling for old databases; `--recover-private` reads them later.

@@ -10,7 +10,7 @@ use std::time::Duration;
 use tokio::task::JoinSet;
 
 use super::db_sink::DbSink;
-use super::fragment::{content_type, fragment_request, header_u64, unix_now};
+use super::fragment::{content_type, fragment_request, header_u64, not_media, unix_now};
 use super::sink::Event;
 use crate::error::Result;
 use crate::http::{drain, read_body, without_query};
@@ -118,11 +118,16 @@ async fn fetch(
                 }
             },
         };
-        if !body.is_empty() {
-            preferred.store(index, Ordering::Relaxed);
-            let data = FragData::Memory(body);
-            return (seq, Some(Fragment { seq, x_head_seqnum: head, data, mime_type }));
+        if body.is_empty() {
+            continue;
         }
+        if !mime_type.is_media(&body) {
+            log_debug!("Recovery of fragment {seq}: {}", not_media(&mime_type, &body));
+            continue;
+        }
+        preferred.store(index, Ordering::Relaxed);
+        let data = FragData::Memory(body);
+        return (seq, Some(Fragment { seq, x_head_seqnum: head, data, mime_type }));
     }
     (seq, None)
 }

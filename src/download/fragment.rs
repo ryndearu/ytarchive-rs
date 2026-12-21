@@ -114,6 +114,14 @@ pub(super) enum FragOutcome {
 enum FetchError {
     Http(reqwest::Response),
     Transport(reqwest::Error),
+    NotMedia(String),
+}
+
+/// The error for a successful response that isn't a fragment (a login page, a
+/// proxy's error). It must not be stored: ffmpeg stops at such data without
+/// an error, so everything after it would be lost.
+pub(super) fn not_media(mime: &FragmentMime, body: &[u8]) -> String {
+    format!("the response ({} bytes, type '{mime}') is not media", body.len())
 }
 
 /// Downloads `state.seq`. If `frag_file` returns a path once the body
@@ -163,6 +171,10 @@ pub(super) async fn download_fragment(
                         state.is_403 = false;
                         None
                     }
+                    Ok(body) if !mime.is_media(&body) => {
+                        seen_head = seen_head.max(head);
+                        Some(FetchError::NotMedia(not_media(&mime, &body)))
+                    }
                     Ok(body) => {
                         if log::enabled(LogLevel::Trace) && !mime.is_known_media() {
                             log_trace!("{}: fragment {} has unknown MIME type '{mime}'", state.name, state.seq);
@@ -204,6 +216,10 @@ pub(super) async fn download_fragment(
                 }
                 FetchError::Transport(error) => {
                     handle_download_error(state, &without_query(error));
+                    false
+                }
+                FetchError::NotMedia(reason) => {
+                    handle_download_error(state, &reason);
                     false
                 }
             };
