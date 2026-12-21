@@ -13,9 +13,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
-use tokio::task::{JoinHandle, spawn_blocking};
+use tokio::task::JoinHandle;
 
 use crate::error::Result;
+use crate::log::{spawn_blocking, spawn_for_stream};
 use crate::log_warn;
 use crate::types::{DataType, DownloadState, ProgressInfo, SavedDownload};
 use crate::util::write_atomic;
@@ -84,7 +85,7 @@ pub struct StateSaver {
 impl StateSaver {
     pub fn start(path: PathBuf, mode: u32) -> Self {
         let (sender, mut receiver) = watch::channel(None::<Vec<u8>>);
-        let task = tokio::spawn(async move {
+        let task = spawn_for_stream(async move {
             while receiver.changed().await.is_ok() {
                 let Some(data) = receiver.borrow_and_update().clone() else { continue };
                 let written = spawn_blocking({

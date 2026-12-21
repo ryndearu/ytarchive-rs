@@ -48,8 +48,8 @@ pub struct Prepared {
 
 pub enum PrepareOutcome {
     Ready(Box<Prepared>),
-    /// Resolved to a stream already recorded by `--monitor-channel`.
-    Skipped(String),
+    /// Resolved to a stream in `skip_ids`: recorded or being recorded.
+    Skipped,
     /// Nothing downloadable was found (already logged). `id`: the stream's ID
     /// once one was resolved, so `--monitor-channel` counts the failure.
     /// `transient`: the lookup failed on an error that may pass.
@@ -94,7 +94,7 @@ pub async fn prepare(
     let mut extractor = Extractor::new(opts.clone(), http.clone(), cancel.clone(), input, skip_ids);
     let Some(sel) = extractor.get_video_info().await else {
         return if extractor.skipped_already_recorded {
-            PrepareOutcome::Skipped(extractor.video_id)
+            PrepareOutcome::Skipped
         } else {
             // A failure that may pass doesn't count against the stream.
             let transient = extractor.transient_failure;

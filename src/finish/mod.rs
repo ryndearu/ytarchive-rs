@@ -3,12 +3,12 @@ mod merge;
 use std::mem;
 use std::path::{Path, PathBuf};
 
-use tokio::task::spawn_blocking;
 use tokio_util::sync::CancellationToken;
 
 use crate::console::read_yes_no;
 use crate::download::{PendingExport, local_time};
 use crate::interrupt::Interrupt;
+use crate::log::spawn_blocking;
 use crate::mux::MuxCommand;
 use crate::output::{OutputPlan, remove_stream_files};
 use crate::types::{Action, Options};

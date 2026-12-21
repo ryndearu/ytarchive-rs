@@ -7,6 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::Result;
 use crate::http::Http;
+use crate::log::spawn_for_stream;
 use crate::types::{
     AUDIO_ITAG, DataType, FormatSelection, FragmentUrl, LiveStatus, Options, PerType, URL_REFRESH_INTERVAL_SECS,
     YtdlpExtraction,
@@ -294,7 +295,7 @@ impl Session {
     /// without pausing downloads. A failed refresh keeps the current URLs.
     pub fn spawn_periodic_refresh(self: &Arc<Self>) -> Option<JoinHandle<()>> {
         self.extractor.as_ref()?;
-        Some(tokio::spawn({
+        Some(spawn_for_stream({
             let session = Arc::clone(self);
             async move {
                 let interval = Duration::from_secs(URL_REFRESH_INTERVAL_SECS);

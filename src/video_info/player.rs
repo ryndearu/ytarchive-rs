@@ -109,7 +109,11 @@ impl Extractor {
                         continue;
                     }
                     log::finish_inline();
-                    log_error!("{}", Error::NoMembersStream);
+                    if self.skip_ids.is_empty() {
+                        log_error!("{}", Error::NoMembersStream);
+                    } else {
+                        log_info!("No other members-only stream is live on the channel");
+                    }
                     return Outcome::NotFound;
                 }
                 Err(error) => {

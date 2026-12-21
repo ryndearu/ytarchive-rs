@@ -7,6 +7,7 @@ use reqwest::Url;
 use reqwest::header::{HeaderName, ORIGIN, REFERER};
 use serde::Deserialize;
 use tokio::process::Command;
+use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::{Error, Result};
@@ -251,6 +252,18 @@ async fn run(opts: &Options, url: &str, ignore_no_formats: bool, cancel: &Cancel
     if let Some(stdout) = &opts.test_ytdlp_stdout {
         return Ok(stdout.clone());
     }
+    // yt-dlp rewrites its cookies file as it exits, so with several streams
+    // recorded at once, another run could read half of it.
+    static COOKIES_FILE: Mutex<()> = Mutex::const_new(());
+    let _cookies_file = if opts.cookies_file.is_some() {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(Error::Cancelled),
+            guard = COOKIES_FILE.lock() => Some(guard),
+        }
+    } else {
+        None
+    };
     let args = build_args(opts, url, ignore_no_formats);
     let executable = resolve_program(&opts.ytdlp_path).unwrap_or_else(|| PathBuf::from(&opts.ytdlp_path));
     if log::enabled(LogLevel::Trace) {

@@ -116,8 +116,18 @@ fn retry_stream_clamping() {
     let options = opts(&["y", "--monitor-channel", "-r", "20", channel, "best"]).unwrap();
     assert_eq!(options.retry_stream, Some(Duration::from_secs(60)));
     assert_eq!(options.merge_on_cancel, Action::Do);
-    let options = opts(&["y", "--monitor-channel", "--no-merge", channel, "best"]).unwrap();
+    assert_eq!(options.simultaneous_streams, None);
+    let options = opts(&["y", "--monitor-channel", "--simultaneous-streams", "--no-merge", channel, "best"]).unwrap();
     assert_eq!(options.merge_on_cancel, Action::DoNot);
+    assert_eq!(options.simultaneous_streams, Some(3));
+    for number in [&["--simultaneous-streams", "5"][..], &["-simultaneous-streams", "5"], &["--simultaneous-streams=5"]]
+    {
+        let options = opts(&[&["y"], number, &[channel, "best"]].concat()).unwrap();
+        assert_eq!(options.simultaneous_streams, Some(5), "{number:?}");
+        assert_eq!(options.url.as_deref(), Some(channel), "{number:?}");
+    }
+    let options = opts(&["y", "--simultaneous-streams", "-monitor-channel", channel, "best"]).unwrap();
+    assert!(options.monitor_channel && options.simultaneous_streams == Some(3));
     let options = opts(&["y", "--monitor-channel", "-r", "20", "https://youtu.be/abcdefghijk", "best"]).unwrap();
     assert_eq!(options.retry_stream, Some(Duration::from_secs(20)));
     assert_eq!(options.merge_on_cancel, Action::Ask);
@@ -127,6 +137,9 @@ fn retry_stream_clamping() {
 fn validation_errors() {
     assert!(opts(&["y", "--monitor-channel", "u"]).is_err());
     assert!(opts(&["y", "--monitor-channel", "--no-video", "u"]).is_ok());
+    assert!(opts(&["y", "--simultaneous-streams", "u"]).is_err());
+    assert!(Cli::try_parse_from(["y", "--simultaneous-streams=0", "u", "best"]).is_err());
+    assert!(opts(&["y", "--simultaneous-streams", "u", "best"]).is_ok());
     assert!(opts(&["y", "-n", "-r", "60", "u"]).is_err());
     assert!(opts(&["y", "--start-delay", "1m", "--live-from", "now", "u"]).is_err());
     assert!(opts(&["y", "--metadata", "novalue", "u"]).is_err());

@@ -12,6 +12,7 @@ use super::worker::{Dispatch, Msg, worker};
 use super::{StateSaver, StreamOutcome, StreamParams};
 use crate::error::{Error, Result};
 use crate::live_from::seekable_start_sq;
+use crate::log::spawn_for_stream;
 use crate::session::Session;
 use crate::types::{ProgressInfo, StorageMode};
 use crate::util::lock;
@@ -168,7 +169,7 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
     let frag_prefix = (session.opts.frag_files && threads > 1 && !sink.is_db()).then(|| params.frag_prefix.clone());
     let mut workers = Vec::with_capacity(threads);
     for index in 1..=threads {
-        workers.push(tokio::spawn(worker(
+        workers.push(spawn_for_stream(worker(
             session.clone(),
             data_type,
             format!("{}{index}", data_type.as_str()),

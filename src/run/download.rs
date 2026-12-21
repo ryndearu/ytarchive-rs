@@ -3,7 +3,7 @@ use std::mem;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::mpsc;
+use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use super::{live_from_start, select_streams};
@@ -13,7 +13,7 @@ use crate::finish::{Finish, Moved};
 use crate::http::Http;
 use crate::interrupt::Interrupt;
 use crate::live_from::start_delay;
-use crate::log::{finish_inline, report_progress};
+use crate::log::{finish_inline, report_progress, spawn_for_stream};
 use crate::mux::{MuxInput, ffmpeg_args, mux_file_contents};
 use crate::output::{OutputPlan, ensure_dir, fallback_dir, final_location, load_states, state_file, temp_dir};
 use crate::prepare::{Prepared, merged_before};
@@ -21,6 +21,11 @@ use crate::session::Session;
 use crate::types::{DEFAULT_POLL_SECS, DataType, Options, PerType, SavedDownload};
 use crate::util::{seconds_to_duration_and_time_str, sequence_ranges, sleep_wall_clock, write_file_with_mode};
 use crate::{log_debug, log_error, log_general, log_info, log_warn};
+
+/// Downloads finish one at a time: streams of a channel recorded at once can
+/// have the same title, so the files of one would replace those another
+/// is muxing, and each may ask what to do after Ctrl-C.
+static FINISHING: Mutex<()> = Mutex::const_new(());
 
 pub(super) async fn download(
     mut opts: Arc<Options>,
@@ -264,7 +269,7 @@ pub(super) async fn download(
         let file = moved_ts(itag).temp;
         log_info!("Starting download to {}", file.display());
         let state_file = (!opts.disable_save_state).then(|| state.file.clone());
-        tasks.push(tokio::spawn(download_stream(
+        tasks.push(spawn_for_stream(download_stream(
             session.clone(),
             StreamParams {
                 data_type,
@@ -336,6 +341,7 @@ pub(super) async fn download(
     }
     finish_inline();
 
+    let _finishing = FINISHING.lock().await;
     let mut fin = Finish {
         opts: &opts,
         plan: &plan,

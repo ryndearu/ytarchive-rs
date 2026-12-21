@@ -9,6 +9,7 @@ For finished videos (VODs), use [yt-dlp](https://github.com/yt-dlp/yt-dlp) inste
 - `--sqlite` stores fragments in a database, so a resumed download fetches only the fragments that are missing.
 - `--recover-private` keeps retrying missing fragments after a stream goes private mid-recording, in the same run or a later one (see [Private streams and missing fragments](#private-streams-and-missing-fragments)).
 - The channel monitor doesn't record the same stream twice, and keeps checking `/live` so it doesn't miss a stream that starts before the scheduled one.
+- `--simultaneous-streams` records several of a channel's live streams at once, 3 by default (see [Recording a channel](#recording-a-channel)).
 
 The full list is in [docs/CHANGES_FROM_GO.md](docs/CHANGES_FROM_GO.md); what hasn't been tested yet is in [docs/NOT_TESTED.md](docs/NOT_TESTED.md).
 
@@ -18,6 +19,7 @@ The full list is in [docs/CHANGES_FROM_GO.md](docs/CHANGES_FROM_GO.md); what has
 - Downloads a stream that just ended as long as its live download still exists.
 - Waits for scheduled streams: until the scheduled time, or by polling.
 - Watches a channel and records each new stream (`--monitor-channel`), including members-only streams with cookies.
+- Records several of a channel's live streams at once (`--simultaneous-streams`).
 - Parallel fragment downloads, URL refresh when fragments start failing, and a background refresh every 5 hours before URLs expire.
 - Resumable downloads: interrupt with Ctrl-C, keep the state, rerun to continue.
 - Muxes to mp4/mkv/m4a with ffmpeg, with optional thumbnail, metadata, and description files.
@@ -90,10 +92,12 @@ cargo build --release
 Flag names match Go ytarchive, and Go-style single-dash long flags (`-threads 4`, `-td DIR`, `-dp`, `-fp`) are still accepted. `ytarchive --help` prints the same list.
 
 ### General Options:
-    -h, --help             Print this help text and exit
-    -V, --version          Print the version and exit
-        --monitor-channel  Continually monitor a channel URL for new streams (requires URL, and QUALITY unless --no-video)
-        --members-only     Only download members-only streams (channel URLs; requires cookies)
+    -h, --help                  Print this help text and exit
+    -V, --version               Print the version and exit
+        --monitor-channel       Continually monitor a channel URL for new streams (requires URL, and QUALITY unless --no-video)
+        --simultaneous-streams [N]
+                                Record up to N of a channel's live streams at once (3 if no N is given), also with --monitor-channel (requires URL, and QUALITY unless --no-video)
+        --members-only          Only download members-only streams (channel URLs; requires cookies)
 
 ### Waiting Options:
     -w, --wait                    Wait for a scheduled stream to start [default: ask]
@@ -223,6 +227,26 @@ On Windows, use double quotes instead of single quotes around templates, e.g. `-
 ### Output template keys
 
 `-o` accepts `%(key)s` placeholders: `id`, `title`, `channel_id`, `channel`, `upload_date`, `start_date`, `publish_date`, `year`, `month`, `day`, `start_time`, `hours`, `minutes`, `seconds`, `url`. `description` is accepted but expands to nothing in file names.
+
+### Recording a channel
+
+| With a channel URL and | It records |
+| --- | --- |
+| neither option | one live stream, then exits |
+| `--simultaneous-streams` | the streams that are live now, up to 3 (or N, as in `--simultaneous-streams 5`), then exits |
+| `--monitor-channel` | one stream after another, until Ctrl-C |
+| both | every stream, up to 3 (or N) at the same time, until Ctrl-C |
+
+A video URL records only that stream; run ytarchive once per video to record several.
+
+`--simultaneous-streams` also counts and records 24/7 streams among the first 5 entries of the channel's `/streams` tab; mind the bandwidth and disk space. While several streams record, log lines start with the stream's ID, and the progress line shows their sum.
+
+With `--monitor-channel`:
+
+- Ctrl-C stops every recording and merges it (unless `--no-merge` is given).
+- One stream at a time means that a stream that ends before the recorded one is missed, and a 24/7 stream keeps it from recording any other. With `--simultaneous-streams`, it keeps checking while it records and starts one new stream per check (`-r`, every 60 seconds by default). While the most allowed (3, or N) are recording, it looks for more only once one ends.
+- A stream that fails is tried once more, then left alone until a restart.
+- Recorded streams are remembered until it exits. After a restart, one that's still live is recorded again.
 
 ### Private streams and missing fragments
 

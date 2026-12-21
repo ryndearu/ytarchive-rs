@@ -7,10 +7,10 @@ use std::sync::{Arc, Mutex};
 use rusqlite::blob::Blob;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, MAIN_DB, OpenFlags, params};
-use tokio::task::spawn_blocking;
 
 use super::sink::{Event, concat_ranges, fragment_bytes, remove_frag_file, write_for_concat};
 use crate::error::{Error, Result};
+use crate::log::spawn_blocking;
 use crate::log_debug;
 use crate::session::Session;
 use crate::types::{DataType, Fragment, FragmentUrl, SavedDownload};

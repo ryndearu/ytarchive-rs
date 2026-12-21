@@ -18,6 +18,7 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (fork of 
 - TLS: rustls with `ring` and the OS certificate store, no OpenSSL. rustls 0.23.48+ deprecates `ring::default_provider()`; `http.rs` silences that.
 - Measured, keep as is: Tokio `current_thread` (less CPU and memory, same speed), the default allocator (mimalloc used 2–4× the memory), unboxed rarely awaited futures.
 - Blocking work (files, SQLite) goes in `spawn_blocking`, or it stalls every download.
+- Several recordings can run at once (`run/mod`, `run/monitor`): spawn their tasks with `log::spawn_for_stream` and `log::spawn_blocking`, or log lines lose the stream's ID.
 - Keep panic unwinding: download code catches panicked workers, and `ConsoleGuard` restores the Windows console.
 
 ## Code
@@ -106,7 +107,7 @@ Flow: `main` → `cli` → `run` → `prepare` → `download` → `finish`.
 | `main.rs` | Startup checks (template, yt-dlp present), then `run::start` |
 | `cli/` | clap flags (Go names), `args` rewrites `-threads`-style flags, `resolve` builds `Options` |
 | `types/` | Shared types: `Options`, fragments and `FragmentUrl`, `player_response`, state, yt-dlp output |
-| `run/` | `mod` (one run, or the `--monitor-channel` loop; streams and start sequence), `download` (paths, tasks, hand-off to `finish`) |
+| `run/` | `mod` (one run, or all live streams with `--simultaneous-streams`; streams and start sequence), `monitor` (`--monitor-channel`; searches while recording with `--simultaneous-streams`), `download` (paths, tasks, hand-off to `finish`) |
 | `prepare` | Input URL → formats and stream facts (extraction, direct googlevideo URLs, kept databases) |
 | `input_url` | Classifies the command-line URL |
 | `video_info/` | Status, metadata, URLs: `watch_mode` (default), `ytdlp_mode` (`--ytdlp-info`), `player` (watch page), `wait` (scheduled streams), `channel` (channel `/live`) |
@@ -122,5 +123,5 @@ Flow: `main` → `cli` → `run` → `prepare` → `download` → `finish`.
 | `output` | Final/temp paths, state files, cleanup |
 | `http`, `cookies`, `ytdlp_cookies` | HTTP client; cookies for our requests; repaired copy for yt-dlp |
 | `util/` | `files` (permissions, Windows retries, atomic writes), `filename`, locks, sleeps |
-| `log.rs`, `interrupt.rs`, `console.rs`, `error.rs` | Go-style logs; signals; Windows console and stdin prompts; crate error type |
+| `log.rs`, `interrupt.rs`, `console.rs`, `error.rs` | Go-style logs (with stream IDs while several record) and the progress line; signals; Windows console and stdin prompts; crate error type |
 | `test_http.rs` | Test HTTP server and `TestDir` |

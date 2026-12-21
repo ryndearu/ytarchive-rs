@@ -131,10 +131,13 @@ impl Interrupt {
         interrupt
     }
 
+    /// Already interrupted with `code`, or not yet with 0.
     #[cfg(test)]
     pub fn for_test(code: i32) -> Self {
         let interrupt = Self { signal: AtomicI32::new(code), token: CancellationToken::new() };
-        interrupt.token.cancel();
+        if code != 0 {
+            interrupt.token.cancel();
+        }
         interrupt
     }
 

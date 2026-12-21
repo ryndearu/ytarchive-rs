@@ -1,15 +1,17 @@
 //! Lines match Go ytarchive's format: `2006/01/02 15:04:05 LEVEL: message`.
 
+use std::collections::BTreeMap;
 use std::env;
 use std::fmt::Arguments;
 use std::io::{self, IsTerminal};
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::sync::mpsc;
+use tokio::task::{self, JoinHandle};
 
 use crate::types::{DataType, LogLevel, PerType, ProgressInfo};
-use crate::util::format_size;
+use crate::util::{format_size, lock};
 
 /// The "Video Fragments: N; Audio Fragments: M; ..." status line.
 #[derive(Debug, Default, Clone, Copy)]
@@ -45,22 +47,94 @@ impl Totals {
     }
 }
 
-pub async fn report_progress(mut receiver: mpsc::UnboundedReceiver<ProgressInfo>, newlines: bool) -> Totals {
-    let mut totals = Totals::default();
+/// Totals of every download still running, by the number each one took.
+static DOWNLOADS: Mutex<BTreeMap<usize, Totals>> = Mutex::new(BTreeMap::new());
+
+/// One line for all downloads: several would overwrite each other's.
+fn progress_line(verbose: bool) -> String {
+    let downloads = lock(&DOWNLOADS);
+    if downloads.len() < 2 {
+        return downloads.values().next().map(|totals| totals.line(verbose)).unwrap_or_default();
+    }
+    let mut sum = Totals::default();
+    for totals in downloads.values() {
+        sum.audio_frags += totals.audio_frags;
+        sum.video_frags += totals.video_frags;
+        sum.bytes += totals.bytes;
+    }
+    format!("{} streams: {}", downloads.len(), sum.line(false))
+}
+
+pub async fn report_progress(mut receiver: mpsc::UnboundedReceiver<ProgressInfo>, newlines: bool) {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
     let verbose = enabled(LogLevel::Info);
     while let Some(progress) = receiver.recv().await {
-        totals.add(&progress);
+        lock(&DOWNLOADS).entry(number).or_default().add(&progress);
         if level() > LogLevel::Quiet {
+            let line = progress_line(verbose);
             if newlines || !is_tty() {
                 INLINE_ACTIVE.store(false, Ordering::Relaxed);
-                eprintln!("{}", totals.line(verbose));
+                eprintln!("{line}");
             } else {
                 INLINE_ACTIVE.store(true, Ordering::Relaxed);
-                eprint!("\r{}\x1b[K", totals.line(verbose));
+                eprint!("\r{line}\x1b[K");
             }
         }
     }
-    totals
+    lock(&DOWNLOADS).remove(&number);
+}
+
+tokio::task_local! {
+    /// ID of the stream a task records for the channel monitor.
+    static STREAM: Arc<str>;
+}
+
+/// Streams the channel monitor is recording or muxing.
+static RECORDING: AtomicUsize = AtomicUsize::new(0);
+
+struct RecordingGuard;
+
+impl Drop for RecordingGuard {
+    fn drop(&mut self) {
+        RECORDING.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Runs the recording of `video_id`, one of a channel's streams. While several run, the
+/// log lines of each start with its ID.
+pub fn for_stream<F: Future>(video_id: &str, recording: F) -> impl Future<Output = F::Output> + use<F> {
+    let video_id = Arc::from(video_id);
+    async move {
+        RECORDING.fetch_add(1, Ordering::Relaxed);
+        let _guard = RecordingGuard;
+        STREAM.scope(video_id, recording).await
+    }
+}
+
+/// `tokio::spawn` for part of a recording: a spawned task doesn't inherit
+/// the ID on its own.
+pub fn spawn_for_stream<F>(task: F) -> JoinHandle<F::Output>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    match STREAM.try_with(Arc::clone) {
+        Ok(video_id) => tokio::spawn(STREAM.scope(video_id, task)),
+        Err(_) => tokio::spawn(task),
+    }
+}
+
+/// Tokio's `spawn_blocking` for part of a recording, keeping the ID too.
+pub fn spawn_blocking<F, R>(work: F) -> JoinHandle<R>
+where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+{
+    match STREAM.try_with(Arc::clone) {
+        Ok(video_id) => task::spawn_blocking(move || STREAM.sync_scope(video_id, work)),
+        Err(_) => task::spawn_blocking(work),
+    }
 }
 
 static LEVEL: AtomicU8 = AtomicU8::new(LogLevel::Warning as u8);
@@ -143,7 +217,9 @@ pub fn write(at: LogLevel, general: bool, args: Arguments<'_>) {
     let inline = is_tty() && !NEWLINES.load(Ordering::Relaxed);
     let line_start = if inline { "\r" } else { "" };
     INLINE_ACTIVE.store(false, Ordering::Relaxed);
-    eprintln!("{line_start}{timestamp} {}", format_line_styled(at, general, &args.to_string(), use_color(), inline));
+    let stream = STREAM.try_with(Arc::clone).ok().filter(|_| RECORDING.load(Ordering::Relaxed) > 1);
+    let text = stream.map_or_else(|| args.to_string(), |video_id| format!("[{video_id}] {args}"));
+    eprintln!("{line_start}{timestamp} {}", format_line_styled(at, general, &text, use_color(), inline));
 }
 
 /// Terminates an active inline `\r` status line with a newline. No-op under
@@ -155,9 +231,10 @@ pub fn finish_inline() {
 }
 
 /// Status line while polling for a stream. Rewrites the same line unless
-/// `newlines` (`--newline`) is set or stderr is not a TTY.
+/// `newlines` (`--newline`) is set or stderr is not a TTY. Not shown while
+/// the channel monitor records, which has its own status line.
 pub fn retry_status(retries: u32, total_waited_secs: u64, newlines: bool) {
-    if level() <= LogLevel::Quiet {
+    if level() <= LogLevel::Quiet || RECORDING.load(Ordering::Relaxed) > 0 {
         return;
     }
     let now = chrono::Local::now().format("%Y/%m/%d %H:%M:%S");

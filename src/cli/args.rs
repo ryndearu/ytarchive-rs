@@ -96,9 +96,15 @@ pub(super) fn split_ytdlp_opts(input: &str) -> Result<Vec<String>> {
 const GO_SHORT_ALIASES: &[(&str, &str)] =
     &[("td", "temporary-dir"), ("dp", "directory-permissions"), ("fp", "file-permissions")];
 
+/// Not a video ID, which can be 11 digits.
+fn is_count(text: &str) -> bool {
+    !text.is_empty() && text.len() < 11 && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 /// Rewrites Go-style single-dash long options (`-threads 4`, `-td DIR`) to
 /// `--flag` so clap accepts them. Values following a value-taking flag are
-/// left untouched.
+/// left untouched. Also joins `--simultaneous-streams 5` with `=`: clap would
+/// take a URL there for the optional number.
 pub fn normalize_args<I>(args: I) -> Vec<OsString>
 where
     I: IntoIterator<Item = OsString>,
@@ -109,7 +115,7 @@ where
     let needs_rewrite = collected.iter().skip(1).take_while(|arg| arg.to_str() != Some("--")).any(|arg| {
         arg.to_str()
             .and_then(|text| text.strip_prefix('-'))
-            .is_some_and(|rest| rest.len() > 1 && !rest.starts_with('-'))
+            .is_some_and(|rest| rest.len() > 1 && (!rest.starts_with('-') || rest == "-simultaneous-streams"))
     });
     if !needs_rewrite {
         return collected;
@@ -131,14 +137,14 @@ where
     }
 
     let mut out = Vec::with_capacity(collected.len());
-    let mut iter = collected.into_iter();
+    let mut iter = collected.into_iter().peekable();
     if let Some(prog) = iter.next() {
         out.push(prog);
     }
 
     let mut skip_next = false;
     let mut passthrough = false;
-    for arg in iter {
+    while let Some(arg) = iter.next() {
         if passthrough || skip_next {
             skip_next = false;
             out.push(arg);
@@ -180,6 +186,12 @@ where
         };
 
         let final_arg = rewritten.unwrap_or_else(|| text.to_string());
+        if final_arg == "--simultaneous-streams" {
+            let number = iter.next_if(|next| next.to_str().is_some_and(is_count));
+            let number = number.and_then(|number| number.into_string().ok());
+            out.push(number.map_or(final_arg.clone(), |number| format!("{final_arg}={number}")).into());
+            continue;
+        }
         if let Some(name) = name {
             let has_inline_value = final_arg.contains('=');
             if !has_inline_value && long_takes_value.get(name.as_str()).copied().unwrap_or(false) {

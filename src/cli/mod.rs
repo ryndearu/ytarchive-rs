@@ -3,6 +3,7 @@ mod resolve;
 #[cfg(test)]
 mod tests;
 
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use clap::{ArgAction, Parser};
@@ -65,6 +66,10 @@ pub struct Cli {
     /// Continually monitor a channel URL for new streams (requires URL, and QUALITY unless --no-video).
     #[arg(long, help_heading = GENERAL)]
     pub monitor_channel: bool,
+    /// Record up to N of a channel's live streams at once (3 if no N is given), also with --monitor-channel (requires URL, and QUALITY unless --no-video).
+    // `normalize_args` adds the `=`, as a URL can follow instead of N.
+    #[arg(long, value_name = "N", num_args = 0..=1, require_equals = true, default_missing_value = "3", help_heading = GENERAL)]
+    pub simultaneous_streams: Option<NonZeroUsize>,
     /// Only download members-only streams (channel URLs; requires cookies).
     #[arg(long, help_heading = GENERAL)]
     pub members_only: bool,

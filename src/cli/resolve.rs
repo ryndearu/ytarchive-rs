@@ -1,3 +1,4 @@
+use std::num::NonZeroUsize;
 use std::path;
 use std::time::Duration;
 
@@ -49,10 +50,14 @@ impl Cli {
 
     pub fn into_options(self) -> Result<Options> {
         // --no-video downloads audio whatever the quality says.
-        if self.monitor_channel && (self.url.is_none() || (self.quality.is_none() && !self.no_video)) {
+        let would_ask = self.url.is_none() || (self.quality.is_none() && !self.no_video);
+        if self.monitor_channel && would_ask {
             return Err(Error::InvalidArg(
                 "you must specify a channel AND quality when choosing to monitor a channel".into(),
             ));
+        }
+        if self.simultaneous_streams.is_some() && would_ask {
+            return Err(Error::InvalidArg("--simultaneous-streams needs a channel URL and QUALITY".into()));
         }
         if self.no_wait && self.retry_stream.is_some_and(|seconds| seconds > 0) {
             return Err(Error::InvalidArg("--no-wait and --retry-stream cannot be combined".into()));
@@ -109,6 +114,9 @@ impl Cli {
         if self.ytdlp_info && !direct_download {
             if self.monitor_channel {
                 return Err(Error::InvalidArg("--ytdlp-info is not compatible with --monitor-channel".into()));
+            }
+            if self.simultaneous_streams.is_some() {
+                return Err(Error::InvalidArg("--ytdlp-info is not compatible with --simultaneous-streams".into()));
             }
             if self.members_only {
                 return Err(Error::InvalidArg(
@@ -233,6 +241,7 @@ impl Cli {
             start_delay,
             capture_duration,
             monitor_channel: self.monitor_channel,
+            simultaneous_streams: self.simultaneous_streams.map(NonZeroUsize::get),
             members_only: self.members_only,
             ip_version: if self.ipv4 {
                 IpVersion::V4

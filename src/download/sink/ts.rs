@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use tokio::io::AsyncSeekExt;
-use tokio::task::spawn_blocking;
 
 use super::Event;
+use crate::log::spawn_blocking;
 use crate::types::{DownloadState, FragData, Fragment};
 use crate::util::{apply_mode, remove_file_with_retry};
 use crate::{log_debug, log_info, log_warn};

@@ -200,6 +200,8 @@ pub struct Options {
     pub capture_duration: Option<Duration>,
 
     pub monitor_channel: bool,
+    /// Most streams to record at once; `None` without `--simultaneous-streams`.
+    pub simultaneous_streams: Option<usize>,
     pub members_only: bool,
 
     pub ip_version: IpVersion,

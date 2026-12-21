@@ -8,10 +8,10 @@ use std::process;
 use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tokio::task::spawn_blocking;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::{Error, Result};
+use crate::log::spawn_blocking;
 
 const COPY_CHUNK: u64 = 16 << 20;
 

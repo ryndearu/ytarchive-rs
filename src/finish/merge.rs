@@ -2,12 +2,12 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use tokio::task::spawn_blocking;
 use tokio_util::sync::CancellationToken;
 
 use super::{Finish, Moved};
 use crate::download::{db_path, mark_merged};
 use crate::interrupt::Interrupt;
+use crate::log::spawn_blocking;
 use crate::mux::{self, MuxCommand, MuxExit};
 use crate::output::remove_stream_files;
 use crate::util::{apply_mode, format_size, try_delete, write_atomic, write_file_with_mode};
