@@ -41,13 +41,13 @@ Before pushing, run separately (clippy is the typecheck; no `cargo check`):
 
 ```sh
 cargo fmt
-cargo test -q
-cargo clippy -q --all-targets -- -D warnings
+cargo test -q --profile fast
+cargo clippy -q --all-targets --profile fast -- -D warnings
 ```
 
-- While working: `cargo test -q <name>` after each change, clippy after related changes, full suite only for broad changes. Reuse passing checks while inputs are unchanged. If a quiet command fails, rerun only that target once without `-q`.
+- While working: `cargo test -q --profile fast <name>` after each change, clippy after related changes, full suite only for broad changes. Reuse passing checks while inputs are unchanged. If a quiet command fails, rerun only that target once without `-q`.
 - Run a baseline only if a failure may predate your change; report it.
-- Local binary: `cargo build --profile fast` (`target/fast/`).
+- Local binary: `cargo build --profile fast` (`target/fast/`), unoptimized.
 - Test only essentials: every option in "Usage and options", downloads and storage, quality/codec selection, file names, ffmpeg arguments, parsing (URLs, yt-dlp output, watch pages, durations, cookies). Not logging, the progress line, help, versions, or small helpers.
 - Bug fixes need no new test if types, existing tests, or a real run already cover them.
 - Minor-feature tests go only in `src/minor_tests.rs` (created with the first), so they can be deleted together.

@@ -69,11 +69,15 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 
-# Local test builds (`cargo build --profile fast`): much faster to compile.
+# Local test builds (`cargo build --profile fast`): as fast as possible to
+# compile. Downloads are as fast unoptimized; the binary is twice the size.
 [profile.fast]
 inherits = "release"
-lto = false
-codegen-units = 16
+opt-level = 0
+overflow-checks = true
+debug-assertions = true
+lto = "off"
+codegen-units = 256
 incremental = true
 
 # File and line in backtraces, at 40% of the full debug info's size.
