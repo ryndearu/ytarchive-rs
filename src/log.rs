@@ -7,11 +7,13 @@ use std::io::{self, IsTerminal};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use time::OffsetDateTime;
+use time::macros::format_description;
 use tokio::sync::mpsc;
 use tokio::task::{self, JoinHandle};
 
 use crate::types::{DataType, LogLevel, PerType, ProgressInfo};
-use crate::util::{format_size, lock};
+use crate::util::{format_size, lock, to_local};
 
 /// The "Video Fragments: N; Audio Fragments: M; ..." status line.
 #[derive(Debug, Default, Clone, Copy)]
@@ -208,12 +210,18 @@ fn format_line_styled(at: LogLevel, general: bool, msg: &str, color_on: bool, cl
     }
 }
 
+fn local_now() -> String {
+    to_local(OffsetDateTime::now_utc())
+        .format(format_description!("[year]/[month]/[day] [hour]:[minute]:[second]"))
+        .unwrap_or_default()
+}
+
 #[doc(hidden)]
 pub fn write(at: LogLevel, general: bool, args: Arguments<'_>) {
     if !enabled(at) {
         return;
     }
-    let timestamp = chrono::Local::now().format("%Y/%m/%d %H:%M:%S");
+    let timestamp = local_now();
     let inline = is_tty() && !NEWLINES.load(Ordering::Relaxed);
     let line_start = if inline { "\r" } else { "" };
     INLINE_ACTIVE.store(false, Ordering::Relaxed);
@@ -237,7 +245,7 @@ pub fn retry_status(retries: u32, total_waited_secs: u64, newlines: bool) {
     if level() <= LogLevel::Quiet || RECORDING.load(Ordering::Relaxed) > 0 {
         return;
     }
-    let now = chrono::Local::now().format("%Y/%m/%d %H:%M:%S");
+    let now = local_now();
     let msg = format!("Retries: {retries} (Last retry: {now}), Total time waited: {total_waited_secs} seconds");
     if newlines || !is_tty() {
         INLINE_ACTIVE.store(false, Ordering::Relaxed);

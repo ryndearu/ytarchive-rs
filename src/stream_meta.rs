@@ -1,7 +1,9 @@
-use chrono::{DateTime, Local, Utc};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+use time::macros::format_description;
 
 use crate::types::{FormatInfo, MetaInfo, PlayerResponse, YtdlpExtraction, new_format_info};
-use crate::util::format_python_map;
+use crate::util::{format_python_map, to_local};
 
 /// Default metadata; values are output templates.
 pub fn default_metadata(overrides: &[(String, String)]) -> MetaInfo {
@@ -102,10 +104,12 @@ pub fn format_info_from_player_response(response: PlayerResponse) -> FormatInfo 
 /// From yt-dlp. Start date/time are derived from the unix start time in UTC.
 pub fn format_info_from_ytdlp(info: YtdlpExtraction, page_url: String) -> FormatInfo {
     let mut format_info = new_format_info();
-    let start = info.start_unix.and_then(|time| DateTime::<Utc>::from_timestamp(time, 0));
+    let start = info
+        .start_unix
+        .and_then(|unix| OffsetDateTime::from_unix_timestamp(unix).ok())
+        .and_then(|date_time| date_time.format(format_description!("[year][month][day][hour][minute][second]")).ok());
     let start_date = match start {
-        Some(date_time) => {
-            let stamped = date_time.format("%Y%m%d%H%M%S").to_string();
+        Some(stamped) => {
             if let Some(time) = stamped.get(8..14) {
                 set_time_parts(&mut format_info, time);
             }
@@ -139,15 +143,15 @@ pub fn format_info_from_ytdlp(info: YtdlpExtraction, page_url: String) -> Format
 /// RFC 3339 timestamp converted to local time; unparsable input is returned as-is.
 pub fn local_timestamp(rfc3339: &str) -> String {
     let text = rfc3339.trim();
-    DateTime::parse_from_rfc3339(text)
-        .map(|time| time.with_timezone(&Local).to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
-        .unwrap_or_else(|_| text.to_string())
+    OffsetDateTime::parse(text, &Rfc3339).ok().and_then(format_local).unwrap_or_else(|| text.to_string())
 }
 
 pub fn local_unix_timestamp(unix: i64) -> String {
-    DateTime::<Utc>::from_timestamp(unix, 0)
-        .map(|time| time.with_timezone(&Local).to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
-        .unwrap_or_default()
+    OffsetDateTime::from_unix_timestamp(unix).ok().and_then(format_local).unwrap_or_default()
+}
+
+fn format_local(date_time: OffsetDateTime) -> Option<String> {
+    to_local(date_time).truncate_to_second().format(&Rfc3339).ok()
 }
 
 #[cfg(test)]

@@ -5,17 +5,11 @@ edition = "2024"
 rust-version = "1.89"
 description = "Archive YouTube livestreams from the start (Rust port of dreammu/ytarchive)"
 license = "MIT"
+repository = "https://github.com/ryndearu/ytarchive-rs"
 
 [dependencies]
-bytes = "1.12.1"
-chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
-clap = { version = "4.6.7", default-features = false, features = [
-    "std",
-    "derive",
-    "help",
-    "usage",
-    "error-context",
-] }
+bytes = "1.12.2"
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 # rustls with `ring`: no OpenSSL, cmake, or nasm; certificates from the OS store.
 reqwest = { version = "0.13.5", default-features = false, features = [
     "rustls-no-provider",
@@ -26,25 +20,17 @@ reqwest = { version = "0.13.5", default-features = false, features = [
     "socks",
 ] }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
-rusqlite = { version = "0.41.1", features = ["blob", "bundled"] }
-serde = { version = "1.0.229", features = ["derive"] }
+rusqlite = { version = "0.44.0", default-features = false, features = ["blob", "bundled", "cache"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = [
-    "rt",
-    "macros",
-    "fs",
-    "io-util",
-    "process",
-    "signal",
-    "sync",
-    "time",
-] }
+time = { version = "0.3.55", default-features = false, features = ["formatting", "local-offset", "macros", "parsing"] }
+tokio = { version = "1.55.0", features = ["rt", "macros", "fs", "io-util", "process", "signal", "sync", "time"] }
 tokio-util = "0.7.20"
 # Not used directly: compiles out the HTTP crates' logging, which nothing
 # reads (log.rs is our own), for a 4% smaller binary.
-log = { version = "0.4.35", default-features = false, features = ["max_level_off", "release_max_level_off"] }
-tracing = { version = "0.1.44", default-features = false, features = ["max_level_off", "release_max_level_off"] }
+log = { version = "0.4.35", default-features = false, features = ["max_level_off"] }
+tracing = { version = "0.1.45", default-features = false, features = ["max_level_off"] }
 
 # Safe wrappers for the Windows console and power calls (no `unsafe` here).
 [target.'cfg(windows)'.dependencies]
@@ -53,7 +39,7 @@ winapi-util = "0.1.11"
 
 # The tests' fake servers listen on TCP.
 [dev-dependencies]
-tokio = { version = "1.54.1", features = ["net"] }
+tokio = { version = "1.55.0", features = ["net"] }
 
 # Code outside tests must not panic or drop errors (clippy.toml exempts tests).
 [lints.clippy]

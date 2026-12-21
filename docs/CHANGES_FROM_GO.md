@@ -1,6 +1,6 @@
 # Changes from the Go source
 
-Based on [dreammu/ytarchive](https://github.com/dreammu/ytarchive) at `010de44` (2026-10-10), a fork of [Kethsar/ytarchive](https://github.com/Kethsar/ytarchive) at `2110ce2` (2025-06-25). Anything that behaves differently is listed here; the rest should match.
+Based on [dreammu/ytarchive](https://github.com/dreammu/ytarchive) at `b6610ad` (2026-11-20), a fork of [Kethsar/ytarchive](https://github.com/Kethsar/ytarchive) at `2110ce2` (2025-06-25). Anything that behaves differently is listed here; the rest should match.
 
 ## New features
 

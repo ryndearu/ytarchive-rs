@@ -1,6 +1,9 @@
 use std::net::IpAddr;
 use std::str;
 
+use time::OffsetDateTime;
+use time::macros::format_description;
+
 use crate::log_warn;
 use crate::types::{CookieSet, NetscapeCookie};
 
@@ -79,8 +82,15 @@ pub fn to_set_cookie(cookie: &NetscapeCookie) -> String {
         text.push_str("; Domain=");
         text.push_str(cookie.domain.trim_start_matches('.'));
     }
-    if let Some(date_time) = cookie.expires.and_then(|expiry| chrono::DateTime::from_timestamp(expiry, 0)) {
-        text.push_str(&date_time.format("; Expires=%a, %d %b %Y %H:%M:%S GMT").to_string());
+    let http_date =
+        format_description!("[weekday repr:short], [day] [month repr:short] [year] [hour]:[minute]:[second] GMT");
+    let expires = cookie
+        .expires
+        .and_then(|expiry| OffsetDateTime::from_unix_timestamp(expiry).ok())
+        .and_then(|date_time| date_time.format(http_date).ok());
+    if let Some(expires) = expires {
+        text.push_str("; Expires=");
+        text.push_str(&expires);
     }
     if cookie.secure {
         text.push_str("; Secure");

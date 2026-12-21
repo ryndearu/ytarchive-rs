@@ -1,5 +1,7 @@
 use std::mem;
 
+use time::OffsetDateTime;
+
 use super::wait::PollTimer;
 use super::{ENDED_MESSAGE, Extractor, MAX_RETRIES, RETRY_DELAY};
 use crate::error::Error;
@@ -225,7 +227,7 @@ impl Extractor {
                         polling_announced = true;
                     }
                 } else if let Some(start) = info.start_unix {
-                    if start > chrono::Utc::now().timestamp() {
+                    if start > OffsetDateTime::now_utc().unix_timestamp() {
                         log_general!(
                             "Stream starts at {} in {secs} seconds. Waiting for this time to elapse...",
                             local_unix_timestamp(start)

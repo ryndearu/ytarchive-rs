@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use time::{OffsetDateTime, UtcOffset};
 use tokio_util::sync::CancellationToken;
 
 pub use filename::{NameStyle, format_filename, format_python_map, portable_file_name, sterilize_filename};
@@ -26,6 +27,14 @@ pub fn clock_now() -> (SystemTime, Instant) {
 /// if the system clock moves backwards.
 pub fn elapsed_at_least((wall, mono): (SystemTime, Instant), interval: Duration) -> bool {
     mono.elapsed() >= interval || wall.elapsed().is_ok_and(|elapsed| elapsed >= interval)
+}
+
+/// Unchanged if the system's time zone can't be read.
+pub fn to_local(date_time: OffsetDateTime) -> OffsetDateTime {
+    UtcOffset::local_offset_at(date_time)
+        .ok()
+        .and_then(|offset| date_time.checked_to_offset(offset))
+        .unwrap_or(date_time)
 }
 
 /// Sleeps unless cancelled first. Returns `false` if cancelled.

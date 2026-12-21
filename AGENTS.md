@@ -16,6 +16,7 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (fork of 
 - No Unix assumptions in code or tests (hard-coded `/tmp` or `sh`, unescaped paths in JSON). Gate platform code with `#[cfg(windows)]`/`#[cfg(unix)]` (e.g. `console::setup`, `util::files::set_mode`).
 - `rust-toolchain.toml` pins Rust; bump it in its own commit. If a dependency needs newer Rust, update `rust-version` in `Cargo.toml` and README's "Building from source".
 - TLS: rustls with `ring` and the OS certificate store, no OpenSSL. rustls 0.23.48+ deprecates `ring::default_provider()`; `http.rs` silences that.
+- `.cargo/config.toml` builds SQLite without the parts `download/db_sink.rs` doesn't use (JSON, full-text search, R-tree); remove the flag there before using one.
 - Measured, keep as is: Tokio `current_thread` (less CPU and memory, same speed), the default allocator (mimalloc used 2–4× the memory), unboxed rarely awaited futures.
 - Blocking work (files, SQLite) goes in `spawn_blocking`, or it stalls every download.
 - Several recordings can run at once (`run/mod`, `run/monitor`): spawn their tasks with `log::spawn_for_stream` and `log::spawn_blocking`, or log lines lose the stream's ID.

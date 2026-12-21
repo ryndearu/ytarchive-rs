@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use chrono::Utc;
+use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
 
 use super::Extractor;
@@ -50,7 +50,7 @@ pub(super) enum OfflineStep {
 /// because tokio's timer stops while the system is suspended.
 pub(super) async fn sleep_until_unix(cancel: &CancellationToken, unix: i64) -> bool {
     loop {
-        let left = unix - Utc::now().timestamp();
+        let left = unix - OffsetDateTime::now_utc().unix_timestamp();
         if left <= 0 {
             return !cancel.is_cancelled();
         }
@@ -140,7 +140,8 @@ impl Extractor {
                 return Some(Duration::from_secs(seconds));
             }
         }
-        let until_start = start_unix.map(|time| time - Utc::now().timestamp()).filter(|seconds| *seconds > 0);
+        let now = OffsetDateTime::now_utc().unix_timestamp();
+        let until_start = start_unix.map(|start| start - now).filter(|seconds| *seconds > 0);
         Some(Duration::from_secs(until_start.map_or(DEFAULT_POLL_SECS, |seconds| seconds as u64)))
     }
 
@@ -199,7 +200,7 @@ impl Extractor {
             return OfflineStep::Continue;
         };
 
-        let until = scheduled - Utc::now().timestamp();
+        let until = scheduled - OffsetDateTime::now_utc().unix_timestamp();
         if until > 0 {
             if !state.first_wait {
                 log_general!("Stream rescheduled.");
