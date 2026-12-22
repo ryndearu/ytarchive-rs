@@ -8,12 +8,12 @@ use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use super::{live_from_start, select_streams};
-use crate::download::{MEMORY_LIMIT, PendingExport, StreamParams, db_path, download_stream};
+use crate::download::{MEMORY_LIMIT, PendingExport, StreamParams, db_path, download_stream, oldest_served};
 use crate::error::Error;
 use crate::finish::{Finish, Moved};
 use crate::http::Http;
 use crate::interrupt::Interrupt;
-use crate::live_from::start_delay;
+use crate::live_from::{seekable_start_sq, start_delay};
 use crate::log::{finish_inline, report_progress, spawn_for_stream};
 use crate::mux::{MuxInput, ffmpeg_args, make_jpeg, mux_file_contents};
 use crate::output::{
@@ -312,6 +312,16 @@ pub(super) async fn download(
     });
     let refresher = session.spawn_periodic_refresh();
 
+    let mut oldest_sq = None;
+    if let Some(last) = prepared.last_sq {
+        let next = |state: &DownloadState| match state.fragments {
+            0 => start_sq.unwrap_or(0),
+            stored => state.start_frag + stored + state.skipped,
+        };
+        let first = states.iter().map(next).min().unwrap_or(0).max(seekable_start_sq(last, prepared.target_duration));
+        oldest_sq = oldest_served(&session, first, last).await;
+    }
+
     let (sender, receiver) = mpsc::unbounded_channel();
     let reporter = tokio::spawn(report_progress(receiver, opts.status_newlines));
 
@@ -331,6 +341,7 @@ pub(super) async fn download(
                 state_file,
                 last_sq: prepared.last_sq,
                 start_sq,
+                oldest_sq,
                 capture_duration: opts.capture_duration,
                 retry_sleep: Duration::from_secs(u64::from(prepared.target_duration.max(1))),
                 progress: sender.clone(),
@@ -355,10 +366,10 @@ pub(super) async fn download(
             Ok(Ok(out)) => {
                 if !out.skipped.is_empty() {
                     log_warn!(
-                        "{}: {} fragment(s) could not be downloaded and are missing: {}",
+                        "{}: {} fragment(s) could not be downloaded and are missing (with their times since the stream started): {}",
                         data_type.as_str(),
                         out.skipped.len(),
-                        sequence_ranges(&out.skipped)
+                        sequence_ranges(&out.skipped, prepared.target_duration)
                     );
                 }
                 *frags.get_mut(*data_type) = Some(out.state.fragments);

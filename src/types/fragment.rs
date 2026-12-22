@@ -137,6 +137,8 @@ pub struct FragThreadState {
     /// the head after the stream ended.
     pub full_retries: u32,
     pub is_403: bool,
+    /// 403s in a row from the current URL.
+    pub forbidden: u32,
     pub sleep: Duration,
     /// Failed attempts in a row where the server was unreachable, failing,
     /// or asked for fewer requests; each one doubles the wait.
@@ -164,6 +166,7 @@ impl FragThreadState {
             tries: 0,
             full_retries: 3,
             is_403: false,
+            forbidden: 0,
             sleep,
             backoff_step: 0,
             retry_after: None,
@@ -182,6 +185,7 @@ impl FragThreadState {
         self.tries = 0;
         self.full_retries = 3;
         self.is_403 = false;
+        self.forbidden = 0;
         self.backoff_step = 0;
         self.retry_after = None;
         self.downloaded_at_start = downloaded;

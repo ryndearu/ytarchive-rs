@@ -47,6 +47,8 @@ async fn expired_urls_on_ended_or_unavailable_stream() {
         let out = download_stream(session, stream_params).await.unwrap();
         assert_output(&dir.join("out.f140.ts"), 0..5);
         assert_eq!(out.state.fragments, 5);
+        // Everything after the refused URL, not only what was tried.
+        assert_eq!(out.skipped, [5, 6, 7, 8, 9]);
         assert_eq!(load_state(&dir.join("out.f140.state")).unwrap().fragments, 5);
     }
     // Expired URL on an unavailable stream is tried once.
@@ -287,7 +289,7 @@ fn waits_longer_after_repeated_server_failures() {
 
 #[tokio::test]
 async fn refreshed_url_is_retried_after_403_on_ended_stream() {
-    for (query, forbidden_count) in [("", 2), ("&expire=1", 1)] {
+    for (query, frag_max_tries, forbidden_count) in [("", 2, 2), ("&expire=1", 2, 1), ("", 10, 3)] {
         let forbidden = Arc::new(AtomicU64::new(0));
         let on_forbidden: OnForbidden = Arc::new({
             let forbidden = forbidden.clone();
@@ -299,7 +301,7 @@ async fn refreshed_url_is_retried_after_403_on_ended_stream() {
         let fresh_url = serve(5, vec![]).await;
         let dir = temp_dir("refresh-403-ended");
         let session = Session::for_test_with_refresh(
-            opts(1, false),
+            Options { frag_max_tries, ..opts(1, false) },
             Some(FragmentUrl::with_sq_param(&expired_url)),
             false,
             Arc::new({
@@ -309,7 +311,7 @@ async fn refreshed_url_is_retried_after_403_on_ended_stream() {
         );
         let out = download_quickly(session, &dir, 5).await;
         assert_complete(&out, &dir, 5);
-        assert_eq!(forbidden.load(Ordering::Relaxed), forbidden_count, "{query:?}");
+        assert_eq!(forbidden.load(Ordering::Relaxed), forbidden_count, "{query:?}, {frag_max_tries} tries");
     }
 }
 

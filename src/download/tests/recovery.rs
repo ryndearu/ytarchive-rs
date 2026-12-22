@@ -229,7 +229,7 @@ async fn no_recovery_when_available_or_disabled() {
         let (session, _) = going_private(sqlite_opts(1), 12, 5, true).await;
         let (stream_params, _rx) = params(&dir, 12, DownloadState::default());
         let out = download_stream(session, stream_params).await.unwrap();
-        assert_eq!(out.skipped, [5]);
+        assert_eq!(out.skipped, [5, 6, 7, 8, 9]);
         assert_eq!(out.retry_until, None);
         out.pending_export.unwrap().export().await.unwrap();
         assert_output(&dir.join("out.f140.ts"), 0..5);

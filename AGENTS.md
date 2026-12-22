@@ -66,6 +66,7 @@ cargo clippy -q --all-targets --profile fast -- -D warnings
 ## Download rules
 
 - Give up a live fragment only while others download, while the stream is held at `MEMORY_LIMIT`, or once a `--capture-duration` download started its last fragment. Remove none of these, or a download can wait forever.
+- Check whether a fragment is still served with GET: YouTube answers HEAD with 200 for any (`download/oldest.rs`).
 - State may lag the data, never lead it: save state only after its fragment is stored.
 - Never merge a download that returned an error (merging moves data away from its state); `run/download.rs` treats every `download_stream` error as a storage error.
 - Never delete `.ts` files on ffmpeg's exit code 0 alone: it stops at bad data without an error, so `finish/merge.rs` also compares sizes (`cut_short`).
@@ -119,7 +120,7 @@ Flow: `main` → `cli` → `run` → `prepare` → `download` → `finish`.
 | `live_from` | `--live-from`/`--start-delay` sequence math, duration parsing |
 | `session` | Per-stream shared state: URLs, live/unavailable flags, refreshes (every 5 hours) |
 | `stream_meta` | Filename-template values and file metadata |
-| `download/` | `mod` (`StreamParams`, `MEMORY_LIMIT`, `StateSaver`), `stream` (workers → sink), `worker` (dispatch), `fragment` (one request and its retries), `recovery` (`--recover-private`), `sink/` (`ts` writer, strips `sidx`/`ftyp` so fragments concatenate), `db_sink` (SQLite) |
+| `download/` | `mod` (`StreamParams`, `MEMORY_LIMIT`, `StateSaver`), `stream` (workers → sink), `worker` (dispatch), `fragment` (one request and its retries), `oldest` (oldest fragment still served), `recovery` (`--recover-private`), `sink/` (`ts` writer, strips `sidx`/`ftyp` so fragments concatenate), `db_sink` (SQLite) |
 | `finish/` | Ctrl-C choices, moves, `merge` (normal end) |
 | `mux` | ffmpeg command |
 | `output` | Final/temp paths, state files, cleanup |

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use reqwest::StatusCode;
 use tokio::task::JoinSet;
 
 use super::db_sink::DbSink;
@@ -28,6 +29,8 @@ const ROUND_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const ROUND_INTERVAL: Duration = Duration::from_millis(20);
 /// Rounds in a row without recovering anything before giving up (an hour).
 const MAX_IDLE_ROUNDS: u32 = 12;
+/// Fragments refused with 403 in a row that end a round.
+const REFUSED_LIMIT: u32 = 20;
 
 /// Fragments `start..` up to the head (and before `end`, from
 /// `--capture-duration`) that the download should have.
@@ -75,6 +78,13 @@ pub fn local_time(unix: u64) -> String {
     local_unix_timestamp(i64::try_from(unix).unwrap_or(i64::MAX))
 }
 
+enum Fetched {
+    Fragment(Fragment),
+    /// Every URL answered 403.
+    Refused,
+    Failed,
+}
+
 /// Tries `seq` once with each URL, starting at `preferred`: the one that
 /// last worked, so dead URLs aren't tried first for every fragment.
 async fn fetch(
@@ -82,7 +92,8 @@ async fn fetch(
     urls: Arc<Vec<FragmentUrl>>,
     seq: u64,
     preferred: Arc<AtomicUsize>,
-) -> (u64, Option<Fragment>) {
+) -> (u64, Fetched) {
+    let mut refusals = 0;
     let start = preferred.load(Ordering::Relaxed) % urls.len().max(1);
     for (index, url) in urls.iter().enumerate().cycle().skip(start).take(urls.len()) {
         if session.is_stopping() {
@@ -97,6 +108,7 @@ async fn fetch(
             Ok(response) if response.status().is_success() => response,
             Ok(response) => {
                 log_debug!("Recovery of fragment {seq}: HTTP {}", response.status());
+                refusals += usize::from(response.status() == StatusCode::FORBIDDEN);
                 drain(&session.cancel, response).await;
                 continue;
             }
@@ -127,9 +139,9 @@ async fn fetch(
         }
         preferred.store(index, Ordering::Relaxed);
         let data = FragData::Memory(body);
-        return (seq, Some(Fragment { seq, x_head_seqnum: head, data, mime_type }));
+        return (seq, Fetched::Fragment(Fragment { seq, x_head_seqnum: head, data, mime_type }));
     }
-    (seq, None)
+    (seq, if refusals == urls.len() { Fetched::Refused } else { Fetched::Failed })
 }
 
 /// Runs recovery rounds for `span`, storing fragments in `database` and
@@ -196,19 +208,26 @@ pub async fn recover(
                 tasks.spawn(fetch(session.clone(), urls.clone(), seq, preferred.clone()));
             }
         };
+        // Stops early while the URLs are refused: a long recording can miss
+        // thousands of fragments.
+        let mut refused_in_a_row = 0;
         refill(&mut tasks);
-        loop {
-            let Some(res) = tasks.join_next().await else { break };
+        while let Some(fetched) = tasks.join_next().await {
+            refused_in_a_row = if matches!(fetched, Ok((_, Fetched::Refused))) { refused_in_a_row + 1 } else { 0 };
+            if refused_in_a_row == REFUSED_LIMIT {
+                log_debug!("{name}: {REFUSED_LIMIT} fragments in a row were refused (HTTP 403); not trying the rest");
+            }
             // Before storing, so the next fetch runs during the write.
-            refill(&mut tasks);
-            let (seq, Some(frag)) = (match res {
-                Ok(pair) => pair,
+            if refused_in_a_row < REFUSED_LIMIT {
+                refill(&mut tasks);
+            }
+            let (seq, frag) = match fetched {
+                Ok((seq, Fetched::Fragment(frag))) => (seq, frag),
+                Ok((_, Fetched::Refused | Fetched::Failed)) => continue,
                 Err(error) => {
                     log_warn!("{name}: A recovery task stopped unexpectedly: {error}");
                     continue;
                 }
-            }) else {
-                continue;
             };
             if let Some(head_seq) = frag.x_head_seqnum {
                 span.head = span.head.max(head_seq);

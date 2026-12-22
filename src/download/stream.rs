@@ -21,11 +21,20 @@ use crate::{log_debug, log_error, log_trace, log_warn};
 /// Fragments the workers may have finished before storage takes them.
 const CHANNEL_FLOOR: usize = 8;
 
+/// The oldest fragment YouTube still serves, and why older ones are skipped.
+fn earliest_start(params: &StreamParams, target_duration: u32) -> (u64, &'static str) {
+    let seekable = params.last_sq.map_or(0, |last| seekable_start_sq(last, target_duration));
+    match params.oldest_sq.filter(|&oldest| oldest > seekable) {
+        Some(oldest) => (oldest, "YouTube no longer serves the oldest fragments of this stream"),
+        None => (seekable, "YT only retains the livestream 7 days past for seeking"),
+    }
+}
+
 /// Where a fresh download starts: `--live-from`/`--start-delay`, else the
 /// beginning (or as far back as YouTube still serves).
 fn fresh_start(params: &StreamParams, target_duration: u32) -> u64 {
     let name = params.data_type.as_str();
-    let earliest = params.last_sq.map_or(0, |last| seekable_start_sq(last, target_duration));
+    let (earliest, reason) = earliest_start(params, target_duration);
     // A resumed sibling's start can be older than the 7-day window by now.
     if let Some(start) = params.start_sq.filter(|&start| start >= earliest) {
         log_debug!("{name}: Starting from sequence {start} (latest is {:?})", params.last_sq);
@@ -33,10 +42,7 @@ fn fresh_start(params: &StreamParams, target_duration: u32) -> u64 {
     }
     let cur = earliest;
     if cur > 0 {
-        log_warn!(
-            "{name}: YT only retains the livestream 7 days past for seeking, starting from sequence {cur} (latest is {:?})",
-            params.last_sq
-        );
+        log_warn!("{name}: {reason}, starting from sequence {cur} (latest is {:?})", params.last_sq);
     }
     cur
 }
@@ -99,9 +105,10 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
     // Recovery still counts fragments before an expired start as missing.
     let span_start = opened.cur;
     // A kept download's saved URLs may still reach older fragments.
+    let (earliest, reason) = earliest_start(&params, target);
     if !session.is_unavailable()
         && let Some(last) = params.last_sq
-        && let Some((from, lost)) = opened.skip_before(seekable_start_sq(last, target))
+        && let Some((from, lost)) = opened.skip_before(earliest)
     {
         let to = opened.cur - 1;
         // A database may hold most of the range already.
@@ -110,9 +117,7 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
         } else {
             format!("{lost} missing sequences in {from}-{to}")
         };
-        log_warn!(
-            "{name}: YT only retains the livestream 7 days past for seeking, skipping {skipping} (latest is {last})"
-        );
+        log_warn!("{name}: {reason}, skipping {skipping} (latest is {last})");
     }
     let mut sink = opened.sink;
     let cur = opened.cur;
@@ -288,6 +293,18 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
                 skipped.extend(holes);
             }
             Err(error) => log_warn!("{name}: Error reading stored fragments: {error}"),
+        }
+    }
+
+    // Once the download URL is refused for good (an ended or private stream),
+    // the workers stop, leaving everything up to the head untried.
+    if store_err.is_none() && !session.is_stopping() && !recovering {
+        let dispatch = lock(&dispatch);
+        if let Some(head) = dispatch.max_seq {
+            // The last two may never have existed, as for `Event::Gap`.
+            let limit = head.saturating_sub(2).min(end_seq.unwrap_or(u64::MAX));
+            let untried = dispatch.retry.iter().copied().chain(dispatch.next..limit);
+            skipped.extend(untried.filter(|sequence| *sequence < limit && !dispatch.skip.contains(sequence)));
         }
     }
 

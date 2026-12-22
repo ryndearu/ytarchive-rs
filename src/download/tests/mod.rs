@@ -137,6 +137,7 @@ fn params(dir: &Path, last_sq: u64, state: DownloadState) -> (StreamParams, mpsc
             state_file: Some(dir.join("out.f140.state")),
             last_sq: Some(last_sq),
             start_sq: None,
+            oldest_sq: None,
             capture_duration: None,
             retry_sleep: Duration::from_millis(10),
             progress: sender,
@@ -311,6 +312,35 @@ async fn capture_duration_and_start_sq() {
         let out = download_stream(session_for(opts(2, false), &url, true), stream_params).await.unwrap();
         assert_eq!(out.state.start_frag, want_start, "{name}");
         assert_output(&dir.join("out.f140.ts"), want_start..want_end);
+    }
+}
+
+/// YouTube serves less than the 7-day window; an outage doesn't count.
+#[tokio::test]
+async fn starts_at_the_oldest_fragment_served() {
+    for (name, gone_before, status, expected) in [
+        ("served", 0, "404 Not Found", None),
+        ("gone", 437, "404 Not Found", Some(442)),
+        ("outage", 1001, "503 Service Unavailable", None),
+    ] {
+        let addr = test_http::serve(move |request| {
+            let seq = request_sequence(&request);
+            let (status, body) = if seq < gone_before { (status, vec![]) } else { ("200 OK", fragment_body(seq)) };
+            let response = fragment_response(status, 1000, &body);
+            async move { Some(response) }
+        })
+        .await;
+        let session = session_for(opts(1, false), &fragment_url(addr), true);
+        let oldest_sq = oldest_served(&session, 0, 1000).await;
+        assert_eq!(oldest_sq, expected, "{name}");
+        if let Some(oldest) = expected {
+            let dir = temp_dir("oldest");
+            let (mut stream_params, _rx) = params(&dir, 1000, DownloadState::default());
+            stream_params.oldest_sq = oldest_sq;
+            stream_params.capture_duration = Some(Duration::from_secs(3));
+            download_stream(session, stream_params).await.unwrap();
+            assert_output(&dir.join("out.f140.ts"), oldest..oldest + 3);
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 mod db_sink;
 mod fragment;
+mod oldest;
 mod recovery;
 mod sink;
 mod stream;
@@ -24,6 +25,7 @@ use crate::util::write_atomic;
 #[cfg(test)]
 pub use db_sink::DbSink;
 pub use db_sink::{EarlierMerge, KeptStream, db_path, mark_merged, read_kept};
+pub use oldest::oldest_served;
 pub use recovery::local_time;
 pub use sink::PendingExport;
 pub use stream::download_stream;
@@ -40,6 +42,9 @@ pub struct StreamParams {
     pub last_sq: Option<u64>,
     /// From `--live-from` / `--start-delay`.
     pub start_sq: Option<u64>,
+    /// Set when YouTube serves less than the 7-day window (`oldest_served`).
+    /// The same for audio and video, so they start together.
+    pub oldest_sq: Option<u64>,
     pub capture_duration: Option<Duration>,
     pub retry_sleep: Duration,
     pub progress: mpsc::UnboundedSender<ProgressInfo>,

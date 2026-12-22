@@ -24,21 +24,28 @@ const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 /// least `STUCK_BEHIND` of them since it was first tried.
 const STUCK_ROUNDS: u32 = 4;
 const STUCK_BEHIND: u64 = 30;
+/// 403s in a row that count as the URL's fault, not a passing one.
+const FORBIDDEN_TRIES: u32 = 3;
+/// New URLs per fragment that start its tries over.
+const MAX_URL_REFRESHES: u32 = 2;
 
 pub(super) fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |duration| duration.as_secs())
 }
 
 /// After a failure that used up the try limit (or every `DEFAULT_FRAG_MAX_TRIES`
-/// failures when `--retry-frags 0` is set), or a 403 from an expired URL,
-/// refresh URLs. Returns whether a new URL is now active.
+/// failures when `--retry-frags 0` is set), a 403 from an expired URL, or
+/// `FORBIDDEN_TRIES` 403s in a row, refresh URLs. Returns whether a new URL is now active.
 async fn retry_fragment_url(session: &Session, state: &FragThreadState, url: &FragmentUrl) -> bool {
     if session.is_finished(state.data_type) || session.is_stopping() {
         return false;
     }
     let max = session.opts.frag_max_tries;
     // Go retried an expired URL until the try limit (about 50 s per worker).
-    let should_refresh = (state.is_403 && url.is_expired(unix_now()))
+    // A URL can also stop working before it expires. Asked once per URL, and
+    // no more for a fragment that new URLs didn't help.
+    let refused_early = state.forbidden == FORBIDDEN_TRIES && state.url_refreshes < MAX_URL_REFRESHES;
+    let should_refresh = (state.is_403 && (refused_early || url.is_expired(unix_now())))
         || if max > 0 {
             state.tries >= max
         } else {
@@ -62,6 +69,7 @@ fn handle_http_error(session: &Session, state: &mut FragThreadState, response: &
         state.backoff_step = 0;
     }
     state.is_403 = status == StatusCode::FORBIDDEN;
+    state.forbidden = if state.is_403 { state.forbidden + 1 } else { 0 };
     if status == StatusCode::NOT_FOUND && !session.is_live() && state.max_seq.is_some_and(|max| state.seq + 2 > max) {
         log_debug!(
             "{}: Stream has ended and fragment within the last two not found, probably not actually created",
@@ -78,6 +86,7 @@ fn handle_download_error(state: &mut FragThreadState, err: &dyn Display) {
     log_debug!("{}: Error with fragment {}: {err}", state.name, state.seq);
     state.backoff_step += 1;
     state.is_403 = false;
+    state.forbidden = 0;
 }
 
 pub(super) fn fragment_request(session: &Session, url: &FragmentUrl, seq: u64) -> reqwest::RequestBuilder {
@@ -165,6 +174,7 @@ pub(super) async fn download_fragment(
                         seen_head = seen_head.max(head);
                         state.backoff_step = 0;
                         state.is_403 = false;
+                        state.forbidden = 0;
                         None
                     }
                     Ok(body) if !mime.is_media(&body) => {
@@ -227,10 +237,11 @@ pub(super) async fn download_fragment(
         state.tries += 1;
         let was_403 = state.is_403;
         let refreshed = retry_fragment_url(session, state, &url).await;
-        if was_403 && refreshed && state.url_refreshes < 2 {
+        if was_403 && refreshed && state.url_refreshes < MAX_URL_REFRESHES {
             state.url_refreshes += 1;
             state.tries = 0;
             state.is_403 = false;
+            state.forbidden = 0;
             state.backoff_step = 0;
             // The new URL is tried at once: the old one, not the fragment,
             // was the problem.

@@ -3,6 +3,7 @@
 - **`-6`** (the test machines had no IPv6).
 - **Members-only streams and cookies** with a real account.
 - **A stream that ends mid-download** when YouTube itself ends it.
+- **A real stream that YouTube serves for less than 7 days** (fake server only): the recording starts at the oldest fragment still served.
 - **Retry exhaustion on a real stream** (fake server only): a live stream resets the count, and an ended one starts no download.
 - **Near-head transport error retries on a real ended stream** (fake server only).
 - **`--recover-private` on a real stream going private** (fake server only).
