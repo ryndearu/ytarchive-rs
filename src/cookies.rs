@@ -76,6 +76,19 @@ pub fn for_youtube(cookie: &NetscapeCookie) -> bool {
     host == "youtube.com" || host.ends_with(".youtube.com")
 }
 
+/// The cookies YouTube needs to see someone as signed in that have expired
+/// by `now` (Unix seconds). They aren't sent, so YouTube answers as if signed
+/// out.
+pub fn expired_logins(cookies: &CookieSet, now: i64) -> Vec<&NetscapeCookie> {
+    const LOGIN: [&str; 4] = ["SAPISID", "__Secure-3PAPISID", "__Secure-3PSID", "LOGIN_INFO"];
+    cookies
+        .cookies
+        .iter()
+        .filter(|cookie| for_youtube(cookie) && LOGIN.contains(&cookie.name.as_str()))
+        .filter(|cookie| cookie.expires.is_some_and(|expiry| expiry <= now))
+        .collect()
+}
+
 pub fn cookie_url(cookie: &NetscapeCookie) -> Option<reqwest::Url> {
     reqwest::Url::parse(&format!("https://{}{}", cookie.domain.trim_start_matches('.'), cookie.path)).ok()
 }
@@ -137,6 +150,10 @@ mod tests {
         let pref = &set.cookies[2];
         assert!(!pref.secure);
         assert_eq!(pref.path, "/watch");
+
+        let expired = |now| expired_logins(&set, now).iter().map(|cookie| cookie.name.as_str()).collect::<Vec<_>>();
+        assert!(expired(1893455999).is_empty());
+        assert_eq!(expired(1893456000), ["SAPISID"], "not a session cookie or one that isn't for signing in");
     }
 
     #[test]

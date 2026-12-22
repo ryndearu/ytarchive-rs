@@ -34,6 +34,8 @@ mod ytdlp_cookies;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use time::OffsetDateTime;
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let cli = cli::Cli::parse_normalized();
@@ -111,6 +113,14 @@ async fn main() -> ExitCode {
         log_error!("{} not found. Install yt-dlp or give its location with --ytdlp-path", options.ytdlp_path);
         return ExitCode::FAILURE;
     }
+    // Only a warning: a live stream can't wait, and ffmpeg may be there by
+    // the time it's needed.
+    if !options.write_mux_file && !mux::program_exists(&options.ffmpeg_path) {
+        log_warn!(
+            "{} not found, so the recording would be left as unmuxed .ts files. Install ffmpeg before it ends, or stop and give its location with --ffmpeg-path",
+            options.ffmpeg_path
+        );
+    }
     // Direct URLs pick their own format, so the quality is never used.
     if !direct_download && let Some(quality) = &options.quality {
         let known = formats::parse_quality_selection(quality);
@@ -141,6 +151,16 @@ async fn main() -> ExitCode {
                     log_warn!(
                         "No cookies found in {}; it must be in Netscape format (a JSON export won't work)",
                         path.display()
+                    );
+                }
+                let expired = cookies::expired_logins(&parsed, OffsetDateTime::now_utc().unix_timestamp());
+                if let Some(expiry) = expired.iter().filter_map(|cookie| cookie.expires).max() {
+                    let names: Vec<&str> = expired.iter().map(|cookie| cookie.name.as_str()).collect();
+                    log_warn!(
+                        "Login cookies in {} have expired ({}, the last on {}), so YouTube may treat you as signed out. Export the file again.",
+                        path.display(),
+                        names.join(", "),
+                        stream_meta::local_unix_timestamp(expiry)
                     );
                 }
                 parsed
