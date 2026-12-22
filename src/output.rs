@@ -1,4 +1,4 @@
-use std::fs;
+use std::fs::{self, File, TryLockError};
 use std::path::{Component, Path, PathBuf};
 
 use crate::download::read_state;
@@ -9,7 +9,7 @@ use crate::util::{
     NameStyle, apply_mode, create_temp_dir, format_filename, portable_file_name, remove_file_with_retry,
     sterilize_filename, try_delete, with_lock_retry,
 };
-use crate::{log_error, log_warn};
+use crate::{log_debug, log_error, log_warn};
 
 #[derive(Debug, Clone)]
 pub struct OutputPlan {
@@ -230,6 +230,50 @@ pub fn state_file(opts: &Options, video_id: &str, itag: u32) -> PathBuf {
     opts.temp_dir.clone().unwrap_or_default().join(format!("{video_id}.f{itag}.state"))
 }
 
+/// Keeps another run from resuming a stream while this one records it. The
+/// lock ends with the process, so a file left by a crash blocks nothing.
+#[derive(Debug)]
+pub struct StateLock {
+    path: PathBuf,
+    /// Holds the lock while open.
+    _file: File,
+}
+
+impl Drop for StateLock {
+    fn drop(&mut self) {
+        if let Err(error) = remove_file_with_retry(&self.path) {
+            log_debug!("Could not delete {}: {error}", self.path.display());
+        }
+    }
+}
+
+/// Locks the state files of these streams. `None` if another run holds one.
+/// A folder that can't be locked (it doesn't exist yet, or its file system
+/// has no locks) is used without.
+pub fn lock_states(opts: &Options, video_id: &str, itags: &[u32]) -> Option<Vec<StateLock>> {
+    let mut locks = Vec::new();
+    if opts.disable_save_state {
+        return Some(locks);
+    }
+    for &itag in itags {
+        let path = state_file(opts, video_id, itag).with_extension("lock");
+        // Windows can't lock a file opened only for appending.
+        let file = match File::options().create(true).read(true).write(true).truncate(false).open(&path) {
+            Ok(file) => file,
+            Err(error) => {
+                log_debug!("Could not open {}: {error}", path.display());
+                continue;
+            }
+        };
+        match file.try_lock() {
+            Ok(()) => locks.push(StateLock { path, _file: file }),
+            Err(TryLockError::WouldBlock) => return None,
+            Err(TryLockError::Error(error)) => log_debug!("Could not lock {}: {error}", path.display()),
+        }
+    }
+    Some(locks)
+}
+
 /// Loads saved state for each itag (unless disabled). Returns states and the
 /// temp dir a previous run used, if any.
 pub fn load_states(opts: &Options, video_id: &str, itags: &[u32]) -> (Vec<DownloadState>, Option<PathBuf>) {
@@ -364,6 +408,20 @@ mod tests {
         // Nor with --no-path-limit.
         let options = Options { no_path_limit: true, ..opts(&format!("{deep}/%(title)s [%(id)s]"), true) };
         assert_eq!(final_location(&options, &format_info(&"t".repeat(200))).unwrap().1.len(), 206);
+    }
+
+    #[test]
+    fn a_stream_is_recorded_by_one_run_at_a_time() {
+        let dir = TestDir::new("state-lock");
+        let options = Options { temp_dir: Some(dir.path().to_path_buf()), ..opts("%(title)s", true) };
+        let first = lock_states(&options, "vid", &[140, 299]).unwrap();
+        assert_eq!(first.len(), 2);
+        // The same audio with another video format would share a state file.
+        assert!(lock_states(&options, "vid", &[140, 303]).is_none());
+        assert_eq!(lock_states(&options, "other", &[140]).unwrap().len(), 1);
+        drop(first);
+        assert_eq!(lock_states(&options, "vid", &[140, 303]).unwrap().len(), 2);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "lock files are deleted");
     }
 
     #[test]

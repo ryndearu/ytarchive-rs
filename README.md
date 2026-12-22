@@ -219,6 +219,7 @@ On Windows, use double quotes instead of single quotes around templates, e.g. `-
 - `--no-path-limit` keeps full titles. ffmpeg and other tools may then need Windows' `LongPathsEnabled` setting.
 - `--no-windows-filenames` (default on Linux and macOS) only replaces path separators. On Windows, a title with `?` or `:` can't be saved, and ytarchive stops without merging.
 - Resume state (`{id}.f{itag}.state`) goes to `--temporary-dir`, or the current folder. Resume from the same folder; a different `-o` still finds it by video ID.
+- One ytarchive at a time can record a stream in a folder (`{id}.f{itag}.lock` marks it). To record it twice, use another folder or `--temporary-dir`.
 - Data that can't be continued is kept as `{name}.f{itag}.ts.old` (or `.sqlite.old` with `--sqlite`) in the temporary folder. Delete it yourself when done.
 - If data can't be stored (full disk, failed `--sqlite` export), ytarchive exits 1 without merging and keeps everything. Run the same command again to continue.
 - If the muxed file is much smaller than what was downloaded, ffmpeg stopped early: ytarchive exits 1 and keeps the `.ts` files.
