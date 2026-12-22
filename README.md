@@ -64,7 +64,7 @@ yt-dlp --update-to nightly
 .\ytarchive.exe --help
 ```
 
-While running on Windows, ytarchive keeps the PC from going to sleep and turns off the console's QuickEdit mode, so a stray click in the window can't pause the download. The console's previous setting is restored when ytarchive exits.
+While running, ytarchive keeps the PC from going to sleep when idle (macOS: with `caffeinate`; Linux: with `systemd-inhibit`, if installed). On Windows it also turns off the console's QuickEdit mode, so a stray click in the window can't pause the download. The console's previous setting is restored when ytarchive exits.
 
 ### macOS
 

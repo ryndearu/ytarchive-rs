@@ -105,7 +105,7 @@ Flow: `main` → `cli` → `run` → `prepare` → `download` → `finish`.
 
 | Path | Does |
 |---|---|
-| `main.rs` | Startup checks (template, yt-dlp present), then `run::start` |
+| `main.rs` | Log and console setup; checks before any network work (template, programs, qualities, cookies), then `run::start` |
 | `cli/` | clap flags (Go names), `args` rewrites `-threads`-style flags, `resolve` builds `Options` |
 | `types/` | Shared types: `Options`, fragments and `FragmentUrl`, `player_response`, state, yt-dlp output |
 | `run/` | `mod` (one run, or all live streams with `--simultaneous-streams`; streams and start sequence), `monitor` (`--monitor-channel`; searches while recording with `--simultaneous-streams`), `download` (paths, tasks, hand-off to `finish`) |
@@ -124,5 +124,5 @@ Flow: `main` → `cli` → `run` → `prepare` → `download` → `finish`.
 | `output` | Final/temp paths, state files, cleanup |
 | `http`, `cookies`, `ytdlp_cookies` | HTTP client; cookies for our requests; repaired copy for yt-dlp |
 | `util/` | `files` (permissions, Windows retries, atomic writes), `filename`, `backoff` (failing channel checks), locks, sleeps |
-| `log.rs`, `interrupt.rs`, `console.rs`, `error.rs` | Go-style logs (with stream IDs while several record) and the progress line; signals; Windows console and stdin prompts; crate error type |
+| `log.rs`, `interrupt.rs`, `console.rs`, `error.rs` | Go-style logs (with stream IDs while several record) and the progress line; signals; console setup, keeping the PC awake, and stdin prompts; crate error type |
 | `test_http.rs` | Test HTTP server and `TestDir` |

@@ -1,4 +1,8 @@
 use std::io::{self, BufRead, Write};
+#[cfg(not(windows))]
+use std::os::unix::process::CommandExt;
+#[cfg(not(windows))]
+use std::process::{Child, Command, Stdio};
 #[cfg(windows)]
 use std::sync::OnceLock;
 
@@ -13,6 +17,8 @@ pub struct ConsoleGuard {
     /// Releases the keep-awake request when dropped.
     #[cfg(windows)]
     _awake: Option<keepawake::KeepAwake>,
+    #[cfg(not(windows))]
+    _awake: Option<Child>,
 }
 
 /// Console input mode before QuickEdit was turned off. QuickEdit is a setting
@@ -33,7 +39,28 @@ pub fn restore() {
 
 #[cfg(not(windows))]
 pub fn setup() -> ConsoleGuard {
-    ConsoleGuard {}
+    let mut command = if cfg!(target_os = "macos") {
+        let mut caffeinate = Command::new("caffeinate");
+        caffeinate.arg("-i");
+        caffeinate
+    } else {
+        let mut inhibit = Command::new("systemd-inhibit");
+        inhibit.args(["--what=idle", "--who=ytarchive", "--why=Downloading a livestream"]);
+        inhibit
+    };
+    let awake = command
+        // Ends when its stdin closes, so the request can't outlive ytarchive,
+        // even one that is killed.
+        .arg("cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        // Out of reach of the terminal's Ctrl-C: merging comes after it.
+        .process_group(0)
+        .spawn()
+        .inspect_err(|error| log_debug!("Could not prevent system sleep: {error}"))
+        .ok();
+    ConsoleGuard { _awake: awake }
 }
 
 #[cfg(windows)]
