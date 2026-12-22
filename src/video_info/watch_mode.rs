@@ -14,6 +14,10 @@ impl Extractor {
                 self.unavailable = true;
                 return None;
             }
+            player::Outcome::Unreadable => {
+                log_warn!("YouTube's page has no stream info ytarchive can read; asking yt-dlp instead.");
+                return self.get_video_info_ytdlp(probe_head).await;
+            }
             player::Outcome::TransientError => {
                 self.transient_failure = true;
                 return None;
@@ -46,14 +50,15 @@ impl Extractor {
                 self.transient_failure = ytdlp_mode::is_transient_error(&error);
                 // The watch page can still say playable (cached) after yt-dlp
                 // already sees the stream private or removed.
+                let blocked = matches!(&error, Error::Ytdlp(message) if ytdlp::is_temporary_block(message));
                 if let Some(secs) = self.channel_wait_secs()
-                    && ytdlp::is_permanent_error(&error)
+                    && (blocked || ytdlp::is_permanent_error(&error))
                 {
                     log_general!(
                         "The stream on the channel ({}) can't be downloaded ({error}); continuing to check the channel.",
                         self.video_id
                     );
-                    self.skip_channel_stream(secs, false).await;
+                    self.skip_channel_stream(secs, blocked).await;
                     return None;
                 }
                 if ytdlp::is_ended_error(&error) {

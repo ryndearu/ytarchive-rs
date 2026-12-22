@@ -55,7 +55,7 @@ fn parse_assigned_json<T: DeserializeOwned>(html: &[u8], decl: &[u8]) -> Option<
 
 pub fn parse_player_response_bytes(html: &[u8]) -> Result<PlayerResponse> {
     let result = parse_assigned_json(html, PLAYER_RESPONSE_DECL.as_bytes())
-        .ok_or_else(|| Error::InvalidFormat("unable to find the player response in the watch page".into()))?;
+        .ok_or_else(|| Error::BadPage("unable to find the player response in the watch page".into()))?;
     Ok(result?)
 }
 

@@ -107,6 +107,9 @@ impl Http {
         {
             jar.add_cookie_str(DEFAULT_CONSENT_COOKIE, &url);
         }
+        if let Ok(url) = Url::parse("https://www.youtube.com/") {
+            jar.add_cookie_str(&english_preference(&cookies), &url);
+        }
 
         let mut builder = Client::builder()
             .user_agent(USER_AGENT)
@@ -193,17 +196,26 @@ impl Http {
 /// not when signed in or already consented (`CAA` means rejected, which is
 /// replaced).
 fn needs_default_consent(cookies: &CookieSet) -> bool {
-    // Only YouTube's own cookies count, as yt-dlp reads them for
-    // www.youtube.com: Google-only exports still need the consent cookie.
-    let for_youtube = |domain: &str| {
-        // `cookies::parse_netscape` already lowercased it.
-        let host = domain.trim_start_matches('.');
-        host == "youtube.com" || host.ends_with(".youtube.com")
-    };
-    !cookies.cookies.iter().filter(|cookie| for_youtube(&cookie.domain)).any(|cookie| match cookie.name.as_str() {
+    // Google-only exports still need the consent cookie.
+    !cookies.cookies.iter().filter(|cookie| cookies::for_youtube(cookie)).any(|cookie| match cookie.name.as_str() {
         "SOCS" => !cookie.value.starts_with("CAA"),
         name => matches!(name, "SAPISID" | "__Secure-3PAPISID" | "__Secure-3PSID"),
     })
+}
+
+/// YouTube's settings cookie with the language set to English, as yt-dlp
+/// does: bot checks are told apart by their text, which is otherwise in the
+/// language of the account or the country. The page's `hl` parameter and
+/// `Accept-Language` don't override this cookie.
+fn english_preference(cookies: &CookieSet) -> String {
+    let settings = cookies
+        .cookies
+        .iter()
+        .rfind(|cookie| cookie.name == "PREF" && cookies::for_youtube(cookie))
+        .map_or("", |cookie| cookie.value.as_str());
+    let kept = settings.split('&').filter(|setting| !setting.is_empty() && !setting.starts_with("hl="));
+    let value = kept.chain(["hl=en"]).collect::<Vec<_>>().join("&");
+    format!("PREF={value}; Domain=.youtube.com; Path=/; Secure")
 }
 
 pub fn is_transient_status(status: u16) -> bool {
@@ -455,6 +467,8 @@ mod tests {
             let file = if entry.is_empty() { String::new() } else { format!("{domain}\tTRUE\t/\tTRUE\t0\t{entry}\n") };
             assert_eq!(needs_default_consent(&parse_netscape(file.as_bytes())), expected, "{name}");
         }
+        let settings = parse_netscape(b".youtube.com\tTRUE\t/\tTRUE\t0\tPREF\tf6=8&hl=ja&tz=Asia.Tokyo\n");
+        assert!(english_preference(&settings).starts_with("PREF=f6=8&tz=Asia.Tokyo&hl=en;"));
     }
 
     #[tokio::test]

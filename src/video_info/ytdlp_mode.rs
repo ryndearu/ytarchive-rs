@@ -26,8 +26,6 @@ const TRANSIENT_YTDLP_NEEDLES: &[&str] = &[
     "max retries exceeded",
     "host is unreachable",
     "broken pipe",
-    // A bot check passes after a while.
-    "not a bot",
     "failed to resolve",
     "temporary failure in name resolution",
     "connection refused",
@@ -53,14 +51,16 @@ const TRANSIENT_YTDLP_NEEDLES: &[&str] = &[
 const CHANNEL_OFFLINE_NEEDLES: &[&str] =
     &["not currently live", "not live", "no live", "live event will begin", "this live event has ended"];
 
+fn is_transient_message(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    ytdlp::is_temporary_block(message) || TRANSIENT_YTDLP_NEEDLES.iter().any(|needle| lower.contains(needle))
+}
+
 pub(super) fn is_transient_error(error: &Error) -> bool {
     match error {
         Error::Http(_) | Error::Io(_) => true,
         Error::HttpStatus { status, .. } => is_transient_status(*status),
-        Error::Ytdlp(message) => {
-            let lower = message.to_ascii_lowercase();
-            TRANSIENT_YTDLP_NEEDLES.iter().any(|needle| lower.contains(needle))
-        }
+        Error::Ytdlp(message) => is_transient_message(message),
         _ => false,
     }
 }
@@ -72,7 +72,7 @@ fn classify_channel_error(error: &Error) -> (bool, bool) {
         Error::Ytdlp(message) => {
             let lower = message.to_ascii_lowercase();
             let offline = CHANNEL_OFFLINE_NEEDLES.iter().any(|needle| lower.contains(needle));
-            let transient = !offline && TRANSIENT_YTDLP_NEEDLES.iter().any(|needle| lower.contains(needle));
+            let transient = !offline && is_transient_message(message);
             (offline, transient)
         }
         _ => (false, false),

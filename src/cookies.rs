@@ -68,6 +68,14 @@ fn sanitize_value(name: &str, value: &[u8]) -> String {
     if clean.contains([' ', ',']) { format!("\"{clean}\"") } else { clean }
 }
 
+/// Only YouTube's own cookies count, as yt-dlp reads them for
+/// www.youtube.com.
+pub fn for_youtube(cookie: &NetscapeCookie) -> bool {
+    // `parse_netscape` already lowercased it.
+    let host = cookie.domain.trim_start_matches('.');
+    host == "youtube.com" || host.ends_with(".youtube.com")
+}
+
 pub fn cookie_url(cookie: &NetscapeCookie) -> Option<reqwest::Url> {
     reqwest::Url::parse(&format!("https://{}{}", cookie.domain.trim_start_matches('.'), cookie.path)).ok()
 }

@@ -10,12 +10,15 @@ use crate::types::player_response::{PLAYABLE_ERROR, PLAYABLE_OFFLINE, PLAYABLE_O
 use crate::types::{DEFAULT_POLL_SECS, PlayerResponse};
 use crate::util::{sleep_or_cancel, sleep_wall_clock};
 use crate::watch_page::{MembersFilter, get_video_html, parse_player_response_bytes, video_id_from_watch_page_bytes};
-use crate::{log, log_debug, log_error, log_general, log_info, log_warn};
+use crate::{log, log_debug, log_error, log_general, log_info, log_warn, ytdlp};
 
 pub enum Outcome {
     Found(Box<PlayerResponse>),
     /// Couldn't get a player response at all (permanent or unparsed).
     NotFound,
+    /// YouTube kept answering, but without a player response where one is
+    /// expected: a changed page, or a captcha.
+    Unreadable,
     /// Temporary network/server failure; a running download stays refreshable.
     TransientError,
     /// Got one, but it can't be downloaded (not live, unplayable, user
@@ -51,6 +54,8 @@ impl Extractor {
         };
         let mut response_retries = 0u32;
         let mut all_transient = true;
+        // Pages without a player response in a row.
+        let mut unreadable = 0u32;
         let mut details_retries = 0u32;
         let mut last_warned: Option<String> = None;
 
@@ -88,13 +93,17 @@ impl Extractor {
                                     self.video_id = id;
                                 }
                             }
+                            unreadable = 0;
                             (Ok(player_response), false)
                         }
                         // Mid-download, a page without a player response is a
                         // captcha, rate-limit, or truncated page: a private or
                         // removed video still has one. Treating it as final
                         // would stop URL refreshes for the rest of the stream.
-                        Err(error) => (Err(error.to_string()), self.in_progress),
+                        Err(error) => {
+                            unreadable += 1;
+                            (Err(error.to_string()), self.in_progress)
+                        }
                     }
                 }
                 Err(Error::Cancelled) => return Outcome::NotUsable,
@@ -117,10 +126,18 @@ impl Extractor {
                     return Outcome::NotFound;
                 }
                 Err(error) => {
+                    unreadable = 0;
                     let transient = is_transient_error(&error);
                     (Err(error.to_string()), transient)
                 }
             };
+            // yt-dlp can't pick a channel's members-only stream.
+            if unreadable > MAX_RETRIES && !(self.is_channel && self.members_only) {
+                if wait_on_channel {
+                    self.reset_to_channel();
+                }
+                return Outcome::Unreadable;
+            }
 
             let player_response = match parsed {
                 Ok(player_response) => {
@@ -164,6 +181,21 @@ impl Extractor {
 
             let details = &player_response.video_details;
             let playability = &player_response.playability_status;
+            // Go took it for the end of the stream, so a live recording
+            // stopped at the head.
+            if !wait_on_channel
+                && !matches!(playability.status.as_str(), "" | PLAYABLE_OK | PLAYABLE_OFFLINE)
+                && ytdlp::is_temporary_block(&playability.reason)
+            {
+                log::finish_inline();
+                let message = format!("YouTube refuses requests for now: {}", playability.reason);
+                if self.in_progress {
+                    log_warn!("{message}. Continuing with current URLs.");
+                } else {
+                    log_error!("{message}");
+                }
+                return Outcome::TransientError;
+            }
             // LOGIN_REQUIRED (bot check, private) and ERROR (deleted) often
             // come without video details; retrying won't change them.
             if details.video_id.is_empty()

@@ -344,12 +344,23 @@ pub fn is_start_error(error: &Error) -> bool {
     matches!(error, Error::Ytdlp(message) if message.starts_with("failed to start '"))
 }
 
+/// YouTube refused this computer for now (a bot check, a rate limit), which
+/// says nothing about the stream.
+pub fn is_temporary_block(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    ["not a bot", "try again later", "rate-limited", "captcha challenge"].iter().any(|needle| lower.contains(needle))
+}
+
 /// yt-dlp's answer won't change on a retry (e.g. a private video), so
 /// `--recover-private` can take over without waiting.
 pub fn is_permanent_error(error: &Error) -> bool {
     let Error::Ytdlp(message) = error else {
         return false;
     };
+    // The rate limit message starts with "Video unavailable" too.
+    if is_temporary_block(message) {
+        return false;
+    }
     let lower = message.to_ascii_lowercase();
     [
         "private video",
@@ -671,6 +682,7 @@ mod tests {
             ("ERROR: [youtube] x: The uploader has blocked it in your country on copyright grounds", true),
             ("ERROR: [youtube] x: Unable to download webpage: timed out", false),
             ("ERROR: [youtube] x: HTTP Error 503: Service Unavailable", false),
+            ("ERROR: [youtube] x: Video unavailable. This content isn't available, try again later.", false),
         ];
         for (message, permanent) in cases {
             assert_eq!(is_permanent_error(&Error::Ytdlp(message.into())), permanent, "{message}");

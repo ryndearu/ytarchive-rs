@@ -111,7 +111,7 @@ Flow: `main` → `cli` → `run` → `prepare` → `download` → `finish`.
 | `run/` | `mod` (one run, or all live streams with `--simultaneous-streams`; streams and start sequence), `monitor` (`--monitor-channel`; searches while recording with `--simultaneous-streams`), `download` (paths, tasks, hand-off to `finish`) |
 | `prepare` | Input URL → formats and stream facts (extraction, direct googlevideo URLs, kept databases) |
 | `input_url` | Classifies the command-line URL |
-| `video_info/` | Status, metadata, URLs: `watch_mode` (default), `ytdlp_mode` (`--ytdlp-info`), `player` (watch page), `wait` (scheduled streams), `channel` (channel `/live`) |
+| `video_info/` | Status, metadata, URLs: `watch_mode` (default), `ytdlp_mode` (`--ytdlp-info`, or when the watch page can't be read), `player` (watch page), `wait` (scheduled streams), `channel` (channel `/live`) |
 | `watch_page` | Embedded JSON from watch and `/streams` pages |
 | `ytdlp` | Runs yt-dlp (arguments, timeout, retries, errors), parses its JSON, probes `X-Head-Seqnum` |
 | `formats` | Quality and codec selection |
