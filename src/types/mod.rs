@@ -44,6 +44,8 @@ pub const FORMAT_INFO_KEYS: &[&str] = &[
     "minutes",
     "seconds",
     "publish_date",
+    "quality",
+    "codec",
     "description",
     "url",
 ];
@@ -82,6 +84,17 @@ pub const VIDEO_QUALITIES: &[(&str, VideoItag)] = &[
 
 pub fn itags_for_label(label: &str) -> Option<VideoItag> {
     VIDEO_QUALITIES.iter().find(|(line, _)| *line == label).map(|(_, found)| *found)
+}
+
+fn codec_of(itag: u32) -> Option<VideoCodec> {
+    let codecs = |itags: &VideoItag| {
+        [(VideoCodec::H264, itags.h264), (VideoCodec::Vp9, itags.vp9), (VideoCodec::Av1, itags.av1)]
+    };
+    VIDEO_QUALITIES
+        .iter()
+        .flat_map(|(_, itags)| codecs(itags))
+        .find(|(_, known)| *known == itag)
+        .map(|(codec, _)| codec)
 }
 
 /// `--print` template used with yt-dlp to get only the fields we need.
@@ -254,6 +267,17 @@ pub struct FormatSelection {
 impl FormatSelection {
     pub fn is_audio_only(&self) -> bool {
         self.video_itag.is_none()
+    }
+
+    /// Fills in the template keys for the format, named as in QUALITY and
+    /// `--codec`.
+    pub fn describe(&self, format_info: &mut FormatInfo) {
+        let codec = match self.video_itag {
+            Some(itag) => codec_of(itag).map(|codec| codec.name().to_lowercase()).unwrap_or_default(),
+            None => "aac".into(),
+        };
+        format_info.insert("quality".into(), self.label.clone());
+        format_info.insert("codec".into(), codec);
     }
 }
 

@@ -239,7 +239,7 @@ pub fn prepared_from_kept(opts: &Options, video_id: &str) -> Option<Prepared> {
             kept.push((itag, kept_stream));
         }
     }
-    let info = kept.first()?.1.info.clone();
+    let mut info = kept.first()?.1.info.clone();
     // The newest URL of each stream; recovery tries the others too.
     let url = |itag: u32| {
         kept.iter()
@@ -271,18 +271,21 @@ pub fn prepared_from_kept(opts: &Options, video_id: &str) -> Option<Prepared> {
         "The stream can no longer be looked up; retrying the missing fragments of the download kept in {}",
         temp_dir.display()
     );
+    let sel = FormatSelection {
+        label: match &kept_video {
+            Some((_, label)) if video_url.is_some() => label.clone(),
+            _ => "audio_only".into(),
+        },
+        codec: None,
+        video_itag,
+        audio_url,
+        video_url,
+    };
+    // Older databases lack these keys.
+    sel.describe(&mut info.format_info);
     Some(Prepared {
         extractor: None,
-        sel: FormatSelection {
-            label: match &kept_video {
-                Some((_, label)) if video_url.is_some() => label.clone(),
-                _ => "audio_only".into(),
-            },
-            codec: None,
-            video_itag,
-            audio_url,
-            video_url,
-        },
+        sel,
         video_id: video_id.to_string(),
         live: false,
         last_sq: kept.iter().filter_map(|(_, kept_stream)| kept_stream.head).max(),
@@ -367,6 +370,8 @@ mod tests {
             assert_eq!(prepared.sel.video_url.is_some(), want_video, "{name}");
             assert_eq!(prepared.sel.video_itag, want_itag, "{name}");
             assert_eq!(prepared.sel.label, want_label, "{name}");
+            assert_eq!(prepared.format_info["quality"], want_label, "{name}");
+            assert_eq!(prepared.format_info["codec"], if want_video { "h264" } else { "aac" }, "{name}");
             assert_eq!(prepared.kept_other_stream, want_other, "{name}");
         }
 

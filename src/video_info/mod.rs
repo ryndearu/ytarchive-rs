@@ -243,8 +243,15 @@ impl Extractor {
         }
     }
 
-    pub(super) fn finish_selection(&mut self, format_info: FormatInfo, thumbnail: String, live: bool) {
+    pub(super) fn finish_selection(
+        &mut self,
+        sel: &FormatSelection,
+        format_info: FormatInfo,
+        thumbnail: String,
+        live: bool,
+    ) {
         self.format_info = format_info;
+        sel.describe(&mut self.format_info);
         self.metadata = apply_metadata(&default_metadata(&self.opts.metadata_overrides), &self.format_info);
         self.thumbnail = thumbnail;
         self.in_progress = true;

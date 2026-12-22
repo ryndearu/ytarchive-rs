@@ -16,6 +16,7 @@ use crate::types::{DEFAULT_FILENAME_FORMAT, DEFAULT_FRAG_MAX_TRIES, VideoCodec, 
 const AFTER_HELP: &str = "\
 QUALITY is a slash-delimited list from most to least wanted, e.g. 1080p60/720p/best.
 Valid values: audio_only, 144p, 240p, 360p, 480p, 720p, 720p60, 1080p, 1080p60, 1440p, 1440p60, 2160p, 2160p60, best
+max1080p (or another height) is the best quality up to that height.
 
 CODECS for --codec is a slash-delimited list from most to least wanted, e.g. vp9/h264.
 Valid values: av1, vp9, h264, best (= av1/vp9/h264). Codecs not listed are used as a fallback.

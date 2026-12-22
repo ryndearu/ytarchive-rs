@@ -377,7 +377,7 @@ impl Extractor {
             let page = format!("https://www.youtube.com/watch?v={}", self.video_id);
             let thumbnail = mem::take(&mut info.thumbnail);
             let format_info = format_info_from_ytdlp(info, page);
-            self.finish_selection(format_info, thumbnail, is_live);
+            self.finish_selection(&sel, format_info, thumbnail, is_live);
         } else {
             self.live = is_live;
         }

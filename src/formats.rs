@@ -33,8 +33,18 @@ pub fn quality_list_string(qualities: &[&str]) -> String {
     text
 }
 
-/// Splits `1080p60/720p/best` into valid labels (lowercased). `best` and
-/// `audio` pass through; unknown labels are dropped.
+fn height(label: &str) -> Option<u32> {
+    label.split_once('p')?.0.parse().ok()
+}
+
+/// The height in `max1080p` (the best up to 1080p, at any frame rate).
+fn height_limit(quality: &str) -> Option<u32> {
+    let label = quality.strip_prefix("max")?;
+    itags_for_label(label).and_then(|_| height(label))
+}
+
+/// Splits `1080p60/720p/best` into valid labels (lowercased). `best`,
+/// `audio`, and limits pass through; unknown labels are dropped.
 pub fn parse_quality_selection(quality: &str) -> Vec<String> {
     let known = all_qualities();
     quality
@@ -42,7 +52,9 @@ pub fn parse_quality_selection(quality: &str) -> Vec<String> {
         .to_lowercase()
         .split('/')
         .map(str::trim)
-        .filter(|quality| *quality == "best" || *quality == "audio" || known.contains(quality))
+        .filter(|quality| {
+            matches!(*quality, "best" | "audio") || known.contains(quality) || height_limit(quality).is_some()
+        })
         .map(String::from)
         .collect()
 }
@@ -105,10 +117,24 @@ pub fn try_select(
 
     for quality in selected {
         let order = codecs.unwrap_or(&BEST_CODEC_ORDER);
-        let label = match quality.trim() {
+        let quality = quality.trim();
+        let label = match quality {
             "best" => *available.last()?,
             "audio" => "audio_only",
-            other => other,
+            _ => {
+                let limit = height_limit(quality);
+                // Go took `1080p` for unavailable when only 1080p60 was
+                // offered, and `best`, which can be 4K, instead.
+                let same_height = || available.iter().find(|label| label.strip_suffix("60") == Some(quality));
+                let within = |limit| {
+                    available.iter().rev().find(|label| height(label).is_some_and(|label_height| label_height <= limit))
+                };
+                let found = match limit {
+                    Some(limit) => within(limit),
+                    None => available.iter().find(|label| **label == quality).or_else(same_height),
+                };
+                found.copied().unwrap_or(quality)
+            }
         };
         let Some(itags) = itags_for_label(label) else {
             continue;
@@ -274,7 +300,7 @@ mod tests {
     #[test]
     fn parse_and_available_qualities() {
         assert_eq!(parse_quality_selection(" 1080P60 / bogus/720p/best"), ["1080p60", "720p", "best"]);
-        assert_eq!(parse_quality_selection("audio"), ["audio"]);
+        assert_eq!(parse_quality_selection("audio/max1080p/max999p/maxaudio_only/max"), ["audio", "max1080p"]);
         assert!(parse_quality_selection("nope").is_empty());
 
         // 720p h264+vp9, 1080p60 vp9, 399 AV1; 399 alone also counts for 1080p60.
@@ -292,6 +318,10 @@ mod tests {
             ("default-h264", &[140, 136], &["720p"], None, Some(("720p", Some(H264)))),
             ("av1-no-60fps-when-base", &[140, 136, 398], &["720p60"], None, None),
             ("av1-60fps-fallback", &[140, 136, 398], &["720p60", "720p"], None, Some(("720p", Some(Av1)))),
+            ("60fps-of-that-height", &[140, 136, 299, 401], &["1080p", "best"], None, Some(("1080p60", Some(H264)))),
+            ("limit", &[140, 136, 299, 401], &["max1080p"], None, Some(("1080p60", Some(H264)))),
+            ("limit-below", &[140, 136, 401], &["max1080p60"], None, Some(("720p", Some(H264)))),
+            ("nothing-within-limit", &[140, 401], &["max480p"], None, None),
         ] {
             let got = try_select(&urls(itags), &sel(wanted), codecs.as_ref().map(<[VideoCodec; 3]>::as_slice), false)
                 .map(|selection| (selection.label, selection.codec));
