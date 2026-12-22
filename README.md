@@ -224,7 +224,7 @@ On Windows, use double quotes instead of single quotes around templates, e.g. `-
 - Data that can't be continued is kept as `{name}.f{itag}.ts.old` (or `.sqlite.old` with `--sqlite`) in the temporary folder. Delete it yourself when done.
 - If data can't be stored (full disk, failed `--sqlite` export), ytarchive exits 1 without merging and keeps everything. Run the same command again to continue.
 - If the muxed file is much smaller than what was downloaded, ffmpeg stopped early: ytarchive exits 1 and keeps the `.ts` files.
-- If `{name}.mp4` already exists, the new file is `{name}-1`, up to `{name}-10`.
+- Nothing is overwritten: if a file of a recording already exists, all its files are named `{name}-1`, then `{name}-2`, and so on.
 
 ### Output template keys
 

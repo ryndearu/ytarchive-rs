@@ -166,41 +166,90 @@ fn copy_file_data(src: &Path, dst: &Path, mode: u32, cancel: &CancellationToken)
     Ok(())
 }
 
-/// Moves `src` to `dst`, copying across filesystems (with `mode`) if rename
-/// fails. A missing `src` is not an error (nothing to move).
-pub fn try_move(src: &Path, dst: &Path, mode: u32, cancel: &CancellationToken) -> io::Result<()> {
+/// How `place` brought a file to its destination.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Placed {
+    /// There was nothing to move.
+    Not,
+    Renamed,
+    /// To another filesystem; the source is still there.
+    Copied,
+}
+
+fn place(src: &Path, dst: &Path, mode: u32, cancel: &CancellationToken) -> io::Result<Placed> {
     if src == dst {
-        return Ok(());
+        return Ok(Placed::Not);
     }
     match rename_with_retry(src, dst) {
         Ok(()) => {
             crate::log_info!("Moving file {} to {}", src.display(), dst.display());
-            return Ok(());
+            return Ok(Placed::Renamed);
         }
         // Checked only now, to save a lookup per file. A missing destination
         // folder is NotFound too, and still an error.
-        Err(error) if error.kind() == io::ErrorKind::NotFound && !src.exists() => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !src.exists() => return Ok(Placed::Not),
         // Any other failure would copy a file that stays where it is (e.g.
         // one held by antivirus), leaving two of a multi-GB file.
         Err(error) if matches!(error.kind(), io::ErrorKind::CrossesDevices | io::ErrorKind::Unsupported) => {
             crate::log_debug!("Rename failed ({error}); copying {} instead", src.display());
             crate::log_info!("Moving file {} to {}", src.display(), dst.display());
         }
+        Err(error) => return Err(error),
+    }
+    match copy_file_data(src, dst, mode, cancel) {
+        Ok(()) => Ok(Placed::Copied),
         Err(error) => {
-            crate::log_warn!("Error moving file {}: {error}", src.display());
-            return Err(error);
+            if let Err(remove_err) = remove_file_with_retry(dst)
+                && remove_err.kind() != io::ErrorKind::NotFound
+            {
+                crate::log_debug!("Could not delete the partial file {}: {remove_err}", dst.display());
+            }
+            Err(error)
         }
     }
-    if let Err(error) = copy_file_data(src, dst, mode, cancel) {
-        if let Err(remove_err) = remove_file_with_retry(dst)
-            && remove_err.kind() != io::ErrorKind::NotFound
-        {
-            crate::log_debug!("Could not delete the partial file {}: {remove_err}", dst.display());
+}
+
+/// Moves each `(from, to)`, copying across filesystems (with `mode`). A
+/// missing `from` is skipped. If one fails or `cancel` fires, the others go
+/// back where they were: with one stream moved and the other not, a later run
+/// would download the first from its start again.
+pub fn move_together(files: &[(PathBuf, PathBuf)], mode: u32, cancel: &CancellationToken) -> io::Result<()> {
+    let mut placed = Vec::with_capacity(files.len());
+    for (src, dst) in files {
+        let result = if cancel.is_cancelled() {
+            Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"))
+        } else {
+            place(src, dst, mode, cancel)
+        };
+        match result {
+            Ok(how) => placed.push((src, dst, how)),
+            Err(error) => {
+                crate::log_warn!("Error moving file {}: {error}", src.display());
+                move_back(&placed);
+                return Err(error);
+            }
         }
-        crate::log_warn!("Error moving file {}: {error}", src.display());
-        return Err(error);
     }
-    remove_file_with_retry(src).inspect_err(|error| crate::log_warn!("Error moving file {}: {error}", src.display()))
+    for (src, _, _) in placed.iter().filter(|(_, _, how)| *how == Placed::Copied) {
+        if let Err(error) = remove_file_with_retry(src) {
+            crate::log_warn!("{} was copied but couldn't be deleted: {error}", src.display());
+        }
+    }
+    Ok(())
+}
+
+fn move_back(placed: &[(&PathBuf, &PathBuf, Placed)]) {
+    for (src, dst, how) in placed {
+        let undone = match how {
+            Placed::Not => continue,
+            Placed::Renamed => rename_with_retry(dst, src),
+            Placed::Copied => remove_file_with_retry(dst),
+        };
+        match undone {
+            Ok(()) => crate::log_info!("Moved {} back to {}", dst.display(), src.display()),
+            Err(error) => crate::log_warn!("Could not move {} back to {}: {error}", dst.display(), src.display()),
+        }
+    }
 }
 
 /// Deletes `path` if it exists, logging (not returning) errors.
@@ -210,6 +259,23 @@ pub fn try_delete(path: &Path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => crate::log_warn!("Error deleting file {}: {error}", path.display()),
     }
+}
+
+/// Runs `work` where it can't hold up other recordings: a drive can be slow,
+/// and deleting a file of many GB takes a while.
+pub async fn off_thread(work: impl FnOnce() + Send + 'static) {
+    if let Err(error) = spawn_blocking(work).await {
+        crate::log_error!("Cleaning up files stopped unexpectedly: {error}");
+    }
+}
+
+pub async fn try_delete_all(paths: Vec<PathBuf>) {
+    off_thread(move || {
+        for path in &paths {
+            try_delete(path);
+        }
+    })
+    .await;
 }
 
 pub fn create_temp_dir(parent: &Path, prefix: &str, mode: u32) -> io::Result<PathBuf> {

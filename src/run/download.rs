@@ -22,12 +22,14 @@ use crate::output::{
 use crate::prepare::{Prepared, merged_before};
 use crate::session::Session;
 use crate::types::{DEFAULT_POLL_SECS, DataType, DownloadState, Options, PerType, SavedDownload};
-use crate::util::{seconds_to_duration_and_time_str, sequence_ranges, sleep_wall_clock, write_file_with_mode};
+use crate::util::{
+    off_thread, seconds_to_duration_and_time_str, sequence_ranges, sleep_wall_clock, write_file_with_mode,
+};
 use crate::{log_debug, log_error, log_general, log_info, log_warn};
 
 /// Downloads finish one at a time: streams of a channel recorded at once can
-/// have the same title, so the files of one would replace those another
-/// is muxing, and each may ask what to do after Ctrl-C.
+/// have the same title, so two would choose the same free name, and each may
+/// ask what to do after Ctrl-C.
 static FINISHING: Mutex<()> = Mutex::const_new(());
 
 const ALREADY_RECORDING: &str = "Another ytarchive is already recording this stream here. To record it twice, use another folder or --temporary-dir.";
@@ -196,7 +198,7 @@ pub(super) async fn download(
     let resuming = earlier.resuming();
     let Earlier { mut states, temp_dir: prev_temp, locks: _locks } = earlier;
     let itags: Vec<u32> = streams.iter().map(|stream| stream.1).collect();
-    let mut merged_fragments =
+    let mut earlier_merge =
         (opts.recover_private && resuming).then(|| merged_before(&states, &itags, &prepared.video_id)).flatten();
 
     // A stream with nothing stored yet starts where the resumed one did;
@@ -235,7 +237,7 @@ pub(super) async fn download(
             }
             Err(Error::Cancelled) => {
                 if !resuming && !prepared.kept_other_stream {
-                    plan.remove_temp_dir(&prepared.video_id);
+                    off_thread(move || plan.remove_temp_dir(&prepared.video_id)).await;
                 }
                 return interrupt.cancel_code();
             }
@@ -259,7 +261,7 @@ pub(super) async fn download(
     // adopts it under a new title; in another folder a new title opens a
     // new database.
     if !plan.owns_temp_dir(&prepared.video_id) && !itags.iter().all(|itag| db_path(&moved_ts(*itag).temp).is_file()) {
-        merged_fragments = None;
+        earlier_merge = None;
     }
     let audio_ts = streams.iter().find(|stream| stream.0 == DataType::Audio).map(|stream| moved_ts(stream.1));
     let video_ts = streams.iter().find(|stream| stream.0 == DataType::Video).map(|stream| moved_ts(stream.1));
@@ -392,6 +394,7 @@ pub(super) async fn download(
     finish_inline();
 
     let _finishing = FINISHING.lock().await;
+    let fragments = frags.audio.into_iter().chain(frags.video).sum::<u64>();
     let mut fin = Finish {
         opts: &opts,
         plan: &plan,
@@ -410,21 +413,18 @@ pub(super) async fn download(
         keep_other_streams: prepared.kept_other_stream,
         // Against what the earlier merges held, not the state files, which
         // may be behind the databases.
-        recovered_nothing: merged_fragments
-            .is_some_and(|merged| [frags.audio, frags.video].iter().flatten().sum::<u64>() <= merged),
+        recovered_nothing: earlier_merge.as_ref().is_some_and(|merge| fragments <= merge.fragments),
+        earlier_name: earlier_merge.and_then(|merge| merge.name),
         saved: false,
         pending_exports,
         interrupt: Some(&interrupt),
         merge_confirmed: false,
     };
     if storage_failed {
-        let had_data = resuming
-            || stored_before_failing
-            || [frags.audio, frags.video].iter().flatten().any(|fragments| *fragments > 0);
-        return fin.on_storage_error(had_data);
+        return fin.on_storage_error(resuming || stored_before_failing || fragments > 0).await;
     }
     if interrupt.terminated() {
-        return fin.on_terminate();
+        return fin.on_terminate().await;
     }
     if interrupt.is_set()
         && let Some(code) = fin.on_cancel().await

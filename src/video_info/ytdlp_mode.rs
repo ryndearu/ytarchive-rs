@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use time::OffsetDateTime;
 
+use super::channel::waiting_message;
 use super::wait::PollTimer;
 use super::{ENDED_MESSAGE, Extractor, MAX_RETRIES, RETRY_DELAY};
 use crate::error::Error;
@@ -93,7 +94,6 @@ impl Extractor {
         None
     }
 
-    /// Ended stream without a live download: a running download just finishes.
     /// For output that may be fine next time: mid-download the current URLs
     /// stay in use, since one bad answer doesn't mean the stream is gone.
     fn keep_urls_or_fail<T>(&mut self, message: &str) -> Option<T> {
@@ -106,6 +106,7 @@ impl Extractor {
         None
     }
 
+    /// Ended stream without a live download: a running download just finishes.
     fn finish_live<T>(&mut self, message: &str) -> Option<T> {
         if self.in_progress {
             log_debug!("{message}");
@@ -179,9 +180,7 @@ impl Extractor {
                         } else {
                             log_debug!("yt-dlp extraction failed while waiting on channel: {error}");
                         }
-                        let msg = format!(
-                            "You have opted to wait for a livestream to be scheduled. Retrying every {secs} seconds."
-                        );
+                        let msg = waiting_message(secs);
                         let secs = poll.backoff.wait(Duration::from_secs(secs)).as_secs();
                         if !self.wait_channel_step(&mut poll, secs, &msg).await {
                             return None;
@@ -273,9 +272,7 @@ impl Extractor {
                     log_general!("{text}");
                     last_warned = Some(text);
                 }
-                let msg =
-                    format!("You have opted to wait for a livestream to be scheduled. Retrying every {secs} seconds.");
-                if !self.wait_channel_step(&mut poll, secs, &msg).await {
+                if !self.wait_channel_step(&mut poll, secs, &waiting_message(secs)).await {
                     return None;
                 }
                 continue;
@@ -284,10 +281,7 @@ impl Extractor {
                 if waiting_on_channel && let Some(secs) = self.retry_secs {
                     log_debug!("/live shows {}, which is being skipped", info.id);
                     retries = 0;
-                    let msg = format!(
-                        "You have opted to wait for a livestream to be scheduled. Retrying every {secs} seconds."
-                    );
-                    if !self.wait_channel_step(&mut poll, secs, &msg).await {
+                    if !self.wait_channel_step(&mut poll, secs, &waiting_message(secs)).await {
                         return None;
                     }
                     continue;

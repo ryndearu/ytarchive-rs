@@ -27,15 +27,23 @@ fn atomic_write_replaces_and_leaves_no_temp_file() {
 }
 
 #[test]
-fn move_replaces_the_destination_and_skips_a_missing_source() {
+fn files_move_together_or_not_at_all() {
     let dir = TestDir::new("move");
-    let (source, destination) = (dir.join("a.ts"), dir.join("b.ts"));
-    fs::write(&source, b"data").unwrap();
-    fs::write(&destination, b"stale").unwrap();
+    let (audio, video, missing) = (dir.join("a.ts"), dir.join("v.ts"), dir.join("missing.ts"));
+    fs::write(&audio, b"audio").unwrap();
+    fs::write(&video, b"video").unwrap();
+    let (moved_audio, moved_video) = (dir.join("a-moved.ts"), dir.join("v-moved.ts"));
     let cancel = CancellationToken::new();
-    try_move(&source, &destination, 0o644, &cancel).unwrap();
-    assert!(!source.exists());
-    assert_eq!(fs::read(&destination).unwrap(), b"data");
-    try_move(&source, &destination, 0o644, &cancel).unwrap();
-    assert_eq!(fs::read(&destination).unwrap(), b"data");
+
+    let no_folder = dir.join("no-such-folder").join("v.ts");
+    let failing = [(audio.clone(), moved_audio.clone()), (video.clone(), no_folder)];
+    assert!(move_together(&failing, 0o644, &cancel).is_err());
+    assert_eq!(fs::read(&audio).unwrap(), b"audio", "moved back");
+    assert!(!moved_audio.exists());
+
+    let files = [(audio.clone(), moved_audio.clone()), (missing, dir.join("m.ts")), (video, moved_video.clone())];
+    move_together(&files, 0o644, &cancel).unwrap();
+    assert!(!audio.exists());
+    assert_eq!(fs::read(&moved_audio).unwrap(), b"audio");
+    assert_eq!(fs::read(&moved_video).unwrap(), b"video");
 }

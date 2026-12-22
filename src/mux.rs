@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::{Error, Result};
 use crate::types::{ImageKind, LogLevel, MetaInfo};
-use crate::util::{apply_mode, cancelled_soon, rename_with_retry_async, resolve_program, try_delete};
+use crate::util::{apply_mode, cancelled_soon, rename_with_retry_async, resolve_program, try_delete_all};
 use crate::{log, log_debug, log_error, log_warn};
 
 pub struct MuxInput<'a> {
@@ -28,40 +28,20 @@ pub struct MuxCommand {
     /// reaches ffmpeg unchanged.
     pub args: Vec<OsString>,
     pub output: PathBuf,
-    out_dir: PathBuf,
-    file_name: String,
-    extension: &'static str,
 }
 
 impl MuxCommand {
-    /// The same command with the output name picked again. The command is
-    /// built before the download, which can take hours; a file created under
-    /// that name in the meantime would make ffmpeg refuse to write.
-    pub fn with_unused_output(&self) -> Self {
-        let output = unused_output(&self.out_dir, &self.file_name, self.extension);
-        let mut args = self.args.clone();
-        if let Some(last) = args.last_mut() {
-            *last = output.clone().into_os_string();
+    /// Changes the path of an input, the thumbnail, or the output. The
+    /// command is built before the download, which can take hours, so the
+    /// name may be in use by the time it runs.
+    pub fn rename(&mut self, from: &Path, to: &Path) {
+        for argument in self.args.iter_mut().filter(|argument| *argument == from.as_os_str()) {
+            *argument = to.into();
         }
-        Self {
-            args,
-            output,
-            out_dir: self.out_dir.clone(),
-            file_name: self.file_name.clone(),
-            extension: self.extension,
+        if self.output == from {
+            self.output = to.to_path_buf();
         }
     }
-}
-
-/// First of `name.ext`, `name-1.ext` ... `name-10.ext` that doesn't exist.
-fn unused_output(dir: &Path, name: &str, ext: &str) -> PathBuf {
-    let mut out = dir.join(format!("{name}.{ext}"));
-    let mut number = 0;
-    while out.exists() && number < 10 {
-        number += 1;
-        out = dir.join(format!("{name}-{number}.{ext}"));
-    }
-    out
 }
 
 pub fn ffmpeg_args(mux_input: &MuxInput<'_>) -> MuxCommand {
@@ -83,7 +63,7 @@ pub fn ffmpeg_args(mux_input: &MuxInput<'_>) -> MuxCommand {
     } else {
         "mp4"
     };
-    let output = unused_output(mux_input.out_dir, mux_input.file_name, ext);
+    let output = mux_input.out_dir.join(format!("{}.{ext}", mux_input.file_name));
 
     for input in [mux_input.audio, mux_input.video].into_iter().flatten() {
         args.extend(["-seekable", "0", "-i"].map(OsString::from));
@@ -122,13 +102,7 @@ pub fn ffmpeg_args(mux_input: &MuxInput<'_>) -> MuxCommand {
         }
     }
     args.push(output.clone().into_os_string());
-    MuxCommand {
-        args,
-        output,
-        out_dir: mux_input.out_dir.to_path_buf(),
-        file_name: mux_input.file_name.to_string(),
-        extension: ext,
-    }
+    MuxCommand { args, output }
 }
 
 /// Replaces `\r\n`, `\r`, and `\n` with spaces so embedded newlines (e.g. in
@@ -300,7 +274,7 @@ pub async fn make_jpeg(program: &str, path: &Path, mode: u32, cancel: &Cancellat
         return Ok(true);
     }
     if converted.exists() {
-        try_delete(&converted);
+        try_delete_all(vec![converted]).await;
     }
     if exit == MuxExit::Cancelled {
         return Err(Error::Cancelled);
@@ -311,8 +285,6 @@ pub async fn make_jpeg(program: &str, path: &Path, mode: u32, cancel: &Cancellat
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use super::*;
     use crate::test_http::TestDir;
 
@@ -364,26 +336,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn avoids_existing_output_and_refreshes_before_muxing() {
-        let out_dir = TestDir::new("mux-taken-later");
-        let cmd = ffmpeg_args(&MuxInput {
-            audio: Some(Path::new("a.ts")),
-            video: Some(Path::new("v.ts")),
-            thumbnail: None,
-            mkv: false,
-            metadata: None,
-            out_dir: &out_dir,
-            file_name: "out",
-        });
-        assert_eq!(cmd.with_unused_output().args, cmd.args);
-
-        fs::write(&cmd.output, b"").unwrap();
-        let later = cmd.with_unused_output();
-        assert_eq!(later.output, out_dir.join("out-1.mp4"));
-        assert_eq!(later.args.last().map(OsString::as_os_str), Some(later.output.as_os_str()));
-        assert_eq!(later.args[..later.args.len() - 1], cmd.args[..cmd.args.len() - 1]);
-    }
     #[test]
     fn quoting() {
         let posix: fn(&str) -> String = posix_quote;

@@ -265,8 +265,17 @@ pub struct KeptStream {
     pub head: Option<u64>,
     /// Download URLs used, oldest first.
     pub urls: Vec<FragmentUrl>,
-    /// Fragments stored when an earlier run last merged this database.
-    pub merged: Option<u64>,
+    pub merged: Option<EarlierMerge>,
+}
+
+/// An earlier run's last merge of a kept database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EarlierMerge {
+    /// Stored at the time.
+    pub fragments: u64,
+    /// File name of the output, without its suffix. `None` if an older
+    /// version made it.
+    pub name: Option<String>,
 }
 
 fn wal_path(database_path: &Path) -> PathBuf {
@@ -284,16 +293,24 @@ fn read_kept_from(conn: &Connection) -> Result<Option<KeptStream>> {
     };
     let head = meta_with(conn, "head")?.and_then(|text| text.parse().ok());
     let urls = urls_with(conn)?;
-    let merged = meta_with(conn, "merged")?.and_then(|text| text.parse().ok());
+    let name = meta_with(conn, "merged_name")?;
+    let merged =
+        meta_with(conn, "merged")?.and_then(|text| text.parse().ok()).map(|fragments| EarlierMerge { fragments, name });
     Ok(Some(KeptStream { info, head, urls, merged }))
 }
 
-/// Records that a kept database's `fragments` reached an output, so a later
-/// retry that recovers nothing knows that output exists.
-pub fn mark_merged(path: &Path, fragments: u64) -> Result<()> {
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+/// Records which output a kept database's fragments reached, so a later
+/// retry that recovers nothing can tell whether that output is still there.
+pub fn mark_merged(path: &Path, merge: &EarlierMerge) -> Result<()> {
+    let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
-    conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('merged', ?1)", params![fragments.to_string()])?;
+    let tx = conn.transaction()?;
+    let fragments = merge.fragments.to_string();
+    tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('merged', ?1)", params![fragments])?;
+    if let Some(name) = &merge.name {
+        tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('merged_name', ?1)", params![name])?;
+    }
+    tx.commit()?;
     Ok(())
 }
 

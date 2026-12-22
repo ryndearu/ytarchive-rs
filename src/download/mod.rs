@@ -23,7 +23,7 @@ use crate::util::write_atomic;
 
 #[cfg(test)]
 pub use db_sink::DbSink;
-pub use db_sink::{KeptStream, db_path, mark_merged, read_kept};
+pub use db_sink::{EarlierMerge, KeptStream, db_path, mark_merged, read_kept};
 pub use recovery::local_time;
 pub use sink::PendingExport;
 pub use stream::download_stream;

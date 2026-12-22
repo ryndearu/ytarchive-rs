@@ -50,6 +50,7 @@ fn finish_of<'a>(opts: &'a Options, plan: &'a OutputPlan, state_file: &Path) -> 
         keep_for_retry: None,
         keep_other_streams: false,
         recovered_nothing: false,
+        earlier_name: None,
         saved: false,
         pending_exports: Vec::new(),
         interrupt: None,
@@ -85,18 +86,18 @@ async fn cancel_keeping_files_moves_them_and_cleans_up() {
 
 /// A storage error after data was stored leaves the data and its state
 /// where a later run resumes from; with nothing stored, both are removed.
-#[test]
-fn storage_error_keeps_what_can_be_resumed() {
+#[tokio::test]
+async fn storage_error_keeps_what_can_be_resumed() {
     let (_dir, plan, state_file) = downloaded("storage");
     let opts = Options::default();
     let mut finish = finish_of(&opts, &plan, &state_file);
 
-    assert_eq!(finish.on_storage_error(true), 1);
+    assert_eq!(finish.on_storage_error(true).await, 1);
     assert_eq!(fs::read(plan.temp(".f140.ts")).unwrap(), b"audio");
     assert!(state_file.exists());
     assert!(!plan.final_path(".f140.ts").exists());
 
-    assert_eq!(finish.on_storage_error(false), 1);
+    assert_eq!(finish.on_storage_error(false).await, 1);
     assert!(!plan.temp_dir.exists());
     assert!(!state_file.exists());
 }
@@ -116,7 +117,7 @@ async fn cleanup_in_final_dir_deletes_only_our_files() {
         let opts = Options { write_mux_file: true, ..Default::default() };
         let mut finish = finish_of(&opts, &plan, &state_file);
 
-        let code = if merged { finish.finish().await } else { finish.on_storage_error(false) };
+        let code = if merged { finish.finish().await } else { finish.on_storage_error(false).await };
         assert_eq!(code, if merged { 0 } else { 1 }, "merged {merged}");
         assert!(!plan.temp(".f140.sqlite").exists(), "merged {merged}");
         assert!(!plan.temp(".f140.sqlite-wal").exists(), "merged {merged}");
@@ -147,9 +148,11 @@ async fn cancel_discard_skips_pending_sqlite_export() {
     assert!(!state_file.exists());
 }
 
+/// All files of a recording get the same free name, also in the commands,
+/// so an earlier recording's files aren't replaced.
 #[tokio::test]
-async fn write_mux_file_updates_separate_audio_command() {
-    let (_dir, plan, state_file) = downloaded("mux-separate-audio");
+async fn earlier_recordings_with_the_same_name_are_kept() {
+    let (_dir, plan, state_file) = downloaded("same-name");
     fs::write(plan.temp(".f299.ts"), b"video").unwrap();
     let audio = plan.final_path(".f140.ts");
     let video = plan.final_path(".f299.ts");
@@ -173,8 +176,11 @@ async fn write_mux_file_updates_separate_audio_command() {
     });
     let initial = mux::mux_file_contents("ffmpeg", &main_mux, Some(&audio_mux));
     fs::write(plan.temp(".ffmpeg.txt"), &initial).unwrap();
-    // Simulate out.m4a appearing before finish, requiring -1 on the audio command.
+    // One earlier recording was merged; the next left its data.
     fs::write(plan.final_path(".m4a"), b"existing").unwrap();
+    for number in 1..12 {
+        fs::write(plan.final_path(&format!("-{number}.f140.ts")), b"existing").unwrap();
+    }
 
     let opts = Options {
         write_mux_file: true,
@@ -188,11 +194,17 @@ async fn write_mux_file_updates_separate_audio_command() {
     finish.audio_mux = Some(audio_mux);
 
     assert_eq!(finish.finish().await, 0);
-    let written = fs::read_to_string(plan.final_path(".ffmpeg.txt")).unwrap();
+    let written = fs::read_to_string(plan.final_path("-12.ffmpeg.txt")).unwrap();
     let lines: Vec<&str> = written.lines().collect();
     assert_eq!(lines.len(), 2, "{written}");
-    assert!(lines[0].contains("out.mp4"), "{written}");
-    assert!(lines[1].contains("out-1.m4a"), "{written}");
+    for part in ["out-12.f140.ts", "out-12.f299.ts", "out-12.mp4"] {
+        assert!(lines[0].contains(part), "{part}: {written}");
+    }
+    assert!(lines[1].contains("out-12.f140.ts") && lines[1].contains("out-12.m4a"), "{written}");
+    assert_eq!(fs::read(plan.final_path("-12.f140.ts")).unwrap(), b"audio");
+    assert_eq!(fs::read(plan.final_path("-12.jpg")).unwrap(), b"thumbnail");
+    assert_eq!(fs::read(plan.final_path("-1.f140.ts")).unwrap(), b"existing");
+    assert!(!plan.final_path(".f140.ts").exists());
 }
 
 #[tokio::test]
@@ -221,15 +233,13 @@ async fn failed_second_sqlite_export_removes_first_exported_ts() {
 #[tokio::test]
 async fn finish_skips_muxing_when_move_fails() {
     let (_dir, plan, state_file) = downloaded("move-fail-skip-mux");
-    // Block moving .f140.ts by placing a non-empty directory at its destination.
-    fs::create_dir(plan.final_path(".f140.ts")).unwrap();
-    fs::write(plan.final_path(".f140.ts").join("blocker"), b"x").unwrap();
-
     let opts = Options { ffmpeg_path: "nonexistent-ffmpeg-binary".into(), ..Default::default() };
     let mut finish = finish_of(&opts, &plan, &state_file);
+    let no_folder = plan.final_dir.join("no-such-folder").join("out.jpg");
+    finish.thumbnail = Some(Moved { temp: plan.temp(".jpg"), dest: no_folder });
 
     assert_eq!(finish.finish().await, 1);
-    assert!(plan.temp(".f140.ts").exists(), "temp file must remain intact after failed move");
+    assert!(plan.temp(".f140.ts").exists(), "moved back, so a later run resumes it");
     assert!(state_file.exists(), "state file must remain intact after failed move");
     assert!(!finish.saved, "a later run must resume");
 }
@@ -268,7 +278,7 @@ async fn output_cut_short_keeps_the_ts_files() {
 
     // Sizes of real streams (12 fragments of 5 s each), then of cut ones.
     let output = plan.final_path(".mp4");
-    let input = Some(Moved { temp: PathBuf::new(), dest: plan.final_path(".f299.ts") });
+    let input = plan.final_path(".f299.ts");
     for (name, downloaded, muxed, cut) in [
         ("audio", 983_046, 971_258, false),
         ("144p", 518_182, 495_424, false),
@@ -278,7 +288,7 @@ async fn output_cut_short_keeps_the_ts_files() {
     ] {
         fs::write(plan.final_path(".f299.ts"), vec![0; downloaded]).unwrap();
         fs::write(&output, vec![0; muxed]).unwrap();
-        assert_eq!(merge::cut_short(&output, &[&input, &None], 12), cut, "{name}");
+        assert_eq!(merge::cut_short(&output, vec![input.clone()], 12).await, cut, "{name}");
     }
 }
 
@@ -290,7 +300,7 @@ async fn terminate_keeps_temp_files_and_state_files() {
     let mut finish = finish_of(&opts, &plan, &state_file);
     finish.pending_exports.push(pending);
 
-    assert_eq!(finish.on_terminate(), 143);
+    assert_eq!(finish.on_terminate().await, 143);
     assert!(plan.temp_dir.exists());
     assert_eq!(fs::read(plan.temp(".f140.ts")).unwrap(), b"audio");
     assert!(state_file.exists());
@@ -320,7 +330,9 @@ async fn retry_that_recovered_nothing_skips_export_and_mux() {
         finish.recovered_nothing = true;
         finish.keep_for_retry = keep_for_retry;
         finish.pending_exports.push(pending);
-        fs::write(&finish.mux.output, b"earlier").unwrap();
+        // The earlier output got a number, as another recording had the name.
+        finish.earlier_name = Some("out-2".into());
+        fs::write(plan.final_path("-2.m4a"), b"earlier").unwrap();
 
         assert_eq!(finish.finish().await, 1, "{name}");
         assert!(!plan.temp(".f140.ts.exported").exists(), "{name}: must not export SQLite");
@@ -373,7 +385,7 @@ async fn zero_fragments_skip_mux_and_keep_only_what_a_retry_needs() {
 
         let (code, expected) = match end {
             "cancel" => (finish.on_cancel().await, 2),
-            "terminate" => (Some(finish.on_terminate()), 143),
+            "terminate" => (Some(finish.on_terminate().await), 143),
             _ => (Some(finish.finish().await), 1),
         };
         assert_eq!(code, Some(expected), "{name}");

@@ -16,8 +16,8 @@ use tokio_util::sync::CancellationToken;
 pub use backoff::Backoff;
 pub use filename::{NameStyle, format_filename, format_python_map, portable_file_name, sterilize_filename};
 pub use files::{
-    apply_mode, create_temp_dir, remove_file_with_retry, rename_with_retry, rename_with_retry_async, try_delete,
-    try_move, with_lock_retry, write_atomic, write_file_with_mode,
+    apply_mode, create_temp_dir, move_together, off_thread, remove_file_with_retry, rename_with_retry,
+    rename_with_retry_async, try_delete, try_delete_all, with_lock_retry, write_atomic, write_file_with_mode,
 };
 
 pub fn clock_now() -> (SystemTime, Instant) {

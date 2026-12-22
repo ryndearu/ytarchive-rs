@@ -13,7 +13,7 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 use crate::console::{explain, get_user_input};
-use crate::download::{KeptStream, read_kept, read_state};
+use crate::download::{EarlierMerge, KeptStream, read_kept, read_state};
 use crate::error::Error;
 use crate::formats::parse_quality_selection;
 use crate::http::Http;
@@ -189,24 +189,27 @@ fn state_itags(dir: &Path, video_id: &str) -> Vec<u32> {
 
 /// A retried kept download of `video_id`: every stream (`states` in `itags`
 /// order) was merged by an earlier run with at least the fragments its state
-/// counts. Returns how many fragments those merges had in total, which
-/// recovering nothing more leaves complete.
-pub fn merged_before(states: &[DownloadState], itags: &[u32], video_id: &str) -> Option<u64> {
-    if states.is_empty() {
-        return None;
-    }
-    let mut total = 0;
+/// counts, into the same output. Returns that merge with the fragments of
+/// all streams, which recovering nothing more leaves complete.
+pub fn merged_before(states: &[DownloadState], itags: &[u32], video_id: &str) -> Option<EarlierMerge> {
+    let mut whole: Option<EarlierMerge> = None;
     for (state, &itag) in states.iter().zip(itags) {
         if state.fragments == 0 || !state.temp_dir.is_dir() {
             return None;
         }
-        let merged = read_kept(&state.temp_dir, itag)
+        let mut merged = read_kept(&state.temp_dir, itag)
             .filter(|kept_stream| kept_stream.info.video_id == video_id)?
             .merged
-            .filter(|merged| *merged >= state.fragments)?;
-        total += merged;
+            .filter(|merged| merged.fragments >= state.fragments)?;
+        if let Some(others) = whole {
+            if others.name != merged.name {
+                return None;
+            }
+            merged.fragments += others.fragments;
+        }
+        whole = Some(merged);
     }
-    Some(total)
+    whole
 }
 
 /// Rebuilds what `download` needs from a download of `video_id` that was
@@ -338,8 +341,9 @@ mod tests {
             fs::write(dir.join(stray), b"{}").unwrap();
         }
         // Only the audio stream was merged with all 3 fragments.
-        mark_merged(&stream_dir.join("out.f140.sqlite"), 3).unwrap();
-        mark_merged(&stream_dir.join("out.f299.sqlite"), 2).unwrap();
+        let merge = |fragments, name: &str| EarlierMerge { fragments, name: Some(name.into()) };
+        mark_merged(&stream_dir.join("out.f140.sqlite"), &merge(3, "out")).unwrap();
+        mark_merged(&stream_dir.join("out.f299.sqlite"), &merge(2, "out")).unwrap();
 
         let cases = [
             ("both", false, false, None, true, true, Some(299), "1080p60", false),
@@ -368,9 +372,13 @@ mod tests {
 
         let state: DownloadState = serde_json::from_slice(&state_bytes).unwrap();
         let states = [state.clone(), state];
-        assert_eq!(merged_before(&states[..1], &[140], "vid1"), Some(3), "audio merged");
+        assert_eq!(merged_before(&states[..1], &[140], "vid1"), Some(merge(3, "out")), "audio merged");
         assert_eq!(merged_before(&states, &[140, 299], "vid1"), None, "video merged with fewer fragments");
         assert_eq!(merged_before(&states[..1], &[140], "other"), None, "another video's database");
+        mark_merged(&stream_dir.join("out.f299.sqlite"), &merge(4, "out-1")).unwrap();
+        assert_eq!(merged_before(&states, &[140, 299], "vid1"), None, "no output has both");
+        mark_merged(&stream_dir.join("out.f299.sqlite"), &merge(4, "out")).unwrap();
+        assert_eq!(merged_before(&states, &[140, 299], "vid1"), Some(merge(7, "out")), "both merged");
 
         fs::remove_file(dir.join("vid1.f299.state")).unwrap();
         let audio_only = Options {

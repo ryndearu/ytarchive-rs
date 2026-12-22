@@ -12,6 +12,10 @@ use crate::{log, log_debug, log_error, log_general, log_warn};
 /// Channel polls that pass over a live stream with a status error.
 const UNUSABLE_SKIP_POLLS: u32 = 3;
 
+pub(super) fn waiting_message(secs: u64) -> String {
+    format!("You have opted to wait for a livestream to be scheduled. Retrying every {secs} seconds.")
+}
+
 /// Warns once per distinct error while waiting on a channel, so a broken
 /// wait isn't silent forever; repeats (and `quiet` ones) go to debug.
 pub(super) fn warn_once(last_warned: &mut Option<String>, message: String, quiet: bool) {
@@ -81,7 +85,7 @@ impl Extractor {
     pub(super) async fn reset_and_wait_on_channel(&mut self, poll: &mut PollTimer) -> bool {
         self.reset_to_channel();
         let secs = self.retry_secs.unwrap_or(DEFAULT_POLL_SECS);
-        let msg = format!("You have opted to wait for a livestream to be scheduled. Retrying every {secs} seconds.");
+        let msg = waiting_message(secs);
         let secs = poll.backoff.wait(Duration::from_secs(secs)).as_secs();
         self.wait_channel_step(poll, secs, &msg).await
     }

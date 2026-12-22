@@ -28,6 +28,25 @@ impl OutputPlan {
         self.final_dir.join(format!("{}{suffix}", self.file_name))
     }
 
+    /// `path`, one of `final_path`, with `-{number}` after the file name (0
+    /// leaves it as it is). A path of another name is returned unchanged.
+    pub fn numbered(&self, path: &Path, number: u32) -> PathBuf {
+        let suffix =
+            path.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_prefix(self.file_name.as_str()));
+        match suffix {
+            Some(suffix) if number > 0 => self.final_path(&format!("-{number}{suffix}")),
+            _ => path.to_path_buf(),
+        }
+    }
+
+    /// The number `numbered` gave `name`, a file name without its suffix.
+    pub fn number_of(&self, name: &str) -> Option<u32> {
+        match name.strip_prefix(self.file_name.as_str())? {
+            "" => Some(0),
+            rest => rest.strip_prefix('-')?.parse().ok(),
+        }
+    }
+
     /// Whether `dir` is a `{video_id}__XXXX` temp dir we created (not
     /// `final_dir` or an arbitrary dir named in a state file).
     pub fn owns_dir(&self, dir: &Path, video_id: &str) -> bool {
@@ -80,7 +99,7 @@ impl OutputPlan {
 
     /// Removes only the current stream's files from an owned temp dir,
     /// leaving another kept stream's files untouched.
-    pub fn remove_stream_temp_files(&self, video_id: &str, ts_files: &[&Path], extra_files: &[&Path]) {
+    pub fn remove_stream_temp_files(&self, video_id: &str, ts_files: &[PathBuf], extra_files: &[PathBuf]) {
         if !self.owns_temp_dir(video_id) {
             return;
         }
@@ -92,7 +111,7 @@ impl OutputPlan {
     }
 }
 
-pub fn remove_stream_files(ts_files: &[&Path], extensions: &[&str], extra_files: &[&Path]) {
+pub fn remove_stream_files(ts_files: &[PathBuf], extensions: &[&str], extra_files: &[PathBuf]) {
     for path in ts_files {
         for extension in extensions {
             try_delete(&path.with_extension(extension));

@@ -1,5 +1,6 @@
 mod merge;
 
+use std::iter;
 use std::mem;
 use std::path::{Path, PathBuf};
 
@@ -9,10 +10,10 @@ use crate::console::read_yes_no;
 use crate::download::{PendingExport, local_time};
 use crate::interrupt::Interrupt;
 use crate::log::spawn_blocking;
-use crate::mux::MuxCommand;
+use crate::mux::{MuxCommand, mux_file_contents};
 use crate::output::{OutputPlan, remove_stream_files};
 use crate::types::{Action, Options};
-use crate::util::{try_delete, try_move};
+use crate::util::{move_together, off_thread, try_delete_all, write_file_with_mode};
 use crate::{log_error, log_warn};
 
 #[derive(Debug, Clone)]
@@ -38,7 +39,8 @@ pub struct Finish<'a> {
     pub video_frags: Option<u64>,
     /// Fragments are missing but can be retried by running again until
     /// this time (Unix seconds, `u64::MAX` if unknown): keep the temp dir
-    /// with the database, and the state files that lead to it.
+    /// with the database, and the state files that lead to it (always saved:
+    /// `--recover-private` can't be combined with `--disable-save-state`).
     pub keep_for_retry: Option<u64>,
     /// Another kept stream in the temp dir was skipped (`--no-audio`/`--no-video`),
     /// so cleanup must leave the temp folder intact.
@@ -46,6 +48,8 @@ pub struct Finish<'a> {
     /// A retry of a kept download stored no new fragment: its earlier
     /// output is already as complete, so nothing is exported or muxed.
     pub recovered_nothing: bool,
+    /// The file name of that output, `None` if an older version made it.
+    pub earlier_name: Option<String>,
     /// Set once the data is in the final folder, even if muxing then fails:
     /// running again would start over, or (kept for a retry) only retry the
     /// missing fragments.
@@ -77,9 +81,7 @@ impl Finish<'_> {
                 log_error!("Failed to export downloaded data: {error}");
                 // Free any earlier stream's exported .ts so a full disk isn't
                 // left holding duplicates of the SQLite databases.
-                for path in exported {
-                    try_delete(&path);
-                }
+                try_delete_all(exported).await;
                 return None;
             }
             exported.push(out);
@@ -87,36 +89,91 @@ impl Finish<'_> {
         Some(exported)
     }
 
-    async fn move_all(&self, items: &[&Option<Moved>]) -> bool {
+    /// Gives this recording's files the first of `name`, `name-1`, `name-2`, …
+    /// that none of them has yet. Go replaced the `.ts` files of an earlier
+    /// recording with the same name. Chosen only now, since other recordings
+    /// can end during a long download.
+    async fn choose_name(&mut self) {
+        let plan = self.plan;
+        let moved = [&self.audio_ts, &self.video_ts, &self.thumbnail, &self.description].into_iter().flatten();
+        let moved: Vec<Moved> = moved.chain([&self.mux_file]).cloned().collect();
+        let outputs: Vec<PathBuf> =
+            iter::once(&self.mux).chain(&self.audio_mux).map(|mux| mux.output.clone()).collect();
+        let checked_plan = plan.clone();
+        let find_free = move || {
+            let is_free = |number: &u32| {
+                let free = |file: &Moved| {
+                    let path = checked_plan.numbered(&file.dest, *number);
+                    // Without a temp dir, our own files are already there.
+                    path == file.temp || !path.exists()
+                };
+                moved.iter().all(free) && outputs.iter().all(|output| !checked_plan.numbered(output, *number).exists())
+            };
+            (0..u32::MAX).find(is_free).unwrap_or(0)
+        };
+        let number = spawn_blocking(find_free).await.unwrap_or_else(|error| {
+            log_error!("Looking for a free file name stopped unexpectedly: {error}");
+            0
+        });
+        if number == 0 {
+            return;
+        }
+
+        let mut commands: Vec<&mut MuxCommand> = iter::once(&mut self.mux).chain(&mut self.audio_mux).collect();
+        let files = [&mut self.audio_ts, &mut self.video_ts, &mut self.thumbnail, &mut self.description];
+        for file in files.into_iter().flatten().chain([&mut self.mux_file]) {
+            let dest = plan.numbered(&file.dest, number);
+            for command in &mut commands {
+                command.rename(&file.dest, &dest);
+            }
+            file.dest = dest;
+        }
+        for command in commands {
+            let output = command.output.clone();
+            command.rename(&output, &plan.numbered(&output, number));
+        }
+        self.write_mux_file(&self.mux_file.temp, Some(&self.mux), self.audio_mux.as_ref()).await;
+    }
+
+    async fn write_mux_file(&self, path: &Path, mux: Option<&MuxCommand>, audio_mux: Option<&MuxCommand>) {
+        let Some(first) = mux.or(audio_mux) else {
+            return;
+        };
+        let rest = audio_mux.filter(|_| mux.is_some());
+        let command = mux_file_contents(&self.opts.ffmpeg_path, first, rest);
+        if let Err(error) = write_file_with_mode(path, command, self.opts.file_mode).await {
+            log_warn!("Failed to update the mux file: {error}");
+        }
+    }
+
+    /// Moves everything to the final folder. False if a move failed, which
+    /// leaves everything in the temp dir. `exported` are the files made from
+    /// the databases.
+    async fn move_all(&mut self, exported: &[PathBuf]) -> bool {
+        self.choose_name().await;
         // A signal from before (a merge or save the user chose) doesn't stop
         // the moves; only a new one does.
         let cancel = match self.interrupt {
             Some(interrupt) if !interrupt.is_set() => interrupt.child_token(),
             _ => CancellationToken::new(),
         };
-        let mut ok = true;
-        for moved in items.iter().copied().flatten() {
-            if cancel.is_cancelled() {
-                return false;
-            }
-            // A move to another filesystem copies the whole file.
-            let mode = self.opts.file_mode;
-            let result = spawn_blocking({
-                let moved = moved.clone();
-                let cancel = cancel.clone();
-                move || try_move(&moved.temp, &moved.dest, mode, &cancel)
-            })
-            .await;
-            ok &= matches!(result, Ok(Ok(())));
+        let files = [&self.audio_ts, &self.video_ts, &self.thumbnail, &self.description].into_iter().flatten();
+        let files: Vec<(PathBuf, PathBuf)> =
+            files.chain([&self.mux_file]).map(|file| (file.temp.clone(), file.dest.clone())).collect();
+        let mode = self.opts.file_mode;
+        // A move to another filesystem copies the whole file.
+        let result = spawn_blocking(move || move_together(&files, mode, &cancel)).await;
+        let ok = matches!(result, Ok(Ok(())));
+        if !ok {
+            // The databases stay for the resume, which exports again.
+            try_delete_all(exported.to_vec()).await;
         }
         ok
     }
 
-    fn delete_state_files(&self) {
+    async fn delete_state_files(&self) {
         if !self.opts.disable_save_state {
-            for file in &self.state_files {
-                try_delete(file);
-            }
+            try_delete_all(self.state_files.clone()).await;
         }
     }
 
@@ -131,15 +188,9 @@ impl Finish<'_> {
         }
     }
 
-    /// `--disable-save-state` can't be combined with `--recover-private`, so
-    /// a later run can always find kept data through the state files.
-    fn retry_until(&self) -> Option<u64> {
-        self.keep_for_retry
-    }
-
-    fn cleanup_or_keep(&self, moves_ok: bool) {
-        let Some(until) = self.retry_until() else {
-            self.cleanup_temp(moves_ok);
+    async fn cleanup_or_keep(&self, moves_ok: bool) {
+        let Some(until) = self.keep_for_retry else {
+            self.cleanup_temp(moves_ok).await;
             return;
         };
         let until = if until == u64::MAX {
@@ -157,45 +208,45 @@ impl Finish<'_> {
 
     /// `merged`: the files were moved to `final_dir`, so in a temp dir that
     /// is `final_dir` they are outputs now.
-    fn remove_temp_dir(&self, merged: bool) {
-        let ts: Vec<&Path> = self.audio_ts.iter().chain(&self.video_ts).map(|moved| moved.temp.as_path()).collect();
-        if !self.plan.owns_temp_dir(self.video_id) {
-            // Data went to a folder we can't delete (e.g. `final_dir` after
-            // the temp dir couldn't be created): delete only our own files.
-            if merged {
+    async fn remove_temp_dir(&self, merged: bool) {
+        let ts = self.ts_in_temp();
+        let (plan, video_id) = (self.plan.clone(), self.video_id.to_string());
+        let keep_other_streams = self.keep_other_streams;
+        // The thumbnail stays for the other stream's retry.
+        let thumbnail = self.thumbnail.as_ref().filter(|_| !keep_other_streams);
+        let extra: Vec<PathBuf> = thumbnail
+            .into_iter()
+            .chain(&self.description)
+            .chain([&self.mux_file])
+            .map(|moved| moved.temp.clone())
+            .collect();
+        off_thread(move || {
+            if plan.owns_temp_dir(&video_id) {
+                if keep_other_streams {
+                    plan.remove_stream_temp_files(&video_id, &ts, &extra);
+                } else {
+                    plan.remove_temp_dir(&video_id);
+                }
+            } else if merged {
+                // Data went to a folder we can't delete (e.g. `final_dir` after
+                // the temp dir couldn't be created): delete only our own files.
                 remove_stream_files(&ts, &["sqlite", "sqlite-wal", "sqlite-shm"], &[]);
-                return;
+            } else {
+                remove_stream_files(&ts, &["ts", "sqlite", "sqlite-wal", "sqlite-shm"], &extra);
             }
-            // The thumbnail stays for the other stream's retry.
-            let thumbnail = self.thumbnail.as_ref().filter(|_| !self.keep_other_streams);
-            let extra: Vec<&Path> = thumbnail
-                .into_iter()
-                .chain(&self.description)
-                .map(|moved| moved.temp.as_path())
-                .chain([self.mux_file.temp.as_path()])
-                .collect();
-            remove_stream_files(&ts, &["ts", "sqlite", "sqlite-wal", "sqlite-shm"], &extra);
-            return;
-        }
-        if self.keep_other_streams {
-            // The thumbnail stays for the other stream's retry.
-            let extra: Vec<&Path> = self
-                .description
-                .iter()
-                .map(|moved| moved.temp.as_path())
-                .chain([self.mux_file.temp.as_path()])
-                .collect();
-            self.plan.remove_stream_temp_files(self.video_id, &ts, &extra);
-            return;
-        }
-        self.plan.remove_temp_dir(self.video_id);
+        })
+        .await;
     }
 
-    fn cleanup_temp(&self, moves_ok: bool) {
+    fn ts_in_temp(&self) -> Vec<PathBuf> {
+        self.audio_ts.iter().chain(&self.video_ts).map(|moved| moved.temp.clone()).collect()
+    }
+
+    async fn cleanup_temp(&self, moves_ok: bool) {
         if moves_ok {
-            self.remove_temp_dir(true);
+            self.remove_temp_dir(true).await;
         } else {
-            log_error!("At least one error occurred when moving files. Will not delete them.");
+            log_error!("The files could not be moved to {}. {}", self.plan.final_dir.display(), self.files_left());
         }
     }
 
@@ -205,7 +256,7 @@ impl Finish<'_> {
     /// state. With nothing downloaded (now or by an earlier run) the files are
     /// removed, otherwise left for resuming once the cause is fixed. Returns
     /// the exit code.
-    pub fn on_storage_error(&mut self, had_data: bool) -> i32 {
+    pub async fn on_storage_error(&mut self, had_data: bool) -> i32 {
         self.pending_exports.clear();
         if had_data {
             log_error!("Not merging because a download's data couldn't be stored. {}", self.files_left());
@@ -213,16 +264,16 @@ impl Finish<'_> {
             // Also a first fragment that couldn't be written, or a worker that
             // panicked before any was.
             log_error!("Nothing was downloaded because a download's storage failed.");
-            self.remove_temp_dir(false);
-            self.delete_state_files();
+            self.remove_temp_dir(false).await;
+            self.delete_state_files().await;
         }
         1
     }
 
-    pub fn on_terminate(&mut self) -> i32 {
+    pub async fn on_terminate(&mut self) -> i32 {
         if self.total_frags() == 0 {
             log_warn!("Termination signal received before any fragment was downloaded.");
-            self.discard_empty();
+            self.discard_empty().await;
             return 143;
         }
         self.pending_exports.clear();
@@ -236,13 +287,13 @@ impl Finish<'_> {
 
     /// Cleans up after a download that stored nothing, keeping only what a
     /// `--recover-private` retry needs.
-    fn discard_empty(&mut self) {
+    async fn discard_empty(&mut self) {
         self.pending_exports.clear();
-        if self.retry_until().is_some() {
-            self.cleanup_or_keep(true);
+        if self.keep_for_retry.is_some() {
+            self.cleanup_or_keep(true).await;
         } else {
-            self.remove_temp_dir(false);
-            self.delete_state_files();
+            self.remove_temp_dir(false).await;
+            self.delete_state_files().await;
         }
     }
 
@@ -259,7 +310,7 @@ impl Finish<'_> {
         // otherwise report "No fragments were downloaded" and exit 1.
         if self.total_frags() == 0 {
             log_warn!("Download stopped before any fragment was downloaded.");
-            self.discard_empty();
+            self.discard_empty().await;
             return Some(2);
         }
         let options = self.opts;
@@ -292,25 +343,23 @@ impl Finish<'_> {
         };
 
         if save_files {
-            if self.export_pending().await.is_none() {
+            let Some(exported) = self.export_pending().await else {
                 log_error!("Not deleting temporary files because exporting failed. {}", self.files_left());
                 return Some(1);
-            }
-            let mux_file = Some(self.mux_file.clone());
-            let ok =
-                self.move_all(&[&self.audio_ts, &self.video_ts, &self.thumbnail, &self.description, &mux_file]).await;
+            };
+            let ok = self.move_all(&exported).await;
             // A --recover-private download with fragments still missing stays
             // for a retry, as after a merge.
-            self.cleanup_or_keep(ok);
-            if ok && self.retry_until().is_none() {
-                self.delete_state_files();
+            self.cleanup_or_keep(ok).await;
+            if ok && self.keep_for_retry.is_none() {
+                self.delete_state_files().await;
             }
             return Some(if ok { 2 } else { 1 });
         } else {
             self.pending_exports.clear();
             if !save_state {
-                self.remove_temp_dir(false);
-                self.delete_state_files();
+                self.remove_temp_dir(false).await;
+                self.delete_state_files().await;
             }
         }
         Some(2)
