@@ -257,6 +257,28 @@ impl FormatSelection {
     }
 }
 
+/// The image formats YouTube serves thumbnails in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageKind {
+    Jpeg,
+    Png,
+    Webp,
+}
+
+impl ImageKind {
+    pub fn of(data: &[u8]) -> Option<Self> {
+        if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            Some(Self::Jpeg)
+        } else if data.starts_with(b"\x89PNG") {
+            Some(Self::Png)
+        } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP".as_slice()) {
+            Some(Self::Webp)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PerType<T> {
     pub audio: T,

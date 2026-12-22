@@ -12,8 +12,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::cookies;
 use crate::error::{Error, Result};
-use crate::types::{CookieSet, IpVersion, Options};
-use crate::util::write_file_with_mode;
+use crate::types::{CookieSet, ImageKind, IpVersion, Options};
+use crate::util::{sleep_or_cancel, write_file_with_mode};
 use crate::{log_debug, log_trace};
 
 /// Keep near the current release: https://www.firefox.com/releases/
@@ -37,6 +37,8 @@ const DRAIN_LIMIT: u64 = 8 * 1024;
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 /// Above any fragment, so a wrong `Content-Length` can't reserve much.
 const PREALLOCATE_LIMIT: u64 = 64 << 20;
+const IMAGE_ATTEMPTS: u32 = 3;
+const IMAGE_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 pub async fn drain(cancel: &CancellationToken, mut response: Response) {
     let closing =
@@ -162,8 +164,20 @@ impl Http {
         mode: u32,
         cancel: &CancellationToken,
     ) -> Result<()> {
-        let data = self.get_bytes_cancellable(url, cancel).await?;
-        if !is_image(&data) {
+        let mut attempt = 1;
+        let data = loop {
+            match self.get_bytes_cancellable(url, cancel).await {
+                Err(error) if attempt < IMAGE_ATTEMPTS && may_pass(&error) => {
+                    log_debug!("Image download {attempt}/{IMAGE_ATTEMPTS} failed: {error}");
+                    if !sleep_or_cancel(cancel, IMAGE_RETRY_DELAY).await {
+                        return Err(Error::Cancelled);
+                    }
+                    attempt += 1;
+                }
+                result => break result?,
+            }
+        };
+        if ImageKind::of(&data).is_none() {
             return Err(Error::Io(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("the response ({} bytes) is not a JPEG, PNG, or WebP image", data.len()),
@@ -172,12 +186,6 @@ impl Http {
         log_debug!("Writing {} bytes to {}", data.len(), path.display());
         write_file_with_mode(path, data, mode).await
     }
-}
-
-fn is_image(data: &[u8]) -> bool {
-    data.starts_with(&[0xFF, 0xD8, 0xFF])
-        || data.starts_with(b"\x89PNG")
-        || (data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP".as_slice()))
 }
 
 /// Without a consent answer, EU/EEA requests are redirected to
@@ -200,6 +208,14 @@ fn needs_default_consent(cookies: &CookieSet) -> bool {
 
 pub fn is_transient_status(status: u16) -> bool {
     status == 408 || status == 429 || status >= 500
+}
+
+fn may_pass(error: &Error) -> bool {
+    match error {
+        Error::Http(_) => true,
+        Error::HttpStatus { status, .. } => is_transient_status(*status),
+        _ => false,
+    }
 }
 
 /// Drops the query string from a request error, which for googlevideo URLs

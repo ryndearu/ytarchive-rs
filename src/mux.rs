@@ -6,15 +6,15 @@ use std::process::{ExitStatus, Stdio};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
-use crate::log;
-use crate::types::{LogLevel, MetaInfo};
-use crate::util::{cancelled_soon, resolve_program};
-use crate::{log_debug, log_error};
+use crate::error::{Error, Result};
+use crate::types::{ImageKind, LogLevel, MetaInfo};
+use crate::util::{apply_mode, cancelled_soon, rename_with_retry_async, resolve_program, try_delete};
+use crate::{log, log_debug, log_error, log_warn};
 
 pub struct MuxInput<'a> {
     pub audio: Option<&'a Path>,
     pub video: Option<&'a Path>,
-    /// Thumbnail to embed (`--thumbnail`), if downloaded.
+    /// JPEG to embed (`--thumbnail`), if downloaded.
     pub thumbnail: Option<&'a Path>,
     pub mkv: bool,
     /// Written when `--add-metadata` is set; empty values are skipped.
@@ -273,6 +273,40 @@ pub async fn execute(program: &str, args: &[OsString], cancel: &CancellationToke
             }
         }
     }
+}
+
+/// Converts the PNG or WebP image at `path`, which mp4 and m4a can't hold or
+/// players don't show, in place. Returns whether it's a JPEG now; a failure
+/// has been logged and leaves the file as it was.
+pub async fn make_jpeg(program: &str, path: &Path, mode: u32, cancel: &CancellationToken) -> Result<bool> {
+    let demuxer = match ImageKind::of(&tokio::fs::read(path).await?) {
+        Some(ImageKind::Jpeg) => return Ok(true),
+        Some(ImageKind::Png) => "png_pipe",
+        Some(ImageKind::Webp) => "webp_pipe",
+        None => return Ok(false),
+    };
+    let converted = path.with_extension("new.jpg");
+    // Formats are given, as `.jpg` would make ffmpeg read a `%` in the path as
+    // an image number.
+    let mut args: Vec<OsString> =
+        ["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-f", demuxer, "-i"].map(OsString::from).to_vec();
+    args.push(path.into());
+    args.extend(["-frames:v", "1", "-c:v", "mjpeg", "-q:v", "2", "-f", "mjpeg"].map(OsString::from));
+    args.push(converted.clone().into());
+    let exit = execute(program, &args, cancel).await;
+    if exit == MuxExit::Code(0) {
+        apply_mode(&converted, mode);
+        rename_with_retry_async(converted, path.to_path_buf()).await?;
+        return Ok(true);
+    }
+    if converted.exists() {
+        try_delete(&converted);
+    }
+    if exit == MuxExit::Cancelled {
+        return Err(Error::Cancelled);
+    }
+    log_warn!("Could not convert the thumbnail to JPEG, so it won't be embedded");
+    Ok(false)
 }
 
 #[cfg(test)]

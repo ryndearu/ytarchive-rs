@@ -15,7 +15,7 @@ use crate::http::Http;
 use crate::interrupt::Interrupt;
 use crate::live_from::start_delay;
 use crate::log::{finish_inline, report_progress, spawn_for_stream};
-use crate::mux::{MuxInput, ffmpeg_args, mux_file_contents};
+use crate::mux::{MuxInput, ffmpeg_args, make_jpeg, mux_file_contents};
 use crate::output::{
     OutputPlan, StateLock, ensure_dir, fallback_dir, final_location, load_states, lock_states, state_file, temp_dir,
 };
@@ -213,6 +213,7 @@ pub(super) async fn download(
 
     // Thumbnail and description go to the temp dir first.
     let mut thumbnail = None;
+    let mut embeddable = false;
     if (opts.embed_thumbnail || opts.write_thumbnail) && !prepared.thumbnail_url.is_empty() {
         let temp = plan.temp(".jpg");
         // Kept by a run that left fragments to retry.
@@ -223,15 +224,22 @@ pub(super) async fn download(
         } else {
             http.download_image_cancellable(&prepared.thumbnail_url, &temp, opts.file_mode, &cancel).await
         };
-        match fetched {
-            Ok(()) => thumbnail = Some(Moved { temp, dest: plan.final_path(".jpg") }),
+        let is_jpeg = match fetched {
+            Ok(()) => make_jpeg(&opts.ffmpeg_path, &temp, opts.file_mode, &cancel).await,
+            Err(error) => Err(error),
+        };
+        match is_jpeg {
+            Ok(is_jpeg) => {
+                embeddable = is_jpeg;
+                thumbnail = Some(Moved { temp, dest: plan.final_path(".jpg") });
+            }
             Err(Error::Cancelled) => {
                 if !resuming && !prepared.kept_other_stream {
                     plan.remove_temp_dir(&prepared.video_id);
                 }
                 return interrupt.cancel_code();
             }
-            Err(error) => log_warn!("Failed to download thumbnail: {error}"),
+            Err(error) => log_warn!("Failed to get the thumbnail: {error}"),
         }
     }
     let mut description = None;
@@ -258,7 +266,7 @@ pub(super) async fn download(
 
     // Computed after the thumbnail download so a failed download isn't
     // referenced (Go built the command first).
-    let embed = thumbnail.as_ref().filter(|_| opts.embed_thumbnail).map(|moved| moved.dest.as_path());
+    let embed = thumbnail.as_ref().filter(|_| opts.embed_thumbnail && embeddable).map(|moved| moved.dest.as_path());
     let main_input = MuxInput {
         audio: audio_ts.as_ref().map(|moved| moved.dest.as_path()),
         video: video_ts.as_ref().map(|moved| moved.dest.as_path()),
