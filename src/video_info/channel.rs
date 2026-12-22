@@ -82,6 +82,7 @@ impl Extractor {
         self.reset_to_channel();
         let secs = self.retry_secs.unwrap_or(DEFAULT_POLL_SECS);
         let msg = format!("You have opted to wait for a livestream to be scheduled. Retrying every {secs} seconds.");
+        let secs = poll.backoff.wait(Duration::from_secs(secs)).as_secs();
         self.wait_channel_step(poll, secs, &msg).await
     }
 

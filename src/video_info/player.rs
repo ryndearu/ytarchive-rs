@@ -27,6 +27,11 @@ pub enum Outcome {
 }
 
 pub(super) const POLL: Duration = Duration::from_secs(DEFAULT_POLL_SECS);
+/// The longest `Retry-After` followed before giving up on a video.
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
+/// An idle channel's /live page is loaded only in every this many checks: the
+/// /streams tab shows a new stream too, and each page is over 100 KB.
+const LIVE_PAGE_EVERY: u32 = 5;
 
 pub(super) fn log_unplayable(player_response: &PlayerResponse, ended: bool, in_progress: bool) {
     if ended && !in_progress {
@@ -58,6 +63,8 @@ impl Extractor {
         let mut unreadable = 0u32;
         let mut details_retries = 0u32;
         let mut last_warned: Option<String> = None;
+        // Checks of an idle channel until its /live page is loaded again.
+        let mut live_page_in = 0u32;
 
         loop {
             if self.cancel.is_cancelled() {
@@ -78,6 +85,7 @@ impl Extractor {
                 self.is_channel,
                 members,
                 &skips,
+                live_page_in == 0,
                 &self.cancel,
             )
             .await
@@ -94,6 +102,7 @@ impl Extractor {
                                 }
                             }
                             unreadable = 0;
+                            live_page_in = 0;
                             (Ok(player_response), false)
                         }
                         // Mid-download, a page without a player response is a
@@ -102,16 +111,20 @@ impl Extractor {
                         // would stop URL refreshes for the rest of the stream.
                         Err(error) => {
                             unreadable += 1;
-                            (Err(error.to_string()), self.in_progress)
+                            (Err(error), self.in_progress)
                         }
                     }
                 }
                 Err(Error::Cancelled) => return Outcome::NotUsable,
                 // An idle channel, like an offline one: wait quietly, or stop
                 // without retrying a lookup that already succeeded.
-                Err(Error::NoMembersStream) => {
+                Err(idle @ (Error::NoMembersStream | Error::NoLiveStream)) => {
                     if wait_on_channel {
-                        log_debug!("No members-only stream is live on the channel yet");
+                        log_debug!("Still waiting: {idle}");
+                        unreadable = 0;
+                        last_warned = None;
+                        live_page_in = live_page_in.checked_sub(1).unwrap_or(LIVE_PAGE_EVERY - 1);
+                        wait_state.poll.backoff.reset();
                         if !self.reset_and_wait_on_channel(&mut wait_state.poll).await {
                             return Outcome::NotUsable;
                         }
@@ -119,16 +132,16 @@ impl Extractor {
                     }
                     log::finish_inline();
                     if self.skip_ids.is_empty() {
-                        log_error!("{}", Error::NoMembersStream);
+                        log_error!("{idle}");
                     } else {
-                        log_info!("No other members-only stream is live on the channel");
+                        log_info!("No other stream to record: {idle}");
                     }
                     return Outcome::NotFound;
                 }
                 Err(error) => {
                     unreadable = 0;
                     let transient = is_transient_error(&error);
-                    (Err(error.to_string()), transient)
+                    (Err(error), transient)
                 }
             };
             // yt-dlp can't pick a channel's members-only stream.
@@ -147,10 +160,10 @@ impl Extractor {
                 }
                 Err(err) => {
                     if wait_on_channel {
-                        // An offline channel still returns a player response, so
-                        // this is a mistyped channel, expired cookies, or a page
-                        // change.
+                        // Not an idle channel (handled above): a mistyped one,
+                        // expired cookies, or a page change.
                         warn_once(&mut last_warned, format!("Error while waiting on channel: {err}"), transient);
+                        wait_state.poll.backoff.failed(err.retry_after());
                         if !self.reset_and_wait_on_channel(&mut wait_state.poll).await {
                             return Outcome::NotUsable;
                         }
@@ -160,7 +173,8 @@ impl Extractor {
                     if response_retries < MAX_RETRIES {
                         response_retries += 1;
                         log_warn!("Error retrieving player response: {err} (Retry {response_retries}/{MAX_RETRIES})");
-                        if !sleep_or_cancel(&self.cancel, RETRY_DELAY).await {
+                        let asked = err.retry_after().unwrap_or_default().min(MAX_RETRY_DELAY);
+                        if !sleep_or_cancel(&self.cancel, RETRY_DELAY.max(asked)).await {
                             return Outcome::NotUsable;
                         }
                         continue;
@@ -205,6 +219,7 @@ impl Extractor {
                 let message = format!("Playability status: {}. Reason: {}", playability.status, playability.reason);
                 if wait_on_channel {
                     warn_once(&mut last_warned, message, false);
+                    wait_state.poll.backoff.failed(None);
                     if !self.reset_and_wait_on_channel(&mut wait_state.poll).await {
                         return Outcome::NotUsable;
                     }
@@ -216,6 +231,7 @@ impl Extractor {
                 self.unavailable = true;
                 return Outcome::NotUsable;
             }
+            wait_state.poll.backoff.reset();
             if details.video_id.is_empty() {
                 if wait_on_channel {
                     if !self.reset_and_wait_on_channel(&mut wait_state.poll).await {

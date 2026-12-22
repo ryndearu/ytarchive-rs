@@ -10,10 +10,10 @@ use std::time::Duration;
 use tokio::task::JoinSet;
 
 use super::db_sink::DbSink;
-use super::fragment::{content_type, fragment_request, header_u64, not_media, unix_now};
+use super::fragment::{content_type, fragment_request, not_media, unix_now};
 use super::sink::Event;
 use crate::error::Result;
-use crate::http::{drain, read_body, without_query};
+use crate::http::{drain, header_u64, read_body, without_query};
 use crate::session::Session;
 use crate::stream_meta::local_unix_timestamp;
 use crate::types::{DataType, FragData, Fragment, FragmentUrl};

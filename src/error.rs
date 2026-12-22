@@ -1,4 +1,5 @@
 use std::io;
+use std::time::Duration;
 
 use thiserror::Error;
 
@@ -8,7 +9,7 @@ pub enum Error {
     Http(#[from] reqwest::Error),
 
     #[error("http status {status} for {what}")]
-    HttpStatus { status: u16, what: String },
+    HttpStatus { status: u16, what: String, retry_after: Option<Duration> },
 
     #[error("io error: {0}")]
     Io(#[from] io::Error),
@@ -30,6 +31,10 @@ pub enum Error {
     #[error("no members-only stream is live on the channel")]
     NoMembersStream,
 
+    /// The same without it: `/live` is the channel's own page.
+    #[error("no stream is live on the channel")]
+    NoLiveStream,
+
     /// A page without the data it should have (consent wall, captcha, cut
     /// off, or a layout change).
     #[error("{0}")]
@@ -48,6 +53,16 @@ pub enum Error {
 
     #[error("cancelled")]
     Cancelled,
+}
+
+impl Error {
+    /// How long the server asked to wait before the next request.
+    pub fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::HttpStatus { retry_after, .. } => *retry_after,
+            _ => None,
+        }
+    }
 }
 
 impl From<rusqlite::Error> for Error {

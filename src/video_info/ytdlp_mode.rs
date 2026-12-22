@@ -1,4 +1,5 @@
 use std::mem;
+use std::time::Duration;
 
 use time::OffsetDateTime;
 
@@ -10,7 +11,7 @@ use crate::stream_meta::{format_info_from_ytdlp, local_unix_timestamp};
 use crate::types::{FormatSelection, LiveStatus, YtdlpExtraction};
 use crate::util::seconds_to_duration_and_time_str;
 use crate::util::sleep_or_cancel;
-use crate::{log, log_debug, log_error, log_general, log_warn, ytdlp};
+use crate::{log, log_debug, log_error, log_general, log_info, log_warn, ytdlp};
 
 enum Step {
     Retry,
@@ -163,6 +164,9 @@ impl Extractor {
                             retries = 0;
                             // Back to idle: warn again if an error comes back.
                             last_warned = None;
+                            poll.backoff.reset();
+                        } else {
+                            poll.backoff.failed(None);
                         }
                         if !offline && !transient {
                             let text = error.to_string();
@@ -178,6 +182,7 @@ impl Extractor {
                         let msg = format!(
                             "You have opted to wait for a livestream to be scheduled. Retrying every {secs} seconds."
                         );
+                        let secs = poll.backoff.wait(Duration::from_secs(secs)).as_secs();
                         if !self.wait_channel_step(&mut poll, secs, &msg).await {
                             return None;
                         }
@@ -201,6 +206,7 @@ impl Extractor {
                     return None;
                 }
             };
+            poll.backoff.reset();
             if self.cancel.is_cancelled() {
                 return None;
             }
@@ -274,7 +280,28 @@ impl Extractor {
                 }
                 continue;
             }
+            if self.is_channel && !self.in_progress && self.channel_skip_ids.contains(&info.id) {
+                if waiting_on_channel && let Some(secs) = self.retry_secs {
+                    log_debug!("/live shows {}, which is being skipped", info.id);
+                    retries = 0;
+                    let msg = format!(
+                        "You have opted to wait for a livestream to be scheduled. Retrying every {secs} seconds."
+                    );
+                    if !self.wait_channel_step(&mut poll, secs, &msg).await {
+                        return None;
+                    }
+                    continue;
+                }
+                log_info!("{} was already downloaded; not downloading it again", info.id);
+                self.video_id = info.id;
+                self.skipped_already_recorded = true;
+                return None;
+            }
             self.print_info(&info.channel, &info.title);
+            // The channel monitor counts failures by it.
+            if self.is_channel {
+                self.video_id.clone_from(&info.id);
+            }
 
             if info.urls.is_empty() {
                 match info.live_status {

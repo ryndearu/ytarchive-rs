@@ -144,6 +144,8 @@ fn validation_errors() {
     assert!(opts(&["y", "--start-delay", "1m", "--live-from", "now", "u"]).is_err());
     assert!(opts(&["y", "--metadata", "novalue", "u"]).is_err());
     assert!(opts(&["y", "--ytdlp-info", "--members-only", "u"]).is_err());
+    assert!(opts(&["y", "--ytdlp-info", "--monitor-channel", "u", "best"]).is_ok());
+    assert!(opts(&["y", "--ytdlp-info", "--simultaneous-streams", "u", "best"]).is_err());
     assert!(opts(&["y", "--capture-duration", "0s", "u"]).is_err());
     assert!(opts(&["y", "--start-delay", "0s", "u"]).is_err());
     assert!(opts(&["y", "--live-from", "-8d", "u"]).is_err());

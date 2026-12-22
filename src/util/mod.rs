@@ -1,3 +1,4 @@
+mod backoff;
 pub mod filename;
 mod files;
 
@@ -12,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 use time::{OffsetDateTime, UtcOffset};
 use tokio_util::sync::CancellationToken;
 
+pub use backoff::Backoff;
 pub use filename::{NameStyle, format_filename, format_python_map, portable_file_name, sterilize_filename};
 pub use files::{
     apply_mode, create_temp_dir, remove_file_with_retry, rename_with_retry, rename_with_retry_async, try_delete,

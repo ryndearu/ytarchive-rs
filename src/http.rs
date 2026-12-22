@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use reqwest::cookie::Jar;
-use reqwest::header::CONNECTION;
+use reqwest::header::{CONNECTION, HeaderMap};
 use reqwest::{Client, Proxy, Response, Url, Version};
 use tokio_util::sync::CancellationToken;
 
@@ -146,8 +146,9 @@ impl Http {
         };
         let status = resp.status();
         if !status.is_success() {
+            let retry_after = retry_after(resp.headers());
             drain(cancel, resp).await;
-            return Err(Error::HttpStatus { status: status.as_u16(), what: redact_query(url) });
+            return Err(Error::HttpStatus { status: status.as_u16(), what: redact_query(url), retry_after });
         }
         tokio::select! {
             biased;
@@ -228,6 +229,15 @@ fn may_pass(error: &Error) -> bool {
         Error::HttpStatus { status, .. } => is_transient_status(*status),
         _ => false,
     }
+}
+
+pub fn header_u64(headers: &HeaderMap, name: &str) -> Option<u64> {
+    headers.get(name)?.to_str().ok()?.trim().parse().ok()
+}
+
+/// `None` for a date, which `Retry-After` can also be.
+pub fn retry_after(headers: &HeaderMap) -> Option<Duration> {
+    header_u64(headers, "retry-after").map(Duration::from_secs)
 }
 
 /// Drops the query string from a request error, which for googlevideo URLs
@@ -424,7 +434,7 @@ mod tests {
         let url = serve_once("403 Forbidden").await;
         let http = Http::new(&Options::default(), CookieSet::default()).unwrap();
         match http.get_bytes_cancellable(&url, &CancellationToken::new()).await {
-            Err(Error::HttpStatus { status: 403, what }) => assert!(!what.contains("secret")),
+            Err(Error::HttpStatus { status: 403, what, .. }) => assert!(!what.contains("secret")),
             other => panic!("unexpected: {other:?}"),
         }
     }

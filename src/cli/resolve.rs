@@ -112,9 +112,7 @@ impl Cli {
         }
 
         if self.ytdlp_info && !direct_download {
-            if self.monitor_channel {
-                return Err(Error::InvalidArg("--ytdlp-info is not compatible with --monitor-channel".into()));
-            }
+            // yt-dlp reads only /live, which shows one stream.
             if self.simultaneous_streams.is_some() {
                 return Err(Error::InvalidArg("--ytdlp-info is not compatible with --simultaneous-streams".into()));
             }

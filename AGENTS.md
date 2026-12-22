@@ -123,6 +123,6 @@ Flow: `main` → `cli` → `run` → `prepare` → `download` → `finish`.
 | `mux` | ffmpeg command |
 | `output` | Final/temp paths, state files, cleanup |
 | `http`, `cookies`, `ytdlp_cookies` | HTTP client; cookies for our requests; repaired copy for yt-dlp |
-| `util/` | `files` (permissions, Windows retries, atomic writes), `filename`, locks, sleeps |
+| `util/` | `files` (permissions, Windows retries, atomic writes), `filename`, `backoff` (failing channel checks), locks, sleeps |
 | `log.rs`, `interrupt.rs`, `console.rs`, `error.rs` | Go-style logs (with stream IDs while several record) and the progress line; signals; Windows console and stdin prompts; crate error type |
 | `test_http.rs` | Test HTTP server and `TestDir` |

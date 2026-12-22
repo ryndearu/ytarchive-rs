@@ -9,18 +9,20 @@ use crate::console::{explain, get_user_input};
 use crate::stream_meta::local_unix_timestamp;
 use crate::types::player_response::PLAYABLE_OFFLINE;
 use crate::types::{Action, DEFAULT_POLL_SECS, PlayerResponse};
-use crate::util::{sleep_or_cancel, sleep_wall_clock};
+use crate::util::{Backoff, sleep_or_cancel, sleep_wall_clock};
 use crate::{log, log_debug, log_error, log_general, log_warn};
 
 pub(super) struct PollTimer {
     pub waited: u64,
     pub retries: u32,
     pub newlines: bool,
+    /// For checks of the channel that fail.
+    pub backoff: Backoff,
 }
 
 impl PollTimer {
     pub fn new(newlines: bool) -> Self {
-        Self { waited: 0, retries: 0, newlines }
+        Self { waited: 0, retries: 0, newlines, backoff: Backoff::default() }
     }
 
     pub async fn step(&mut self, cancel: &CancellationToken, secs: u64) -> bool {

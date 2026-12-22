@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
+use std::future;
 use std::pin::pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use tokio::task::{Id, JoinError, JoinSet, LocalSet};
 use tokio_util::sync::CancellationToken;
@@ -13,10 +14,13 @@ use crate::interrupt::Interrupt;
 use crate::log::for_stream;
 use crate::prepare::{PrepareOutcome, Prepared, prepare};
 use crate::types::{DEFAULT_MONITOR_SECS, Options};
-use crate::util::clock_now;
+use crate::util::{Backoff, clock_now, sleep_wall_clock};
 use crate::{log_debug, log_error, log_general, log_info, log_warn};
 
+/// Failures in a row before a stream has to wait for its next try.
 const MAX_FAILURES: u32 = 2;
+/// What stopped it, like a full disk, may be fixed by then.
+const FAILED_PAUSE: Duration = Duration::from_secs(30 * 60);
 
 /// What a look at the channel found.
 enum Found<Stream> {
@@ -24,6 +28,8 @@ enum Found<Stream> {
     /// A stream that can't be downloaded.
     Unusable(String),
     Nothing,
+    /// The channel, or the stream live on it, couldn't be looked up.
+    Failed,
 }
 
 struct Recorded {
@@ -37,17 +43,24 @@ struct Recorded {
 enum Outcome {
     Finished,
     Retry,
-    GaveUp,
+    Paused,
+}
+
+#[derive(Default)]
+struct Failures {
+    count: u32,
+    /// Skipped until then.
+    paused_until: Option<SystemTime>,
 }
 
 struct Monitor<'a> {
     interrupt: &'a Interrupt,
     /// Most streams to record at once; it looks for more only below that.
     limit: usize,
-    /// Recorded, or given up on. Go re-ran /live right after a stream ended
-    /// and could download the same stream again.
+    /// Recorded. Go re-ran /live right after a stream ended and could
+    /// download the same stream again.
     done: HashSet<String>,
-    failures: HashMap<String, u32>,
+    failures: HashMap<String, Failures>,
     recording: HashMap<Id, String>,
     /// Highest exit code of the downloads that an interrupt stopped.
     stopped_code: Option<i32>,
@@ -94,16 +107,34 @@ impl<'a> Monitor<'a> {
             self.done.insert(id);
             return Outcome::Finished;
         }
-        let failures = self.failures.entry(id.clone()).or_insert(0);
-        *failures += 1;
-        if *failures < MAX_FAILURES {
+        let failures = self.failures.entry(id.clone()).or_default();
+        failures.count += 1;
+        if failures.count < MAX_FAILURES {
             log_warn!("Download of {id} exited with code {code}; continuing to monitor the channel.");
             return Outcome::Retry;
         }
-        log_warn!("Giving up on {id} after {failures} failed attempts; continuing to monitor the channel.");
-        self.failures.remove(&id);
-        self.done.insert(id);
-        Outcome::GaveUp
+        log_warn!(
+            "Download of {id} failed {} times; not trying it again for {} minutes. Continuing to monitor the channel.",
+            failures.count,
+            FAILED_PAUSE.as_secs() / 60
+        );
+        failures.paused_until = SystemTime::now().checked_add(FAILED_PAUSE);
+        Outcome::Paused
+    }
+
+    /// Streams a search at `now` passes over, and when the first of them may
+    /// be tried again.
+    fn skips(&self, now: SystemTime) -> (HashSet<String>, Option<Duration>) {
+        let mut ids: HashSet<String> = self.done.iter().chain(self.recording.values()).cloned().collect();
+        let mut next_try: Option<Duration> = None;
+        for (id, failures) in &self.failures {
+            let left = failures.paused_until.and_then(|until| until.duration_since(now).ok());
+            if let Some(left) = left.filter(|left| !left.is_zero()) {
+                ids.insert(id.clone());
+                next_try = Some(next_try.map_or(left, |next| next.min(left)));
+            }
+        }
+        (ids, next_try)
     }
 
     /// Looks for streams with `search` and records each with `record` until
@@ -121,30 +152,43 @@ impl<'a> Monitor<'a> {
     {
         let interrupt = self.interrupt;
         let mut downloads = JoinSet::new();
+        let mut backoff = Backoff::default();
         while !interrupt.is_set() {
             let (started_wall, started_mono) = clock_now();
             let cancel = interrupt.child_token();
-            let skip_ids: HashSet<String> = self.done.iter().chain(self.recording.values()).cloned().collect();
+            let (skip_ids, next_try) = self.skips(started_wall);
             let mut searching = pin!(search(skip_ids.clone(), cancel.clone()));
+            // A search can wait on the channel for days, and it skips the
+            // same streams all along.
+            let searched = cancel.clone();
+            let mut pause_over = pin!(async move {
+                match next_try {
+                    Some(left) => sleep_wall_clock(&searched, left).await,
+                    None => future::pending().await,
+                }
+            });
             let found = loop {
                 tokio::select! {
                     biased;
                     Some(ended) = downloads.join_next_with_id() => {
-                        // This search still skips it, so start another one.
-                        if self.ended(ended) == Some(Outcome::Retry) {
+                        if matches!(self.ended(ended), Some(Outcome::Retry | Outcome::Paused)) {
                             cancel.cancel();
                         }
                     }
                     found = &mut searching => break found,
+                    _ = &mut pause_over, if !cancel.is_cancelled() => cancel.cancel(),
                 }
             };
             if interrupt.is_set() {
                 break;
             }
+            if !cancel.is_cancelled() && !matches!(found, Found::Failed) {
+                backoff.reset();
+            }
             match found {
                 _ if cancel.is_cancelled() => {}
                 Found::Stream(id, _) if skip_ids.contains(&id) => {
-                    log_info!("{id} was already downloaded; not downloading it again");
+                    log_info!("{id} was already downloaded or failed before; not downloading it now");
                 }
                 Found::Stream(id, stream) => {
                     let task = downloads.spawn_local(for_stream(&id, record(stream, cancel)));
@@ -154,6 +198,7 @@ impl<'a> Monitor<'a> {
                     self.report(id, Recorded { code: 1, saved: false });
                 }
                 Found::Nothing => {}
+                Found::Failed => backoff.failed(None),
             }
             if self.limit > 1 && self.recording.len() >= self.limit {
                 log_general!(
@@ -168,7 +213,7 @@ impl<'a> Monitor<'a> {
             }
 
             let elapsed = started_wall.elapsed().unwrap_or(Duration::ZERO).max(started_mono.elapsed());
-            let rest = interval.saturating_sub(elapsed);
+            let rest = backoff.wait(interval).saturating_sub(elapsed);
             if rest.is_zero() {
                 continue;
             }
@@ -202,7 +247,7 @@ pub(super) async fn monitor(opts: Arc<Options>, http: Http, input: InputUrl, int
     {
         PrepareOutcome::Ready(prepared) => Found::Stream(prepared.video_id.clone(), prepared),
         PrepareOutcome::Skipped => Found::Nothing,
-        PrepareOutcome::Failed { id, .. } => id.map_or(Found::Nothing, Found::Unusable),
+        PrepareOutcome::Failed { id, .. } => id.map_or(Found::Failed, Found::Unusable),
     };
     let record = |prepared: Box<Prepared>, cancel: CancellationToken| {
         let (opts, http, interrupt) = (opts.clone(), http.clone(), interrupt.clone());

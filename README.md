@@ -241,14 +241,16 @@ On Windows, use double quotes instead of single quotes around templates, e.g. `-
 
 A video URL records only that stream; run ytarchive once per video to record several.
 
-`--simultaneous-streams` also counts and records 24/7 streams among the first 5 entries of the channel's `/streams` tab; mind the bandwidth and disk space. While several streams record, log lines start with the stream's ID, and the progress line shows their sum.
+`--simultaneous-streams` also counts and records 24/7 streams on the channel's `/streams` tab (the first page, about 30 entries); mind the bandwidth and disk space. While several streams record, log lines start with the stream's ID, and the progress line shows their sum.
 
 With `--monitor-channel`:
 
 - Ctrl-C stops every recording and merges it (unless `--no-merge` is given).
 - One stream at a time means that a stream that ends before the recorded one is missed, and a 24/7 stream keeps it from recording any other. With `--simultaneous-streams`, it keeps checking while it records and starts one new stream per check (`-r`, every 60 seconds by default). While the most allowed (3, or N) are recording, it looks for more only once one ends.
-- A stream that fails is tried once more, then left alone until a restart.
+- A stream that fails is tried once more, then every 30 minutes while it's live.
+- If the channel can't be checked several times in a row (YouTube asks for a sign-in, the network is down), the checks slow down to one every 10 minutes until one works.
 - Recorded streams are remembered until it exits. After a restart, one that's still live is recorded again.
+- `--ytdlp-info` finds only the stream that the channel's `/live` page shows, so it can't be combined with `--simultaneous-streams`.
 
 ### Private streams and missing fragments
 

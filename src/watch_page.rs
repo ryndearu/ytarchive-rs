@@ -7,14 +7,12 @@ use tokio_util::sync::CancellationToken;
 use crate::error::{Error, Result};
 use crate::http::Http;
 use crate::log_debug;
-use crate::types::player_response::{LockupBadgeStyle, VideoBadgeStyle};
+use crate::types::player_response::{LockupBadgeStyle, RichGridContent, VideoBadgeStyle};
 use crate::types::{PlayerResponse, RichItemContent, YtInitialData};
 
 pub const PLAYER_RESPONSE_DECL: &str = "var ytInitialPlayerResponse =";
 pub const INITIAL_DATA_DECL: &str = "var ytInitialData =";
 const CANONICAL_WATCH_LINK: &[u8] = br#"<link rel="canonical" href="https://www.youtube.com/watch?v="#;
-/// Membership streams are near the top; don't scan the whole /streams tab.
-const MAX_STREAM_ITEM_CHECK: usize = 5;
 
 /// Which `/streams` items count, by their members-only badge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,21 +67,31 @@ pub fn video_id_from_watch_page_bytes(html: &[u8]) -> Option<String> {
     (!id.is_empty()).then(|| id.to_string())
 }
 
-/// Watch URL of the first currently-live item on a channel's /streams tab not
-/// in `skip_ids` that `members` lets through.
-pub fn newest_live_stream(data: &YtInitialData, members: MembersFilter, skip_ids: &HashSet<String>) -> Option<String> {
-    let contents = data
-        .contents
+/// Whether this is a channel's page, which `/live` shows while nothing is live
+/// or scheduled.
+fn is_channel_page(html: &[u8]) -> bool {
+    matches!(
+        parse_assigned_json::<YtInitialData>(html, INITIAL_DATA_DECL.as_bytes()),
+        Some(Ok(data)) if !data.contents.two_column_browse_results_renderer.tabs.is_empty()
+    )
+}
+
+/// The entries of the /streams tab; empty if the channel has none.
+fn streams_tab(data: &YtInitialData) -> &[RichGridContent] {
+    data.contents
         .two_column_browse_results_renderer
         .tabs
         .iter()
         .rev()
         .find(|tab| tab.tab_renderer.endpoint.command_metadata.web_command_metadata.url.ends_with("/streams"))
-        .map(|tab| &tab.tab_renderer.content.rich_grid_renderer.contents)?;
+        .map_or(&[], |tab| &tab.tab_renderer.content.rich_grid_renderer.contents)
+}
 
-    contents
+/// Watch URL of the first currently-live item on a channel's /streams tab not
+/// in `skip_ids` that `members` lets through.
+pub fn newest_live_stream(data: &YtInitialData, members: MembersFilter, skip_ids: &HashSet<String>) -> Option<String> {
+    streams_tab(data)
         .iter()
-        .take(MAX_STREAM_ITEM_CHECK)
         .filter_map(|content| stream_item(&content.rich_item_renderer.content))
         .filter(|item| item.live && !skip_ids.contains(item.id))
         .find(|item| match members {
@@ -143,13 +151,21 @@ fn stream_item(content: &RichItemContent) -> Option<StreamItem<'_>> {
     Some(StreamItem { id: &video.video_id, live, content })
 }
 
-pub async fn fetch_newest_live_stream(
+enum StreamsPage {
+    /// The watch URL of a live stream.
+    Live(String),
+    NoneLive,
+    /// The channel has no such tab, or it's empty.
+    NoStreams,
+}
+
+async fn fetch_streams_page(
     http: &Http,
     live_url: &str,
     members: MembersFilter,
     skip_ids: &HashSet<String>,
     cancel: &CancellationToken,
-) -> Result<Option<String>> {
+) -> Result<StreamsPage> {
     let streams_url =
         live_url.strip_suffix("/live").map(|base| format!("{base}/streams")).unwrap_or_else(|| live_url.to_string());
     let html = http.get_bytes_cancellable(&streams_url, cancel).await?;
@@ -159,24 +175,30 @@ pub async fn fetch_newest_live_stream(
     };
     let data =
         parsed.map_err(|error| Error::BadPage(format!("could not read the channel data of {streams_url}: {error}")))?;
-    Ok(newest_live_stream(&data, members, skip_ids))
+    Ok(match newest_live_stream(&data, members, skip_ids) {
+        Some(url) => StreamsPage::Live(url),
+        None if streams_tab(&data).is_empty() => StreamsPage::NoStreams,
+        None => StreamsPage::NoneLive,
+    })
 }
 
 /// HTML bytes for the stream's watch page, and whether it is one (`false` for a
 /// channel's /live page). For channel URLs, a live item on the /streams tab
-/// is preferred; members-only mode never falls back to /live.
+/// is preferred; members-only mode never falls back to /live, and without
+/// `check_live` only a channel whose /streams tab can't tell does.
 pub async fn get_video_html(
     http: &Http,
     page_url: &str,
     is_channel: bool,
     members: MembersFilter,
     skip_ids: &HashSet<String>,
+    check_live: bool,
     cancel: &CancellationToken,
 ) -> Result<(Bytes, bool)> {
     let members_only = members == MembersFilter::Only;
     if is_channel {
-        match fetch_newest_live_stream(http, page_url, members, skip_ids, cancel).await {
-            Ok(Some(stream_url)) => match http.get_bytes_cancellable(&stream_url, cancel).await {
+        match fetch_streams_page(http, page_url, members, skip_ids, cancel).await {
+            Ok(StreamsPage::Live(stream_url)) => match http.get_bytes_cancellable(&stream_url, cancel).await {
                 Ok(page) => return Ok((page, true)),
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
                 Err(error) if members_only => {
@@ -185,7 +207,8 @@ pub async fn get_video_html(
                 }
                 Err(error) => log_debug!("Failed to retrieve {stream_url}: {error}"),
             },
-            Ok(None) => {}
+            Ok(StreamsPage::NoneLive) if !check_live && !members_only => return Err(Error::NoLiveStream),
+            Ok(StreamsPage::NoneLive | StreamsPage::NoStreams) => {}
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             Err(error) if members_only => {
                 log_debug!("Failed to check /streams for {page_url}: {error}");
@@ -198,6 +221,11 @@ pub async fn get_video_html(
         return Err(Error::NoMembersStream);
     }
     match http.get_bytes_cancellable(page_url, cancel).await {
+        Ok(page)
+            if is_channel && find_bytes(&page, PLAYER_RESPONSE_DECL.as_bytes()).is_none() && is_channel_page(&page) =>
+        {
+            Err(Error::NoLiveStream)
+        }
         Ok(page) => Ok((page, !is_channel)),
         Err(error) => {
             if !matches!(error, Error::Cancelled) {
@@ -297,9 +325,11 @@ mod tests {
             }
         }
 
+        // Go stopped after 5 entries.
         let mut items: Vec<_> =
-            (0..5).map(|number| item_in(Layout::Lockup, &number.to_string(), false, false)).collect();
+            (0..29).map(|number| item_in(Layout::Lockup, &number.to_string(), false, false)).collect();
         items.push(item_in(Layout::Lockup, "late", true, false));
-        assert_eq!(newest_live_stream(&initial_data(items), MembersFilter::Any, &empty), None);
+        let found = newest_live_stream(&initial_data(items), MembersFilter::Any, &empty);
+        assert_eq!(found.as_deref(), Some("https://www.youtube.com/watch?v=late"));
     }
 }

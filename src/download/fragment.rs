@@ -6,7 +6,7 @@ use reqwest::StatusCode;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue, ORIGIN, REFERER};
 
 use crate::error::Error;
-use crate::http::{drain, is_transient_status, read_body, without_query};
+use crate::http::{drain, header_u64, is_transient_status, read_body, retry_after, without_query};
 use crate::log;
 use crate::session::Session;
 use crate::types::{
@@ -57,7 +57,7 @@ fn handle_http_error(session: &Session, state: &mut FragThreadState, response: &
     log_debug!("{}: HTTP Error for fragment {}: {status}", state.name, state.seq);
     if is_transient_status(status.as_u16()) {
         state.backoff_step += 1;
-        state.retry_after = header_u64(response.headers(), "retry-after").map(Duration::from_secs);
+        state.retry_after = retry_after(response.headers());
     } else {
         state.backoff_step = 0;
     }
@@ -78,10 +78,6 @@ fn handle_download_error(state: &mut FragThreadState, err: &dyn Display) {
     log_debug!("{}: Error with fragment {}: {err}", state.name, state.seq);
     state.backoff_step += 1;
     state.is_403 = false;
-}
-
-pub(super) fn header_u64(headers: &HeaderMap, name: &str) -> Option<u64> {
-    headers.get(name)?.to_str().ok()?.trim().parse().ok()
 }
 
 pub(super) fn fragment_request(session: &Session, url: &FragmentUrl, seq: u64) -> reqwest::RequestBuilder {
