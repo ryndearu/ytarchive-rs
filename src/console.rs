@@ -1,4 +1,4 @@
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead};
 #[cfg(not(windows))]
 use std::os::unix::process::CommandExt;
 #[cfg(not(windows))]
@@ -11,7 +11,7 @@ use tokio::task::spawn_blocking;
 use winapi_util::console;
 
 use crate::interrupt::enter_prompt;
-use crate::{log, log_debug};
+use crate::{log, log_debug, printer};
 
 pub struct ConsoleGuard {
     /// Releases the keep-awake request when dropped.
@@ -130,16 +130,14 @@ impl Drop for ConsoleGuard {
 /// redirected stderr doesn't leave the question without it.
 pub fn explain(text: &str) {
     log::finish_inline();
-    println!("{text}");
+    printer::stdout(format!("{text}\n"));
 }
 
 /// Prints `prompt` and reads one trimmed line from stdin, or `None` when
 /// stdin is closed or unreadable.
 pub async fn read_answer(prompt: &str) -> Option<String> {
-    print!("{prompt}");
-    if let Err(error) = io::stdout().flush() {
-        log_debug!("Could not show the prompt: {error}");
-    }
+    printer::stdout(prompt);
+    printer::flush();
 
     let _prompt = enter_prompt();
     let answer = spawn_blocking(|| {
@@ -158,7 +156,7 @@ pub async fn read_answer(prompt: &str) -> Option<String> {
     .flatten();
     // Closed stdin leaves the cursor after the prompt.
     if answer.is_none() {
-        println!();
+        printer::stdout("\n");
     }
     answer
 }

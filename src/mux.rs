@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::{Error, Result};
 use crate::types::{ImageKind, LogLevel, MetaInfo};
 use crate::util::{apply_mode, cancelled_soon, rename_with_retry_async, resolve_program, try_delete_all};
-use crate::{log, log_debug, log_error, log_warn};
+use crate::{log, log_debug, log_error, log_warn, printer};
 
 pub struct MuxInput<'a> {
     pub audio: Option<&'a Path>,
@@ -216,6 +216,7 @@ pub async fn execute(program: &str, args: &[OsString], cancel: &CancellationToke
     let quiet = log::level() <= LogLevel::Quiet;
     let stdout = if quiet { Stdio::null() } else { Stdio::inherit() };
     let stderr = if quiet { Stdio::null() } else { Stdio::inherit() };
+    printer::flush();
     let mut child = match Command::new(&executable)
         .args(args)
         .stdin(Stdio::null())

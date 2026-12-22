@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::types::LogLevel;
 use crate::util::sleep_wall_clock;
-use crate::{console, log, log_warn, ytdlp_cookies};
+use crate::{console, log, log_warn, printer, ytdlp_cookies};
 
 /// True while waiting on an interactive stdin prompt, so an interrupt exits
 /// immediately without a competing signal listener.
@@ -110,14 +110,15 @@ impl Interrupt {
                     if PROMPTING.load(Ordering::SeqCst) || already_interrupted {
                         let exit_code = if already_interrupted || code == 143 { code } else { 1 };
                         if !quiet {
-                            eprintln!("\nExiting...");
+                            printer::stderr("\nExiting...\n");
                         }
+                        printer::flush();
                         console::restore();
                         ytdlp_cookies::remove();
                         process::exit(exit_code);
                     }
                     if !quiet {
-                        eprintln!();
+                        printer::stderr("\n");
                     }
                     if code == 143 {
                         log_warn!("Termination signal received, Stopping download...");

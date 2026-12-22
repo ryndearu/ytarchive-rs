@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::console::read_answer;
+use crate::console::{explain, read_answer};
 use crate::error::{Error, Result};
 use crate::types::{
     AUDIO_ITAG, BEST_CODEC_ORDER, FormatSelection, FragmentUrl, VIDEO_QUALITIES, VideoCodec, VideoItag, itags_for_label,
@@ -178,13 +178,13 @@ pub fn validate(sel: &FormatSelection, video_only: bool) -> Result<()> {
 /// `waiting`: the stream hasn't started, so every possible quality is offered.
 pub async fn prompt_quality(qualities: &[&str], waiting: bool) -> Option<Vec<String>> {
     if waiting {
-        println!(
+        explain(
             "Since you are going to wait for the stream, you must pre-emptively select a video quality.\n\
              There is no way to know which qualities will be available before the stream starts, so a list of all possible stream qualities will be presented.\n\
-             You can use youtube-dl style selection (slash-delimited first to last preference). Default is 'best'\n"
+             You can use youtube-dl style selection (slash-delimited first to last preference). Default is 'best'\n",
         );
     }
-    println!("Available video qualities: {}", quality_list_string(qualities));
+    explain(&format!("Available video qualities: {}", quality_list_string(qualities)));
     let mut invalid = false;
     loop {
         let quality = match read_answer("Enter desired video quality: ").await {
@@ -196,7 +196,7 @@ pub async fn prompt_quality(qualities: &[&str], waiting: bool) -> Option<Vec<Str
         if !sel.is_empty() {
             return Some(sel);
         }
-        println!("No valid qualities selected");
+        explain("No valid qualities selected");
         invalid = true;
     }
 }

@@ -20,6 +20,7 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (fork of 
 - Measured, keep as is: Tokio `current_thread` (less CPU and memory, same speed), the default allocator (mimalloc used 2–4× the memory), unboxed rarely awaited futures.
 - Blocking work (files, SQLite) goes in `spawn_blocking`, or it stalls every download.
 - Several recordings can run at once (`run/mod`, `run/monitor`): spawn their tasks with `log::spawn_for_stream` and `log::spawn_blocking`, or log lines lose the stream's ID.
+- Print only through `log` and `printer`: `println!` panics once `| head` has ended, and waits for a frozen terminal. Call `printer::flush` before a prompt or a program that prints.
 - Keep panic unwinding: download code catches panicked workers, and `ConsoleGuard` restores the Windows console.
 
 ## Code
@@ -124,5 +125,5 @@ Flow: `main` → `cli` → `run` → `prepare` → `download` → `finish`.
 | `output` | Final/temp paths, state files, cleanup |
 | `http`, `cookies`, `ytdlp_cookies` | HTTP client; cookies for our requests; repaired copy for yt-dlp |
 | `util/` | `files` (permissions, Windows retries, atomic writes), `filename`, `backoff` (failing channel checks), locks, sleeps |
-| `log.rs`, `interrupt.rs`, `console.rs`, `error.rs` | Go-style logs (with stream IDs while several record) and the progress line; signals; console setup, keeping the PC awake, and stdin prompts; crate error type |
+| `log.rs`, `printer.rs`, `interrupt.rs`, `console.rs`, `error.rs` | Go-style logs (with stream IDs while several record) and the progress line; the printing thread; signals; console setup, keeping the PC awake, and stdin prompts; crate error type |
 | `test_http.rs` | Test HTTP server and `TestDir` |

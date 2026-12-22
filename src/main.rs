@@ -19,6 +19,7 @@ mod log;
 mod mux;
 mod output;
 mod prepare;
+mod printer;
 mod run;
 mod session;
 mod stream_meta;
@@ -39,6 +40,7 @@ use time::OffsetDateTime;
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let cli = cli::Cli::parse_normalized();
+    let _printer = printer::start();
     if !console::enable_ansi() {
         log::disable_ansi();
     }
@@ -56,7 +58,7 @@ async fn main() -> ExitCode {
     let _console = console::setup();
     // Go printed its version at startup too.
     if options.log_level > types::LogLevel::Quiet {
-        eprintln!("ytarchive {VERSION}");
+        printer::stderr(format!("ytarchive {VERSION}\n"));
     }
 
     // Otherwise a missing yt-dlp shows only once the stream is live, maybe

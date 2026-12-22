@@ -107,6 +107,7 @@ Based on [dreammu/ytarchive](https://github.com/dreammu/ytarchive) at `b6610ad` 
 
 - The progress line goes to stderr (Go: stdout).
 - Without a TTY, there are no ANSI escapes or `\r` rewrites. Under `--quiet`, `--newline`, or non-TTY stderr, there are no trailing inline newlines. `NO_COLOR` is respected. On Windows, ANSI support is turned on before the first message, so startup errors aren't printed as raw escape codes, and colors are off on a console that can't show them.
+- A terminal that stops reading (Ctrl-S, a hung SSH connection) doesn't stop the download; Go's workers waited for it. What it can't take is dropped.
 - ffmpeg inherits stdout and stderr (silenced under `--quiet`) instead of being read through lossy UTF-8 chunks.
 - A second Ctrl-C exits at once, like Go's `signal.Reset`.
 - When ffmpeg is killed by a signal (out of memory), the code reported and returned is 128 plus the signal, and `--separate-audio` still runs. Go reported -1, as for an ffmpeg that couldn't start.

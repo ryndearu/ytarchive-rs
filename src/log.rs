@@ -12,6 +12,7 @@ use time::macros::format_description;
 use tokio::sync::mpsc;
 use tokio::task::{self, JoinHandle};
 
+use crate::printer;
 use crate::types::{DataType, LogLevel, PerType, ProgressInfo};
 use crate::util::{format_size, lock, to_local};
 
@@ -73,16 +74,7 @@ pub async fn report_progress(mut receiver: mpsc::UnboundedReceiver<ProgressInfo>
     let verbose = enabled(LogLevel::Info);
     while let Some(progress) = receiver.recv().await {
         lock(&DOWNLOADS).entry(number).or_default().add(&progress);
-        if level() > LogLevel::Quiet {
-            let line = progress_line(verbose);
-            if newlines || !is_tty() {
-                INLINE_ACTIVE.store(false, Ordering::Relaxed);
-                eprintln!("{line}");
-            } else {
-                INLINE_ACTIVE.store(true, Ordering::Relaxed);
-                eprint!("\r{line}\x1b[K");
-            }
-        }
+        show_status(&progress_line(verbose), status_is_inline(newlines));
     }
     lock(&DOWNLOADS).remove(&number);
 }
@@ -227,14 +219,15 @@ pub fn write(at: LogLevel, general: bool, args: Arguments<'_>) {
     INLINE_ACTIVE.store(false, Ordering::Relaxed);
     let stream = STREAM.try_with(Arc::clone).ok().filter(|_| RECORDING.load(Ordering::Relaxed) > 1);
     let text = stream.map_or_else(|| args.to_string(), |video_id| format!("[{video_id}] {args}"));
-    eprintln!("{line_start}{timestamp} {}", format_line_styled(at, general, &text, use_color(), inline));
+    let line = format_line_styled(at, general, &text, use_color(), inline);
+    printer::stderr(format!("{line_start}{timestamp} {line}\n"));
 }
 
 /// Terminates an active inline `\r` status line with a newline. No-op under
 /// `--quiet`, `--newline`, non-TTY stderr, or when no inline line is active.
 pub fn finish_inline() {
     if INLINE_ACTIVE.swap(false, Ordering::Relaxed) && level() > LogLevel::Quiet {
-        eprintln!();
+        printer::stderr("\n");
     }
 }
 
@@ -247,13 +240,21 @@ pub fn retry_status(retries: u32, total_waited_secs: u64, newlines: bool) {
     }
     let now = local_now();
     let msg = format!("Retries: {retries} (Last retry: {now}), Total time waited: {total_waited_secs} seconds");
-    if newlines || !is_tty() {
-        INLINE_ACTIVE.store(false, Ordering::Relaxed);
-        eprintln!("{msg}");
-    } else {
-        INLINE_ACTIVE.store(true, Ordering::Relaxed);
-        eprint!("\r{msg}\x1b[K");
+    show_status(&msg, status_is_inline(newlines));
+}
+
+/// Whether each status line replaces the one before. Otherwise (`--newline`,
+/// or stderr isn't a TTY) every one is a line of its own.
+pub fn status_is_inline(newlines: bool) -> bool {
+    !newlines && is_tty()
+}
+
+pub fn show_status(text: &str, inline: bool) {
+    if level() <= LogLevel::Quiet {
+        return;
     }
+    INLINE_ACTIVE.store(inline, Ordering::Relaxed);
+    printer::stderr(if inline { format!("\r{text}\x1b[K") } else { format!("{text}\n") });
 }
 
 // Checked before the arguments are evaluated, so disabled levels cost nothing.
