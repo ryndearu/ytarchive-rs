@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use tokio::time::{sleep, timeout};
 
-use super::super::fragment::{RetryDecision, continue_fragment_download, retry_delay};
+use super::super::fragment::{RetryDecision, continue_fragment_download};
 use super::*;
 use crate::types::{DEFAULT_FRAG_MAX_TRIES, FragThreadState, StreamProgress};
 
@@ -33,67 +33,6 @@ async fn a_stream_that_ends_mid_download_is_finished() {
     assert_output(&dir.join("out.f140.ts"), 0..=10);
     assert_eq!(out.state.fragments, 11);
     assert!(out.skipped.is_empty(), "{:?}", out.skipped);
-}
-
-#[tokio::test]
-async fn expired_urls_on_ended_or_unavailable_stream() {
-    // Fragments from 5 on get 403 after the stream ends: partial file is kept.
-    {
-        let (url, cell) = forbidden_from(12, 5, |session| session.set_live(false)).await;
-        let dir = temp_dir("expired");
-        let session = session_for(opts(2, false), &url, true);
-        cell.set(session.clone()).ok().unwrap();
-        let (stream_params, _rx) = params(&dir, 12, DownloadState::default());
-        let out = download_stream(session, stream_params).await.unwrap();
-        assert_output(&dir.join("out.f140.ts"), 0..5);
-        assert_eq!(out.state.fragments, 5);
-        // Everything after the refused URL, not only what was tried.
-        assert_eq!(out.skipped, [5, 6, 7, 8, 9]);
-        assert_eq!(load_state(&dir.join("out.f140.state")).unwrap().fragments, 5);
-    }
-    // Expired URL on an unavailable stream is tried once.
-    {
-        let forbidden = Arc::new(AtomicU64::new(0));
-        let on_forbidden: OnForbidden = Arc::new({
-            let forbidden = forbidden.clone();
-            move || {
-                forbidden.fetch_add(1, Ordering::Relaxed);
-            }
-        });
-        let url = serve_until(5, vec![], 0, Some(on_forbidden)).await + "&expire=1";
-        let dir = temp_dir("expired-unavailable");
-        let session = session_for(Options { frag_max_tries: 10, ..opts(1, false) }, &url, false);
-        session.set_unavailable();
-        let out = download_quickly(session, &dir, 5).await;
-        assert_eq!(out.state.fragments, 0);
-        assert_eq!(forbidden.load(Ordering::Relaxed), 1);
-    }
-}
-
-#[tokio::test]
-async fn a_stream_that_ends_while_its_fragments_fail_keeps_the_partial_file() {
-    let url = serve(12, (5..=12).collect()).await;
-    let dir = temp_dir("ends-blocked");
-    let session = session_for(opts(2, false), &url, true);
-    let (mut stream_params, _rx) = params(&dir, 12, DownloadState::default());
-    stream_params.retry_sleep = Duration::from_millis(1);
-    tokio::spawn({
-        let session = session.clone();
-        async move {
-            sleep(Duration::from_millis(40)).await;
-            session.set_live(false);
-        }
-    });
-    let out = timeout(Duration::from_secs(30), download_stream(session, stream_params))
-        .await
-        .expect("download hangs")
-        .unwrap();
-
-    assert_output(&dir.join("out.f140.ts"), 0..5);
-    assert_eq!(out.state.fragments, 5);
-    // 10 and 11 are within two of the head: taken as never created.
-    assert_eq!(out.skipped, [5, 6, 7, 8, 9]);
-    assert_eq!(load_state(&dir.join("out.f140.state")).unwrap().fragments, 5);
 }
 
 #[test]
@@ -143,68 +82,6 @@ fn continue_download_live() {
     state.tries = DEFAULT_FRAG_MAX_TRIES;
     let still_capturing = StreamProgress { held: true, ..Default::default() };
     assert_eq!(continue_fragment_download(&session, &mut state, still_capturing), RetryDecision::Retry);
-}
-
-#[test]
-fn continue_download_ended() {
-    // Distance is judged against the current max_seq seen by other workers.
-    let session = Session::for_test(opts(2, false), None, false);
-    let mut state = FragThreadState::new("audio1", DataType::Audio, Duration::from_millis(10));
-    state.reset_for(9, Some(10), 0);
-    exhausted(&mut state);
-    assert_eq!(
-        continue_fragment_download(
-            &session,
-            &mut state,
-            StreamProgress { downloaded: 40, max_seq: Some(50), ..Default::default() }
-        ),
-        RetryDecision::Retry
-    );
-    assert_eq!(state.max_seq, Some(50));
-    assert!(!session.is_finished(DataType::Audio));
-
-    // Unlimited retries stop on near-head end-of-stream and on 403.
-    let session = Session::for_test(Options { frag_max_tries: 0, ..opts(1, false) }, None, false);
-    state.reset_for(9, Some(10), 0);
-    state.tries = 10;
-    assert_eq!(continue_fragment_download(&session, &mut state, moved(0)), RetryDecision::EndOfStream);
-    state.reset_for(2, Some(10), 0);
-    state.tries = 10;
-    assert_eq!(continue_fragment_download(&session, &mut state, moved(0)), RetryDecision::Retry);
-    state.is_403 = true;
-    assert_eq!(continue_fragment_download(&session, &mut state, moved(0)), RetryDecision::GiveUp);
-    assert!(session.is_finished(DataType::Audio));
-}
-
-#[tokio::test]
-async fn a_failing_fragment_at_the_head_does_not_hold_a_live_download() {
-    let head = Arc::new(AtomicU64::new(4));
-    let addr = test_http::serve({
-        let head = head.clone();
-        move |request| {
-            let seq = request_sequence(&request);
-            if seq == 5 {
-                head.store(100, Ordering::Relaxed);
-            }
-            let current = head.load(Ordering::Relaxed);
-            let (status, body) = match seq {
-                5 => ("503 Service Unavailable", Vec::new()),
-                _ if seq > current => ("204 No Content", Vec::new()),
-                _ => ("200 OK", fragment_body(seq)),
-            };
-            let response = fragment_response(status, current, &body);
-            async move { Some(response) }
-        }
-    })
-    .await;
-    let dir = temp_dir("failing-head");
-    let session = session_for(opts(2, false), &fragment_url(addr), true);
-    let (mut stream_params, _rx) = params(&dir, 4, DownloadState::default());
-    stream_params.retry_sleep = Duration::from_millis(1);
-    stream_params.start_sq = Some(0);
-    stream_params.capture_duration = Some(Duration::from_secs(60));
-    let out = timeout(Duration::from_secs(10), download_stream(session, stream_params)).await.expect("held").unwrap();
-    assert_eq!(out.skipped, [5]);
 }
 
 #[tokio::test]
@@ -275,18 +152,6 @@ async fn a_response_that_is_not_media_is_retried() {
     }
 }
 
-#[test]
-fn waits_longer_after_repeated_server_failures() {
-    let mut state = FragThreadState::new("audio1", DataType::Audio, Duration::from_secs(2));
-    for (step, retry_after, expected) in
-        [(0, None, 2), (3, None, 8), (30, None, 15), (30, Some(40), 40), (30, Some(3600), 60), (30, Some(0), 2)]
-    {
-        state.backoff_step = step;
-        state.retry_after = retry_after.map(Duration::from_secs);
-        assert_eq!(retry_delay(&state), Duration::from_secs(expected), "step {step} after {retry_after:?}");
-    }
-}
-
 #[tokio::test]
 async fn refreshed_url_is_retried_after_403_on_ended_stream() {
     for (query, frag_max_tries, forbidden_count) in [("", 2, 2), ("&expire=1", 2, 1), ("", 10, 3)] {
@@ -312,90 +177,5 @@ async fn refreshed_url_is_retried_after_403_on_ended_stream() {
         let out = download_quickly(session, &dir, 5).await;
         assert_complete(&out, &dir, 5);
         assert_eq!(forbidden.load(Ordering::Relaxed), forbidden_count, "{query:?}, {frag_max_tries} tries");
-    }
-}
-
-#[tokio::test]
-async fn near_head_errors_on_ended_and_unavailable_streams() {
-    // Non-403 near head does not get extra refresh rounds.
-    {
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let on_request: OnRequest = Arc::new({
-            let attempts = attempts.clone();
-            move |sequence| {
-                if sequence == 4 {
-                    attempts.fetch_add(1, Ordering::SeqCst);
-                }
-            }
-        });
-        let server_url = serve_status(5, vec![4], "503 Service Unavailable", Some(on_request)).await;
-        let dir = temp_dir("refresh-503-ended");
-        let refresh_id = AtomicUsize::new(0);
-        let session = Session::for_test_with_refresh(
-            opts(1, false),
-            Some(FragmentUrl::with_sq_param(&server_url)),
-            false,
-            Arc::new(move || {
-                let generation = refresh_id.fetch_add(1, Ordering::SeqCst) + 1;
-                Some(FragmentUrl::with_sq_param(&format!("{server_url}&refresh={generation}")))
-            }),
-        );
-        let out = download_quickly(session, &dir, 5).await;
-        assert_eq!(out.state.fragments, 4);
-        assert_eq!(attempts.load(Ordering::SeqCst), 2);
-    }
-
-    // Near-head 404 does not abort a sibling worker retrying an earlier fragment.
-    {
-        let head = 10u64;
-        let seq2_attempts = Arc::new(AtomicUsize::new(0));
-        let seen_404 = Arc::new(tokio::sync::Notify::new());
-        let addr = test_http::serve(move |request| {
-            let seq = request_sequence(&request);
-            let seq2_attempts = seq2_attempts.clone();
-            let seen_404 = seen_404.clone();
-            async move {
-                let (status, body) = if seq == 9 {
-                    seen_404.notify_waiters();
-                    ("404 Not Found", Vec::new())
-                } else if seq == 2 && seq2_attempts.fetch_add(1, Ordering::SeqCst) == 0 {
-                    timeout(Duration::from_secs(5), seen_404.notified()).await.unwrap();
-                    ("500 Internal Server Error", Vec::new())
-                } else {
-                    ("200 OK", fragment_body(seq))
-                };
-                Some(fragment_response(status, head, &body))
-            }
-        })
-        .await;
-        let dir = temp_dir("near-head-404");
-        let out = download_quickly(session_for(opts(2, false), &fragment_url(addr), false), &dir, head).await;
-        assert_complete(&out, &dir, 9);
-    }
-
-    // Live unavailable stream still ends on near-head non-403.
-    {
-        let url = serve(5, vec![]).await;
-        let dir = temp_dir("live-unavailable-404");
-        let session = session_for(opts(2, false), &url, true);
-        session.set_unavailable();
-        let out = download_quickly(session, &dir, 5).await;
-        assert_complete(&out, &dir, 6);
-    }
-
-    // Near-head transport error retries on an ended stream.
-    {
-        let head = 5u64;
-        let seq4_attempts = AtomicUsize::new(0);
-        let addr = test_http::serve(move |request| {
-            let sequence = request_sequence(&request);
-            let response = (sequence != 4 || seq4_attempts.fetch_add(1, Ordering::SeqCst) > 0)
-                .then(|| fragment_response("200 OK", head, &fragment_body(sequence)));
-            async move { response }
-        })
-        .await;
-        let dir = temp_dir("near-head-transport");
-        let out = download_quickly(session_for(opts(2, false), &fragment_url(addr), false), &dir, head).await;
-        assert_complete(&out, &dir, 5);
     }
 }

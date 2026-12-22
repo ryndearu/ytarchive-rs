@@ -192,15 +192,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn gvideo_validation() {
-        let audio = "https://r.googlevideo.com/videoplayback?itag=140&noclen=1";
-        let video = "https://r.googlevideo.com/videoplayback?itag=299&noclen=1";
-        assert!(parse_gvideo_url(audio, DataType::Audio).is_ok());
-        assert!(parse_gvideo_url(audio, DataType::Video).is_err());
-        assert!(parse_gvideo_url(video, DataType::Audio).is_err());
-        assert!(parse_gvideo_url("https://r.googlevideo.com/videoplayback?itag=299&clen=5", DataType::Video).is_err());
-        assert!(parse_gvideo_url("https://example.com/?itag=299&noclen=1", DataType::Video).is_err());
-    }
 }

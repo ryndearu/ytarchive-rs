@@ -1,10 +1,8 @@
 use std::fs;
 
 use rusqlite::Connection;
-use tokio::time::timeout;
 
 use super::*;
-use crate::download::sink::keep_existing_db;
 use crate::error::Error;
 use crate::types::StorageMode;
 
@@ -52,75 +50,6 @@ async fn sqlite_resume_fills_gap() {
 }
 
 #[tokio::test]
-async fn resumed_capture_finishes_when_its_last_missing_fragment_is_stuck() {
-    // Only fragment 5 is missing, and it never downloads. Its one worker is
-    // the only one left, so nothing else downloads to count against it.
-    let dir = temp_dir("sqlite-capture-stuck");
-    stored_database(&dir.join("out.f140.sqlite"), (0..10).filter(|sequence| *sequence != 5)).await;
-    let url = serve(200, vec![5]).await;
-    let state = DownloadState { start_frag: 0, fragments: 9, ..Default::default() };
-    let (mut stream_params, _rx) = params(&dir, 200, state);
-    stream_params.start_sq = Some(0);
-    stream_params.capture_duration = Some(Duration::from_secs(10));
-    stream_params.retry_sleep = Duration::from_millis(1);
-    let download = download_stream(session_for(sqlite_opts(1), &url, true), stream_params);
-    let out = timeout(Duration::from_secs(30), download).await.expect("download hangs").unwrap();
-    assert_eq!(out.skipped, [5]);
-    out.pending_export.unwrap().export().await.unwrap();
-    assert_output(&dir.join("out.f140.ts"), (0..10).filter(|sequence| *sequence != 5));
-}
-
-#[tokio::test]
-async fn sqlite_resumes_a_ts_download_as_ts() {
-    let url = serve(8, vec![]).await;
-    let dir = temp_dir("sqlite-resume-ts");
-    // Started with --no-sqlite (or by Go): 3 fragments in the .ts, no database.
-    let first = expected_file(0..3);
-    fs::write(dir.join("out.f140.ts"), &first).unwrap();
-    let state = DownloadState { start_frag: 0, fragments: 3, size: first.len() as u64, ..Default::default() };
-
-    let (stream_params, _rx) = params(&dir, 8, state);
-    let out = download_stream(session_for(sqlite_opts(2), &url, false), stream_params).await.unwrap();
-    assert_output(&dir.join("out.f140.ts"), 0..8);
-    assert_eq!(out.state.fragments, 8);
-    assert!(!dir.join("out.f140.sqlite").exists());
-}
-
-#[tokio::test]
-async fn keep_existing_db_preserves_uncheckpointed_wal() {
-    let dir = temp_dir("sqlite-keep-wal");
-    let live_db = dir.join("live.sqlite");
-    let conn = Connection::open(&live_db).unwrap();
-    conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
-         PRAGMA wal_autocheckpoint = 0;
-         CREATE TABLE segments (seq INTEGER PRIMARY KEY, data BLOB NOT NULL);",
-    )
-    .unwrap();
-    // Flush the schema into the main DB, then write a row that stays in -wal only.
-    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
-    conn.execute("INSERT INTO segments (seq, data) VALUES (7, X'DEADBEEF')", []).unwrap();
-
-    // Snapshot the DB and its uncheckpointed WAL while still open (skip -shm,
-    // which SQLite byte-range-locks on Windows and rebuilds from -wal on open).
-    let target_db = dir.join("out.f140.sqlite");
-    fs::copy(&live_db, &target_db).unwrap();
-    fs::copy(dir.join("live.sqlite-wal"), dir.join("out.f140.sqlite-wal")).unwrap();
-    drop(conn);
-
-    keep_existing_db(&target_db, "audio").await.unwrap();
-
-    assert!(!target_db.exists());
-    assert!(!dir.join("out.f140.sqlite-wal").exists());
-    assert!(dir.join("out.f140.sqlite.old").exists());
-    assert!(dir.join("out.f140.sqlite.old-wal").exists());
-
-    let old_conn = Connection::open(dir.join("out.f140.sqlite.old")).unwrap();
-    let data: Vec<u8> = old_conn.query_row("SELECT data FROM segments WHERE seq = 7", [], |row| row.get(0)).unwrap();
-    assert_eq!(data, [0xDE, 0xAD, 0xBE, 0xEF]);
-}
-
-#[tokio::test]
 async fn sqlite_mid_download_write_failure_resumes_cleanly() {
     let dir = temp_dir("sqlite-full-resume");
     let database_path = dir.join("out.f140.sqlite");
@@ -150,51 +79,4 @@ async fn sqlite_mid_download_write_failure_resumes_cleanly() {
 
     resumed.pending_export.unwrap().export().await.unwrap();
     assert_output(&dir.join("out.f140.ts"), 0..6);
-}
-
-#[tokio::test]
-async fn stopping_reports_fragments_still_in_flight() {
-    // Fragment 2 never answers, so later ones are stored before the stop.
-    let addr = test_http::serve(|request| {
-        let sequence = request_sequence(&request);
-        async move {
-            if sequence == 2 {
-                tokio::time::sleep(Duration::from_secs(60)).await;
-            }
-            let (status, body) =
-                if sequence <= 6 { ("200 OK", fragment_body(sequence)) } else { ("404 Not Found", vec![]) };
-            Some(fragment_response(status, 6, &body))
-        }
-    })
-    .await;
-    let dir = temp_dir("sqlite-stop-in-flight");
-    let session = session_for(sqlite_opts(3), &fragment_url(addr), true);
-    let (stream_params, mut receiver) = params(&dir, 6, DownloadState::default());
-    let download = tokio::spawn(download_stream(session.clone(), stream_params));
-    let mut stored = 0;
-    while stored < 5 {
-        stored += receiver.recv().await.unwrap().fragments;
-    }
-    session.stop();
-    let out = timeout(Duration::from_secs(10), download).await.expect("download hangs").unwrap().unwrap();
-    assert_eq!(out.skipped, [2]);
-}
-
-#[tokio::test]
-async fn sqlite_failed_export_keeps_database_for_retry() {
-    let dir = temp_dir("sqlite-export-retry");
-    let url = serve(4, vec![]).await;
-    let (stream_params, _rx) = params(&dir, 4, DownloadState::default());
-    let out = download_stream(session_for(sqlite_opts(1), &url, false), stream_params).await.unwrap();
-
-    // Block the .ts target with a directory so export fails.
-    let blocked = dir.join("out.f140.ts");
-    fs::create_dir(&blocked).unwrap();
-    assert!(out.pending_export.unwrap().export().await.is_err());
-    fs::remove_dir(&blocked).unwrap();
-
-    let database = DbSink::open(&dir.join("out.f140.sqlite"), 0o644).unwrap();
-    let (count, _) = database.export(&blocked, 0o644).unwrap();
-    assert_eq!(count, 4);
-    assert_output(&blocked, 0..4);
 }

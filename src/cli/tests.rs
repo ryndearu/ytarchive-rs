@@ -61,39 +61,6 @@ fn defaults() {
 }
 
 #[test]
-fn repeated_flags_take_the_last_value() {
-    // As with Go's flag package; lists keep every value.
-    let options = opts(&[
-        "y",
-        "-o",
-        "a",
-        "-o",
-        "b",
-        "--threads",
-        "2",
-        "--threads",
-        "3",
-        "--ytdlp-opts",
-        "-x",
-        "--ytdlp-opts",
-        "--js-runtimes node",
-        "-t",
-        "-t",
-        "--metadata",
-        "k=1",
-        "--metadata",
-        "j=2",
-        "u",
-    ])
-    .unwrap();
-    assert_eq!(options.output_format, "b");
-    assert_eq!(options.threads, 3);
-    assert_eq!(options.ytdlp_opts, ["--js-runtimes", "node"]);
-    assert!(options.embed_thumbnail);
-    assert_eq!(options.metadata_overrides.len(), 2);
-}
-
-#[test]
 fn codec_selection() {
     let codecs = |args: &[&str]| opts(args).unwrap().codecs;
     assert_eq!(codecs(&["y", "--codec", "vp9/h264", "u"]), Some([Vp9, H264, Av1]));

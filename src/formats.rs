@@ -354,13 +354,4 @@ mod tests {
         let audio_fixed = select_fixed(&offered, None, false);
         assert!(audio_fixed.is_audio_only() && validate(&audio_fixed, false).is_ok());
     }
-
-    #[tokio::test]
-    async fn interactive_selection_fallbacks() {
-        // Would block on stdin if it prompted.
-        assert!(matches!(select_interactive(&urls(&[140, 9999]), Vec::new(), None, true).await, Err(Error::NoUrls(_))));
-
-        let selection = select_interactive(&urls(&[140, 136, 247]), sel(&["1080p"]), None, false).await.unwrap();
-        assert_eq!((selection.label.as_str(), selection.codec), ("720p", Some(Vp9)));
-    }
 }

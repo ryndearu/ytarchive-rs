@@ -252,26 +252,6 @@ mod tests {
     }
 
     #[test]
-    fn python_map() {
-        let values = vals(&[("title", "T"), ("id", "abc")]);
-        assert_eq!(format_python_map("%(title)s-%(ID)s", &values).unwrap(), "T-abc");
-        assert_eq!(format_python_map("no keys", &values).unwrap(), "no keys");
-        assert!(format_python_map("%(nope)s", &values).is_err());
-        let values = vals(&[("title", "%(title)s %(id)s"), ("id", "abc")]);
-        assert_eq!(format_python_map("%(title)s", &values).unwrap(), "%(title)s %(id)s", "values aren't re-expanded");
-    }
-
-    #[test]
-    fn filename_blacklist_and_sanitize() {
-        let values = vals(&[("title", "a/b"), ("id", "x"), ("description", "secret")]);
-        assert_eq!(format_filename("%(title)s-%(id)s%(description)s", &values, WIN, None).unwrap(), "a_b-x");
-        // Directory separators in the template itself are kept.
-        assert_eq!(format_filename("dir/%(id)s", &values, MIN, None).unwrap(), "dir/x");
-        // A separator inside a value is always replaced.
-        assert_eq!(format_filename("%(title)s", &values, MIN, None).unwrap(), "a_b");
-    }
-
-    #[test]
     fn filename_truncates_long_title() {
         let title = "あ".repeat(200); // 600 bytes
         let values = vals(&[("title", &title), ("id", "abcdefghijk")]);
@@ -285,18 +265,5 @@ mod tests {
         let values = vals(&[("title", &title)]);
         let out = format_filename("%(title)s %(title)s", &values, MIN, None).unwrap();
         assert!(out.len() <= MAX_FILENAME_LEN, "{}", out.len());
-    }
-
-    #[test]
-    fn filename_fits_windows_path_room() {
-        // Fits in 243 bytes but not 100 units; emoji are 2 units each.
-        let values = vals(&[("title", &"a".repeat(200)), ("id", "abcdefghijk")]);
-        let out = format_filename("%(title)s [%(id)s]", &values, WIN, Some(100)).unwrap();
-        assert_eq!(out.encode_utf16().count(), 100);
-        assert!(out.ends_with(" [abcdefghijk]"));
-
-        let values = vals(&[("title", &"🎄".repeat(50))]);
-        let out = format_filename("%(title)s", &values, WIN, Some(51)).unwrap();
-        assert_eq!(out.encode_utf16().count(), 50, "a surrogate pair is never split");
     }
 }

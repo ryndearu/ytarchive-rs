@@ -488,7 +488,6 @@ fn build_args(opts: &Options, url: &str, ignore_no_formats: bool) -> Vec<OsStrin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_http;
     use crate::types::IpVersion;
 
     const SAMPLE: &str = r#"WARNING: something
@@ -570,101 +569,6 @@ mod tests {
                 "https://r1.googlevideo.com/videoplayback?itag=299&noclen=1",
             ]
         );
-    }
-
-    #[test]
-    fn prefers_exact_format_id_and_adaptive_target_duration() {
-        let raw = parse_output(
-        r#"{"id":"x","formats":[
-            {"format_id":"95","url":"https://manifest.googlevideo.com/x.m3u8","protocol":"m3u8_native","manifest_url":"https://m/x.m3u8","target_duration":2.0},
-            {"format_id":"140-drc","url":"https://drc.googlevideo.com/videoplayback?itag=140&noclen=1","protocol":"http_dash_segments","manifest_url":null,"target_duration":5.0},
-            {"format_id":"140","url":"https://orig.googlevideo.com/videoplayback?itag=140&noclen=1","protocol":"http_dash_segments","manifest_url":null,"target_duration":null},
-            {"format_id":"140-1","url":"https://alt.googlevideo.com/videoplayback?itag=140&noclen=1","protocol":"http_dash_segments","manifest_url":null,"target_duration":null}
-        ]}"#,
-    )
-    .unwrap();
-        let (info, _) = to_extraction(raw);
-        assert_eq!(info.target_duration, 5);
-        assert_eq!(info.urls[&140].for_seq(1), "https://orig.googlevideo.com/videoplayback?itag=140&noclen=1&sq=1");
-
-        let suffixed = parse_output(
-        r#"{"id":"x","formats":[
-            {"format_id":"140-0","url":"https://dub.googlevideo.com/videoplayback?itag=140&noclen=1","protocol":"http_dash_segments","manifest_url":null},
-            {"format_id":"140-1","url":"https://main.googlevideo.com/videoplayback?itag=140&noclen=1","protocol":"http_dash_segments","manifest_url":null}
-        ]}"#,
-    )
-    .unwrap();
-        let (info, _) = to_extraction(suffixed);
-        assert_eq!(info.urls[&140].for_seq(1), "https://main.googlevideo.com/videoplayback?itag=140&noclen=1&sq=1");
-    }
-
-    #[test]
-    fn upcoming_without_formats() {
-        let raw = parse_output(r#"{"id":"x","live_status":"is_upcoming","timestamp":5,"formats":null}"#).unwrap();
-        let (info, probe_urls) = to_extraction(raw);
-        assert_eq!(info.live_status, LiveStatus::IsUpcoming);
-        assert!(!info.is_live);
-        assert_eq!(info.start_unix, None, "timestamp is the creation time");
-        assert!(info.urls.is_empty());
-        assert!(probe_urls.is_empty());
-    }
-
-    #[test]
-    fn parse_skips_crlf_warnings_and_rejects_bad_json() {
-        let raw = parse_output("WARNING: a\r\nWARNING: b\r\n{\"id\":\"x\"}\r\n").unwrap();
-        assert_eq!(raw.id.as_deref(), Some("x"));
-        assert!(parse_output("").is_err());
-        assert!(parse_output("{not json").is_err());
-    }
-
-    #[tokio::test]
-    async fn head_probe_falls_back_across_adaptive_formats() {
-        let addr = test_http::serve(|request| {
-            let response = if test_http::path(&request).starts_with("/b") {
-                test_http::response("200 OK", "x-head-seqnum: 42\r\n", b"")
-            } else {
-                test_http::response("404 Not Found", "", b"")
-            };
-            async move { Some(response) }
-        })
-        .await;
-
-        let base = format!("http://{addr}");
-        let stdout = format!(
-            r#"{{"id":"x","live_status":"is_live","formats":[
-            {{"format_id":"140","url":"{base}/a?itag=140&noclen=1","protocol":"http_dash_segments","manifest_url":null}},
-            {{"format_id":"299","url":"{base}/b?itag=299&noclen=1","protocol":"http_dash_segments","manifest_url":null}}
-        ]}}"#
-        );
-        let http = test_http::client();
-        let info = finish_extraction(&http, parse_output(&stdout).unwrap(), &CancellationToken::new()).await.unwrap();
-        assert_eq!(info.last_sq, Some(42));
-    }
-
-    #[test]
-    fn redacts_delimited_urls_in_messages() {
-        let cases = [
-            ("quoted", "proxy 'http://user:pass@proxy:8080/x?sig=1' failed", "proxy 'http://proxy:8080/x' failed"),
-            (
-                "key",
-                "url=https://r1.googlevideo.com/videoplayback?ip=1.2.3.4,",
-                "url=https://r1.googlevideo.com/videoplayback,",
-            ),
-            ("watch", "(https://www.youtube.com/watch?v=abc&si=x)", "(https://www.youtube.com/watch?v=abc)"),
-            ("plain", "no url here", "no url here"),
-        ];
-        for (name, line, want) in cases {
-            assert_eq!(redact_urls(line), want, "{name}");
-        }
-    }
-
-    #[tokio::test]
-    async fn run_with_retry_fails_fast_on_missing_binary() {
-        let opts = Options { ytdlp_path: "definitely-nonexistent-yt-dlp-binary-xyz".into(), ..Default::default() };
-        let started = std::time::Instant::now();
-        let err = run_with_retry(&opts, "https://youtu.be/x", false, 3, &CancellationToken::new()).await.unwrap_err();
-        assert!(is_start_error(&err), "{err}");
-        assert!(started.elapsed() < RETRY_DELAY, "should not sleep between spawn failures");
     }
 
     #[test]

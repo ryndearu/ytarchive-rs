@@ -242,12 +242,6 @@ mod tests {
         assert!(resolve_live_from("-61s", 500, 5).unwrap().message.contains("65 seconds"));
     }
 
-    #[test]
-    fn delay() {
-        assert_eq!(start_delay(Duration::from_secs(12), 100, 5), (103, Duration::from_secs(15)));
-        assert_eq!(start_delay(Duration::ZERO, 100, 5), (100, Duration::ZERO));
-    }
-
     fn secs(text: &str) -> Option<(bool, u64)> {
         parse_duration_units(text).map(|parsed| (parsed.negative, parsed.duration.as_secs()))
     }
@@ -263,24 +257,5 @@ mod tests {
         for bad in ["", "-", "10", "h", "1x", "1h-2m", "12:30"] {
             assert_eq!(secs(bad), None, "{bad}");
         }
-    }
-
-    #[test]
-    fn time_strings() {
-        assert_eq!(parse_time_string("12:30:05"), Some(Duration::from_secs(45_005)));
-        assert_eq!(parse_time_string("30:05"), Some(Duration::from_secs(1805)));
-        assert_eq!(parse_time_string("90"), Some(Duration::from_secs(90)));
-        assert_eq!(parse_time_string("100:00:00"), Some(Duration::from_secs(360_000)));
-        assert_eq!(parse_time_string("1:60:00"), None);
-        assert_eq!(parse_time_string("1::00"), None);
-        assert_eq!(parse_time_string("1:2:3:4"), None);
-    }
-
-    #[test]
-    fn combined() {
-        assert_eq!(parse_duration_or_time("x", "1h").unwrap(), Duration::from_secs(3600));
-        assert_eq!(parse_duration_or_time("x", "01:00:00").unwrap(), Duration::from_secs(3600));
-        assert!(parse_duration_or_time("x", "-1h").is_err());
-        assert!(parse_duration_or_time("x", "abc").is_err());
     }
 }

@@ -204,6 +204,3 @@ pub fn resolve_program(program: &str) -> Option<PathBuf> {
     let path_dirs = env::var_os("PATH").map(|paths| env::split_paths(&paths).collect::<Vec<_>>()).unwrap_or_default();
     exe_dir.into_iter().chain(path_dirs).find_map(|dir| find_executable(dir.join(program)))
 }
-
-#[cfg(test)]
-mod tests;

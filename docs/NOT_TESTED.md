@@ -5,7 +5,7 @@
 - **A stream that ends mid-download** when YouTube itself ends it.
 - **A real stream that YouTube serves for less than 7 days** (fake server only): the recording starts at the oldest fragment still served.
 - **Retry exhaustion on a real stream** (fake server only): a live stream resets the count, and an ended one starts no download.
-- **Near-head transport error retries on a real ended stream** (fake server only).
+- **A dropped connection on the last fragments of an ended stream:** they're tried again.
 - **`--recover-private` on a real stream going private** (fake server only).
 - **`--sqlite` on a hard disk or network share**: on NVMe limited to 5 MB/s, one insert paused up to about 3.4 s.
 - **Sleep/suspend during waits:** scheduled streams, `-r`, `--monitor-channel`, `--start-delay`, `--recover-private` rounds, and the 15-second extraction cooldown.

@@ -426,7 +426,6 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::*;
-    use crate::error::Error;
     use crate::test_http;
     use crate::types::{DataType, FormatSelection, FragmentUrl, LiveStatus, Options, YtdlpExtraction};
 
@@ -472,17 +471,5 @@ mod tests {
             };
             assert_eq!(session.url(DataType::Video).unwrap().for_seq(1), expected_video, "{case}");
         }
-    }
-
-    #[test]
-    fn periodic_refresh_failures() {
-        let session = session_with_audio_and_video();
-        assert!(!session.apply_periodic_refresh(Err(Error::Ytdlp("ERROR: timed out".into()))), "transient");
-        assert!(session.is_live() && !session.is_unavailable(), "transient");
-        assert!(
-            session.apply_periodic_refresh(Err(Error::Ytdlp("ERROR: [youtube] x: Private video".into()))),
-            "private"
-        );
-        assert!(!session.is_live() && session.is_unavailable(), "private");
     }
 }

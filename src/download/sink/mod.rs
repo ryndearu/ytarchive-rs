@@ -7,17 +7,12 @@ use std::io;
 use std::mem;
 use std::path::{Path, PathBuf};
 
-#[cfg(test)]
-use bytes::Bytes;
-
 pub use ts::{TsSink, concat_ranges, fragment_bytes, remove_frag_file, remove_frag_files, write_for_concat};
 
 use super::db_sink::{DbSink, MetaUpdate, db_path};
 use crate::error::Result;
 use crate::log::spawn_blocking;
 use crate::types::{DownloadState, Fragment};
-#[cfg(test)]
-use crate::types::{FragData, FragmentMime};
 use crate::util::{remove_file_with_retry, rename_with_retry, rename_with_retry_async};
 use crate::{log_debug, log_info, log_warn};
 
@@ -287,19 +282,6 @@ impl fmt::Debug for PendingExport {
 impl PendingExport {
     pub fn out(&self) -> &Path {
         &self.out
-    }
-
-    #[cfg(test)]
-    pub async fn for_test(database_path: &Path, out: PathBuf) -> Self {
-        let mut database = DbSink::open(database_path, 0o644).unwrap();
-        let frag = Fragment {
-            seq: 0,
-            x_head_seqnum: None,
-            data: FragData::Memory(Bytes::from_static(b"frag")),
-            mime_type: FragmentMime::VideoWebm,
-        };
-        database.push(0, Some(frag)).await.unwrap();
-        Self { database, out, name: "audio".into(), mode: 0o644 }
     }
 
     pub async fn export(self) -> Result<()> {

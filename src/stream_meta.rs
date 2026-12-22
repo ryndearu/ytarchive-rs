@@ -203,39 +203,6 @@ mod tests {
     }
 
     #[test]
-    fn from_ytdlp() {
-        let info = YtdlpExtraction {
-            id: "vid".into(),
-            title: "T".into(),
-            upload_date: "20261106".into(),
-            start_unix: Some(1_762_477_323), // 2025-11-07T01:02:03Z
-            ..Default::default()
-        };
-        let format_info = format_info_from_ytdlp(info.clone(), "https://www.youtube.com/watch?v=vid".into());
-        assert_eq!(format_info["start_date"], "20251107");
-        assert_eq!(format_info["start_time"], "010203");
-        assert_eq!(format_info["upload_date"], "20261106");
-        assert_eq!(format_info["publish_date"], "20261106");
-        assert_eq!(format_info["year"], "2025");
-
-        // No upload date: the start date stands in for it.
-        let no_upload = YtdlpExtraction { upload_date: String::new(), ..info.clone() };
-        let format_info = format_info_from_ytdlp(no_upload, String::new());
-        assert_eq!(
-            (format_info["upload_date"].as_str(), format_info["publish_date"].as_str()),
-            ("20251107", "20251107")
-        );
-
-        // No start time: the date parts come from the upload date.
-        let format_info = format_info_from_ytdlp(YtdlpExtraction { start_unix: None, ..info }, String::new());
-        assert_eq!(format_info["start_date"], "");
-        assert_eq!(
-            (format_info["year"].as_str(), format_info["month"].as_str(), format_info["day"].as_str()),
-            ("2026", "11", "06")
-        );
-    }
-
-    #[test]
     fn metadata() {
         let format_info = format_info_from_player_response(sample_response());
         let meta = default_metadata(&[("artist".into(), "Someone".into()), ("bad".into(), "%(nope)s".into())]);

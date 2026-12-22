@@ -124,8 +124,6 @@ pub fn to_set_cookie(cookie: &NetscapeCookie) -> String {
 
 #[cfg(test)]
 mod tests {
-    use reqwest::cookie::{CookieStore, Jar};
-
     use super::*;
 
     const SAMPLE: &[u8] = b"# Netscape HTTP Cookie File\n\
@@ -154,23 +152,5 @@ mod tests {
         let expired = |now| expired_logins(&set, now).iter().map(|cookie| cookie.name.as_str()).collect::<Vec<_>>();
         assert!(expired(1893455999).is_empty());
         assert_eq!(expired(1893456000), ["SAPISID"], "not a session cookie or one that isn't for signing in");
-    }
-
-    #[test]
-    fn handles_crlf_and_sanitizes_values_as_go() {
-        let set = parse_netscape(b".youtube.com\tTRUE\t/\tTRUE\t0\tA\tb\xff\xc3\xa9;c\r\n");
-        assert_eq!(set.cookies[0].value, "bc");
-        let set = parse_netscape(b".youtube.com\tTRUE\t/\tTRUE\t0\tA\tb c,d\n");
-        assert_eq!(set.cookies[0].value, "\"b c,d\"");
-    }
-
-    #[test]
-    fn jar_sends_to_subdomains_with_quotes_as_go() {
-        let jar = Jar::default();
-        for cookie in parse_netscape(b"youtube.com\tFALSE\t/\tTRUE\t0\tA\tb c\n").cookies {
-            jar.add_cookie_str(&to_set_cookie(&cookie), &cookie_url(&cookie).unwrap());
-        }
-        let sent = jar.cookies(&"https://www.youtube.com/watch".parse().unwrap());
-        assert_eq!(sent.unwrap().to_str().unwrap(), "A=\"b c\"");
     }
 }

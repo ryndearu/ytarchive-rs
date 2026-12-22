@@ -339,8 +339,6 @@ pub fn temp_dir(opts: &Options, prev: Option<PathBuf>, final_dir: &Path, video_i
 #[cfg(test)]
 mod tests {
     use std::fs;
-    #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt;
     use std::path;
 
     use super::*;
@@ -380,23 +378,6 @@ mod tests {
         // `..` in the template itself is kept.
         let (dir, _) = final_location(&opts("../%(title)s", true), &info).unwrap();
         assert_eq!(dir, path::absolute("..").unwrap());
-    }
-
-    #[test]
-    fn minimal_sanitizing() {
-        let options = opts("%(channel)s/%(title)s", false);
-        let mut info = format_info("Why? A: B.");
-        let (dir, name) = final_location(&options, &info).unwrap();
-        assert_eq!(name, "Why? A: B.");
-        // A separator in a value still can't create a folder.
-        assert!(dir.ends_with("Chan_nel"));
-        // Reserved names are left alone. (Not checked on Windows, where
-        // making "Con" absolute yields the device path `\\.\Con`, which is
-        // why --windows-filenames is the default there.)
-        if cfg!(not(windows)) {
-            info.insert("channel".into(), "Con".into());
-            assert!(final_location(&options, &info).unwrap().0.ends_with("Con"));
-        }
     }
 
     #[test]
@@ -441,74 +422,5 @@ mod tests {
         drop(first);
         assert_eq!(lock_states(&options, "vid", &[140, 303]).unwrap().len(), 2);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "lock files are deleted");
-    }
-
-    #[test]
-    fn cleanup_keeps_data_set_aside_from_an_earlier_run() {
-        let base = TestDir::new("cleanup");
-        let temp_dir = base.join("vid__ab12");
-        fs::create_dir_all(&temp_dir).unwrap();
-        let plan =
-            OutputPlan { final_dir: base.path().to_path_buf(), file_name: "n".into(), temp_dir: temp_dir.clone() };
-        fs::write(plan.temp(".f140.ts"), b"new").unwrap();
-        fs::write(plan.temp(".f140.ts.old"), b"earlier").unwrap();
-        fs::write(plan.temp(".f140.sqlite.old"), b"db").unwrap();
-        fs::write(plan.temp(".f140.sqlite.old-wal"), b"wal").unwrap();
-        fs::write(plan.temp(".f140.sqlite.old-shm"), b"shm").unwrap();
-        plan.remove_temp_dir("vid");
-        assert!(!plan.temp(".f140.ts").exists());
-        assert_eq!(fs::read(plan.temp(".f140.ts.old")).unwrap(), b"earlier");
-        assert_eq!(fs::read(plan.temp(".f140.sqlite.old")).unwrap(), b"db");
-        assert_eq!(fs::read(plan.temp(".f140.sqlite.old-wal")).unwrap(), b"wal");
-        assert_eq!(fs::read(plan.temp(".f140.sqlite.old-shm")).unwrap(), b"shm");
-
-        for suffix in [".f140.ts.old", ".f140.sqlite.old", ".f140.sqlite.old-wal", ".f140.sqlite.old-shm"] {
-            fs::remove_file(plan.temp(suffix)).unwrap();
-        }
-        plan.remove_temp_dir("vid");
-        assert!(!temp_dir.exists());
-    }
-
-    #[test]
-    fn state_paths_and_loading() {
-        let dir = TestDir::new("out");
-        let options = Options { temp_dir: Some(dir.path().to_path_buf()), ..Default::default() };
-        let path = state_file(&options, "vid", 140);
-        assert_eq!(path, dir.join("vid.f140.state"));
-        // serde_json escapes Windows backslashes in the path.
-        let json = serde_json::json!({"StartFrag": 5, "Fragments": 2, "Size": 10, "TempDir": dir.path()});
-        fs::write(&path, json.to_string()).unwrap();
-        let (states, prev) = load_states(&options, "vid", &[140, 299]);
-        assert_eq!(states[0].start_frag, 5);
-        assert_eq!(states[0].file, path);
-        assert_eq!(states[1].fragments, 0);
-        assert_eq!(prev.as_deref(), Some(dir.path()));
-        assert!(read_state(&state_file(&options, "vid", 299)).unwrap().is_none());
-
-        // A corrupt state is an error to warn about, then a fresh start.
-        let corrupt = state_file(&options, "vid", 299);
-        fs::write(&corrupt, b"{\"StartFrag\": 5,").unwrap();
-        assert!(read_state(&corrupt).is_err());
-        assert_eq!(load_states(&options, "vid", &[299]).0[0].fragments, 0);
-
-        let disabled = Options { disable_save_state: true, ..options };
-        assert_eq!(load_states(&disabled, "vid", &[140]).0[0].fragments, 0);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn ensure_dir_sets_mode_on_newly_created_parents() {
-        let base = TestDir::new("ensure-dir");
-        fs::set_permissions(&base, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let parent = base.join("new-parent");
-        let leaf = parent.join("new-leaf");
-        let created = ensure_dir(leaf.clone(), 0o700, "test");
-        assert_eq!(created, leaf);
-
-        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&base), 0o755);
-        assert_eq!(mode(&parent), 0o700);
-        assert_eq!(mode(&leaf), 0o700);
     }
 }

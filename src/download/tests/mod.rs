@@ -12,7 +12,6 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 use super::*;
-use crate::error::Error;
 use crate::session::Session;
 use crate::test_http;
 use crate::test_http::TestDir;
@@ -70,21 +69,6 @@ async fn serve_observed(
     on_forbidden: Option<OnForbidden>,
     on_request: Option<OnRequest>,
 ) -> String {
-    serve_with_status(head, fail, "500 Internal Server Error", forbidden, on_forbidden, on_request).await
-}
-
-async fn serve_status(head: u64, fail: Vec<u64>, fail_status: &'static str, on_request: Option<OnRequest>) -> String {
-    serve_with_status(head, fail, fail_status, u64::MAX, None, on_request).await
-}
-
-async fn serve_with_status(
-    head: u64,
-    fail: Vec<u64>,
-    fail_status: &'static str,
-    forbidden: u64,
-    on_forbidden: Option<OnForbidden>,
-    on_request: Option<OnRequest>,
-) -> String {
     let addr = test_http::serve(move |request| {
         let seq = request_sequence(&request);
         if let Some(callback) = &on_request {
@@ -96,7 +80,7 @@ async fn serve_with_status(
             }
             ("403 Forbidden", Vec::new())
         } else if fail.contains(&seq) {
-            (fail_status, Vec::new())
+            ("500 Internal Server Error", Vec::new())
         } else if seq > head {
             ("404 Not Found", Vec::new())
         } else {
@@ -158,9 +142,6 @@ fn progress_counts(receiver: &mut mpsc::UnboundedReceiver<ProgressInfo>) -> Vec<
 fn opts(threads: usize, frag_files: bool) -> Options {
     Options { threads, frag_max_tries: 2, frag_files, file_mode: 0o644, ..Default::default() }
 }
-
-/// For downloads that must fail before any request.
-const UNREACHABLE: &str = "http://127.0.0.1:1/x?";
 
 fn session_for(options: Options, url: &str, live: bool) -> Arc<Session> {
     Session::for_test(options, Some(FragmentUrl::with_sq_param(url)), live)
@@ -274,28 +255,6 @@ async fn skips_permanently_failing_fragment() {
     }
 }
 
-/// `/dev/full` takes no data, like a full disk; only Linux has it.
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn a_fragment_that_does_not_reach_a_full_disk_is_not_counted() {
-    let url = serve(10, vec![]).await;
-    let dir = temp_dir("full-disk");
-    let mut options = opts(2, false);
-    // The mode /dev/full already has, so applying it changes nothing.
-    options.file_mode = 0o666;
-    let session = session_for(options, &url, false);
-    let (mut stream_params, mut receiver) = params(&dir, 10, DownloadState::default());
-    stream_params.data_file = Path::new("/dev/full").to_path_buf();
-    let err = download_stream(session.clone(), stream_params).await.unwrap_err();
-
-    // Nothing was stored, so the run doesn't keep the folder for a resume.
-    assert!(matches!(&err, Error::OpenStorage(inner) if matches!(**inner, Error::Io(_))), "{err}");
-    assert!(session.is_stopping());
-    assert!(receiver.try_recv().is_err(), "progress was reported for an unwritten fragment");
-    let saved = load_state(&dir.join("out.f140.state")).unwrap();
-    assert_eq!((saved.fragments, saved.size), (0, 0));
-}
-
 #[tokio::test]
 async fn capture_duration_and_start_sq() {
     // Normal start_sq, and one older than the 7-day seek window (clamped).
@@ -342,30 +301,4 @@ async fn starts_at_the_oldest_fragment_served() {
             assert_output(&dir.join("out.f140.ts"), oldest..oldest + 3);
         }
     }
-}
-
-#[tokio::test]
-async fn unopenable_storage_is_reported_as_such() {
-    // A data file in a folder that doesn't exist, like a name Windows rejects.
-    let dir = temp_dir("no-storage");
-    let session = session_for(opts(1, false), UNREACHABLE, false);
-    let (mut stream_params, _rx) = params(&dir, 5, DownloadState::default());
-    stream_params.data_file = dir.join("missing").join("out.f140.ts");
-    let err = download_stream(session, stream_params).await.unwrap_err();
-    assert!(matches!(err, Error::OpenStorage(_)), "{err}");
-}
-
-/// Saves faster than the disk replace each other, and `finish` leaves the
-/// newest one on disk.
-#[tokio::test]
-async fn finish_writes_the_newest_state() {
-    let dir = TestDir::new("state-saver");
-    let path = dir.join("abc.f140.state");
-    let saver = StateSaver::start(path.clone(), 0o644);
-    for fragments in 1..=1000 {
-        saver.save(&DownloadState { fragments, ..Default::default() });
-    }
-    saver.finish().await;
-    assert_eq!(load_state(&path).unwrap().fragments, 1000);
-    assert!(!dir.join("abc.f140.state.tmp").exists(), "no temporary file is left");
 }

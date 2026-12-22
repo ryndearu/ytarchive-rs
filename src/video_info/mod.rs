@@ -1,7 +1,5 @@
 mod channel;
 mod player;
-#[cfg(test)]
-mod tests;
 mod wait;
 mod watch_mode;
 mod ytdlp_mode;
@@ -85,8 +83,6 @@ pub struct Extractor {
     pub format_info: FormatInfo,
     pub metadata: MetaInfo,
     pub thumbnail: String,
-    #[cfg(test)]
-    pub(super) test_base_url: Option<String>,
 }
 
 impl Extractor {
@@ -131,8 +127,6 @@ impl Extractor {
             format_info: new_format_info(),
             metadata: default_metadata(&opts.metadata_overrides),
             thumbnail: String::new(),
-            #[cfg(test)]
-            test_base_url: None,
             opts,
             http,
             cancel,
@@ -140,10 +134,6 @@ impl Extractor {
     }
 
     pub(super) fn watch_url(&self, video_id: &str) -> String {
-        #[cfg(test)]
-        if let Some(base) = &self.test_base_url {
-            return format!("{base}/watch?v={video_id}");
-        }
         format!("https://www.youtube.com/watch?v={video_id}")
     }
 

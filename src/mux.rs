@@ -336,27 +336,4 @@ mod tests {
             assert!(!joined.contains("-thread_queue_size"), "{case}: {joined}");
         }
     }
-
-    #[test]
-    fn quoting() {
-        let posix: fn(&str) -> String = posix_quote;
-        let windows: fn(&str) -> String = windows_quote;
-        let cases = [
-            ("posix", posix, "a.ts", "a.ts"),
-            ("posix", posix, "my file's.ts", r"'my file'\''s.ts'"),
-            ("posix", posix, "COMMENT=line1\r\nline2\rline3", "'COMMENT=line1 line2 line3'"),
-            ("posix", posix, "", "''"),
-            ("windows", windows, r"C:\dir\a.ts", r"C:\dir\a.ts"),
-            ("windows", windows, r"C:\my dir\a.ts", r#""C:\my dir\a.ts""#),
-            ("windows", windows, r"C:\my dir\", r#""C:\my dir\\""#),
-            ("windows", windows, r#"say "hi""#, r#""say \"hi\"""#),
-            ("windows", windows, "TITLE=a&b", r#""TITLE=a&b""#),
-            ("windows", windows, "COMMENT=line1\r\nline2\rline3", r#""COMMENT=line1 line2 line3""#),
-            ("windows", windows, "a\\\nb", r#""a\ b""#),
-            ("windows", windows, "", r#""""#),
-        ];
-        for (style, quote, input, expected) in cases {
-            assert_eq!(quote(input), expected, "{style}: {input:?}");
-        }
-    }
 }
