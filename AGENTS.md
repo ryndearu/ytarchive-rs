@@ -14,7 +14,7 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (fork of 
 - Windows, Linux, macOS, each x64 and arm64. Every change must build and pass tests on all three.
 - File names go through `util::sterilize_filename` (`NameStyle`), plus `util::portable_file_name` with `--windows-filenames`. A suffix longer than `.f{itag}.frag{seq}.ts` needs a bigger `SUFFIX_ROOM` (`output::final_location` keeps paths within MAX_PATH).
 - No Unix assumptions in code or tests (hard-coded `/tmp` or `sh`, unescaped paths in JSON). Gate platform code with `#[cfg(windows)]`/`#[cfg(unix)]` (e.g. `console::setup`, `util::files::set_mode`).
-- `rust-toolchain.toml` pins Rust; bump it in its own commit. If a dependency needs newer Rust, update `rust-version` in `Cargo.toml` and README's "Building from source".
+- `rust-toolchain.toml` pins the oldest supported Rust, for CI too; releases and nightlies build with the version pinned in `build.yml` (1.101.0). Raise the oldest one only if a dependency or the code needs newer Rust, in its own commit, together with `rust-version` in `Cargo.toml` and README's "Building from source".
 - TLS: rustls with `ring` and the OS certificate store, no OpenSSL. rustls 0.23.48+ deprecates `ring::default_provider()`; `http.rs` silences that.
 - `.cargo/config.toml` builds SQLite without the parts `download/db_sink.rs` doesn't use (JSON, full-text search, R-tree); remove the flag there before using one.
 - Measured, keep as is: Tokio `current_thread` (less CPU and memory, same speed), the default allocator (mimalloc used 2–4× the memory), unboxed rarely awaited futures.

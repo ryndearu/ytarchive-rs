@@ -269,7 +269,8 @@ impl Extractor {
             let skipped = self.is_channel && skips.contains(&details.video_id);
             // Waiting on the channel goes on below instead, keeping the skips
             // and errors already reported.
-            if !self.in_progress && !(wait_on_channel && skipped) && self.skip_ids.contains(&details.video_id) {
+            let keeps_waiting = self.in_progress || (wait_on_channel && skipped);
+            if !keeps_waiting && self.skip_ids.contains(&details.video_id) {
                 self.video_id = details.video_id.clone();
                 self.skipped_already_recorded = true;
                 log_info!("{} was already downloaded; not downloading it again", details.video_id);
@@ -319,7 +320,7 @@ impl Extractor {
                 PLAYABLE_UNPLAYABLE => {
                     let ended = !broadcast.end_timestamp.is_empty();
                     log_unplayable(&player_response, ended, self.in_progress);
-                    if !(ended && !self.in_progress) {
+                    if !ended || self.in_progress {
                         self.live = false;
                     }
                     self.unavailable = true;

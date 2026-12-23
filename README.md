@@ -77,7 +77,7 @@ xattr -d com.apple.quarantine ytarchive   # unsigned binary
 
 ### Building from source
 
-Needs Rust 1.89 or newer (the oldest that builds it; rustup installs the version the project is developed with) and a C compiler (for SQLite and the TLS library; on Windows, the Visual Studio Build Tools that rustup asks for):
+Needs Rust 1.89 or newer (the project is developed with 1.89, which rustup installs; the released programs are built with 1.101) and a C compiler (for SQLite and the TLS library; on Windows, the Visual Studio Build Tools that rustup asks for):
 
 ```sh
 cargo build --release

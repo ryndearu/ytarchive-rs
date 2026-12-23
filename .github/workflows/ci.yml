@@ -4,7 +4,7 @@ name: CI
 on:
   push:
     branches: [main]
-    paths:
+    paths: &paths
       - "src/**"
       - "build.rs"
       - ".cargo/config.toml"
@@ -16,16 +16,7 @@ on:
       - ".github/workflows/ci.yml"
   pull_request:
     branches: [main]
-    paths:
-      - "src/**"
-      - "build.rs"
-      - ".cargo/config.toml"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "rust-toolchain.toml"
-      - "rustfmt.toml"
-      - "clippy.toml"
-      - ".github/workflows/ci.yml"
+    paths: *paths
 
 permissions:
   contents: read

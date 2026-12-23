@@ -1,5 +1,7 @@
-# The Rust version used for development, CI, and releases. Raise it on purpose,
-# so a new stable release can't break clippy (`-D warnings`) by itself.
+# The Rust version used for development and CI: the oldest supported one
+# (`rust-version` in Cargo.toml), so CI needs no extra job to check it.
+# Releases and nightlies use the version pinned in build.yml.
 [toolchain]
-channel = "1.99.1"
+channel = "1.89.0"
+profile = "minimal"
 components = ["clippy", "rustfmt"]
