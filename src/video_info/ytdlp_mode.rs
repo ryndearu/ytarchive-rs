@@ -8,6 +8,7 @@ use super::wait::PollTimer;
 use super::{ENDED_MESSAGE, Extractor, MAX_RETRIES, RETRY_DELAY};
 use crate::error::Error;
 use crate::http::is_transient_status;
+use crate::input_url::watch_url;
 use crate::stream_meta::{format_info_from_ytdlp, local_unix_timestamp};
 use crate::types::{FormatSelection, LiveStatus, YtdlpExtraction};
 use crate::util::seconds_to_duration_and_time_str;
@@ -364,7 +365,7 @@ impl Extractor {
         // refreshes keep following this stream even if the channel starts
         // another one. The channel monitor starts each run from /live again.
         if self.is_channel {
-            self.page_url = format!("https://www.youtube.com/watch?v={}", self.video_id);
+            self.page_url = watch_url(&self.video_id);
             self.is_channel = false;
             log_debug!("Pinned the download to {}", self.page_url);
         }
@@ -374,9 +375,8 @@ impl Extractor {
             if let Some(start) = info.start_unix {
                 log_general!("Stream started at time {}", local_unix_timestamp(start));
             }
-            let page = format!("https://www.youtube.com/watch?v={}", self.video_id);
             let thumbnail = mem::take(&mut info.thumbnail);
-            let format_info = format_info_from_ytdlp(info, page);
+            let format_info = format_info_from_ytdlp(info, watch_url(&self.video_id));
             self.finish_selection(&sel, format_info, thumbnail, is_live);
         } else {
             self.live = is_live;

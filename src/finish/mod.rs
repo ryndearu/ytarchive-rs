@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::console::read_yes_no;
 use crate::download::{PendingExport, local_time};
+use crate::input_url::watch_url;
 use crate::interrupt::Interrupt;
 use crate::log::spawn_blocking;
 use crate::mux::{MuxCommand, mux_file_contents};
@@ -199,9 +200,9 @@ impl Finish<'_> {
             format!(" (before about {}, when the download URLs expire)", local_time(until))
         };
         log_warn!(
-            "Some fragments are still missing. The downloaded data was kept in {} so they can be retried: run the same command again with https://www.youtube.com/watch?v={}{until}.",
+            "Some fragments are still missing. The downloaded data was kept in {} so they can be retried: run the same command again with {}{until}.",
             self.plan.temp_dir.display(),
-            self.video_id
+            watch_url(self.video_id)
         );
         log_warn!("Delete that folder if you don't want to retry.");
     }

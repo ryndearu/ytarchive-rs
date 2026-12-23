@@ -2,6 +2,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use time::macros::format_description;
 
+use crate::input_url::watch_url;
 use crate::types::{FormatInfo, MetaInfo, PlayerResponse, YtdlpExtraction, new_format_info};
 use crate::util::{format_python_map, to_local};
 
@@ -88,9 +89,8 @@ pub fn format_info_from_player_response(response: PlayerResponse) -> FormatInfo 
         set_time_parts(&mut format_info, time);
     }
 
-    let url = format!("https://www.youtube.com/watch?v={}", details.video_id);
+    format_info.insert("url".into(), watch_url(&details.video_id));
     format_info.insert("id".into(), details.video_id);
-    format_info.insert("url".into(), url);
     format_info.insert("title".into(), trim_owned(details.title));
     format_info.insert("channel_id".into(), details.channel_id);
     format_info.insert("channel".into(), details.author);

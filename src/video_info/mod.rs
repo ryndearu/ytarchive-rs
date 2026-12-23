@@ -133,10 +133,6 @@ impl Extractor {
         }
     }
 
-    pub(super) fn watch_url(&self, video_id: &str) -> String {
-        format!("https://www.youtube.com/watch?v={video_id}")
-    }
-
     /// Whether extraction may run now: not within the cooldown after the
     /// last one, and the stream isn't unavailable.
     pub fn due(&self) -> bool {

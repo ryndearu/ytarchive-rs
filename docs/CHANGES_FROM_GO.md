@@ -38,6 +38,8 @@ Based on [dreammu/ytarchive](https://github.com/dreammu/ytarchive) at `b6610ad` 
 - Watch and channel pages are requested with YouTube's consent cookie (`SOCS=CAI`, as yt-dlp sends) unless YouTube's cookies already answer it or are signed in (Google-only cookies don't count). Without it, Go got the consent page from EU/EEA addresses and found no stream.
 - Pages are requested in English (as yt-dlp does), whatever the country or the account's language, so a bot check is recognized by its text. Go got the local language. A title the channel has translated comes in English.
 - `/live/`, `/shorts/`, and `youtu.be/` URLs: the video ID is the first path segment. Go took the whole rest of the path.
+- A video ID that can't be one (cut off or mistyped) is an error at once. Go looked it up first. Characters that don't belong in the ID of a direct googlevideo URL become `_`, since it's part of file names.
+- Also accepted as the URL: `/embed/ID`, `/embed/live_stream?channel=ID`, YouTube URLs without `https://`, `@name`, and a video ID. Go rejected them.
 
 ### Downloading
 

@@ -6,6 +6,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::{Error, Result};
 use crate::http::Http;
+use crate::input_url::watch_url;
 use crate::log_debug;
 use crate::types::player_response::{LockupBadgeStyle, RichGridContent, VideoBadgeStyle};
 use crate::types::{PlayerResponse, RichItemContent, YtInitialData};
@@ -99,7 +100,7 @@ pub fn newest_live_stream(data: &YtInitialData, members: MembersFilter, skip_ids
             MembersFilter::Exclude => !item.members(),
             MembersFilter::Any => true,
         })
-        .map(|item| format!("https://www.youtube.com/watch?v={}", item.id))
+        .map(|item| watch_url(item.id))
 }
 
 struct StreamItem<'a> {

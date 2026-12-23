@@ -112,7 +112,7 @@ Flow: `main` → `cli` → `run` → `prepare` → `download` → `finish`.
 | `types/` | Shared types: `Options`, fragments and `FragmentUrl`, `player_response`, state, yt-dlp output |
 | `run/` | `mod` (one run, or all live streams with `--simultaneous-streams`; streams and start sequence), `monitor` (`--monitor-channel`; searches while recording with `--simultaneous-streams`), `download` (paths, tasks, hand-off to `finish`) |
 | `prepare` | Input URL → formats and stream facts (extraction, direct googlevideo URLs, kept databases) |
-| `input_url` | Classifies the command-line URL |
+| `input_url` | Completes and classifies the command-line URL; builds watch URLs |
 | `video_info/` | Status, metadata, URLs: `watch_mode` (default), `ytdlp_mode` (`--ytdlp-info`, or when the watch page can't be read), `player` (watch page), `wait` (scheduled streams), `channel` (channel `/live`) |
 | `watch_page` | Embedded JSON from watch and `/streams` pages |
 | `ytdlp` | Runs yt-dlp (arguments, timeout, retries, errors), parses its JSON, probes `X-Head-Seqnum` |

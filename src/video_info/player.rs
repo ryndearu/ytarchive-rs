@@ -6,6 +6,7 @@ use super::wait::{OfflineStep, OfflineWaitState, PollTimer};
 use super::ytdlp_mode::is_transient_error;
 use super::{ENDED_MESSAGE, Extractor, MAX_RETRIES, RETRY_DELAY};
 use crate::error::Error;
+use crate::input_url::watch_url;
 use crate::types::player_response::{PLAYABLE_ERROR, PLAYABLE_OFFLINE, PLAYABLE_OK, PLAYABLE_UNPLAYABLE};
 use crate::types::{DEFAULT_POLL_SECS, PlayerResponse};
 use crate::util::{sleep_or_cancel, sleep_wall_clock};
@@ -338,7 +339,7 @@ impl Extractor {
                         if self.video_id.is_empty() {
                             self.video_id = details.video_id.clone();
                         }
-                        self.page_url = self.watch_url(&self.video_id);
+                        self.page_url = watch_url(&self.video_id);
                         self.members_only = false;
                         self.is_channel = false;
                         if !watch_page {
