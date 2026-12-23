@@ -6,7 +6,7 @@ use time::OffsetDateTime;
 use super::channel::waiting_message;
 use super::wait::PollTimer;
 use super::{ENDED_MESSAGE, Extractor, MAX_RETRIES, RETRY_DELAY};
-use crate::error::Error;
+use crate::error::{Error, YtdlpFailure};
 use crate::http::is_transient_status;
 use crate::input_url::watch_url;
 use crate::stream_meta::{format_info_from_ytdlp, local_unix_timestamp};
@@ -21,64 +21,12 @@ enum Step {
     Cancelled,
 }
 
-const TRANSIENT_YTDLP_NEEDLES: &[&str] = &[
-    "timed out",
-    "unable to download webpage",
-    "unable to download api page",
-    "could not resolve host",
-    "max retries exceeded",
-    "host is unreachable",
-    "broken pipe",
-    "failed to resolve",
-    "temporary failure in name resolution",
-    "connection refused",
-    "connection reset",
-    "network is unreachable",
-    "no route to host",
-    "getaddrinfo failed",
-    "name or service not known",
-    "nodename nor servname",
-    "eof occurred",
-    "unexpected_eof",
-    "remotedisconnected",
-    "connection aborted",
-    "proxyerror",
-    "incompleteread",
-    "incomplete read",
-    "http error 5",
-    "http error 429",
-    // Empty or cut-off output, still there after retries.
-    "no json in yt-dlp output",
-];
-
-const CHANNEL_OFFLINE_NEEDLES: &[&str] =
-    &["not currently live", "not live", "no live", "live event will begin", "this live event has ended"];
-
-fn is_transient_message(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
-    ytdlp::is_temporary_block(message) || TRANSIENT_YTDLP_NEEDLES.iter().any(|needle| lower.contains(needle))
-}
-
 pub(super) fn is_transient_error(error: &Error) -> bool {
     match error {
         Error::Http(_) | Error::Io(_) => true,
         Error::HttpStatus { status, .. } => is_transient_status(*status),
-        Error::Ytdlp(message) => is_transient_message(message),
+        Error::Ytdlp { kind, .. } => matches!(kind, YtdlpFailure::Blocked | YtdlpFailure::Passing),
         _ => false,
-    }
-}
-
-fn classify_channel_error(error: &Error) -> (bool, bool) {
-    match error {
-        Error::Http(_) | Error::Io(_) => (false, true),
-        Error::HttpStatus { status, .. } => (false, is_transient_status(*status)),
-        Error::Ytdlp(message) => {
-            let lower = message.to_ascii_lowercase();
-            let offline = CHANNEL_OFFLINE_NEEDLES.iter().any(|needle| lower.contains(needle));
-            let transient = !offline && is_transient_message(message);
-            (offline, transient)
-        }
-        _ => (false, false),
     }
 }
 
@@ -157,11 +105,13 @@ impl Extractor {
                         return None;
                     }
                     if waiting_on_channel && let Some(secs) = self.retry_secs {
-                        if ytdlp::is_start_error(&error) {
+                        if matches!(error, Error::Ytdlp { kind: YtdlpFailure::Start, .. }) {
                             log_error!("yt-dlp extraction failed: {error}");
                             return None;
                         }
-                        let (offline, transient) = classify_channel_error(&error);
+                        let transient = is_transient_error(&error);
+                        let offline =
+                            matches!(error, Error::Ytdlp { kind: YtdlpFailure::Offline | YtdlpFailure::Ended, .. });
                         if offline {
                             retries = 0;
                             // Back to idle: warn again if an error comes back.

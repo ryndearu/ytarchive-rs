@@ -13,6 +13,7 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (fork of 
 
 - Windows, Linux, macOS, each x64 and arm64. Every change must build and pass tests on all three.
 - File names go through `util::sterilize_filename` (`NameStyle`), plus `util::portable_file_name` with `--windows-filenames`. A suffix longer than `.f{itag}.frag{seq}.ts` needs a bigger `SUFFIX_ROOM` (`output::final_location` keeps paths within MAX_PATH).
+- On Windows, find programs by name only as `.exe` (`util::find_executable`): a `.cmd` or `.bat` on `PATH` could be anyone's.
 - No Unix assumptions in code or tests (hard-coded `/tmp` or `sh`, unescaped paths in JSON). Gate platform code with `#[cfg(windows)]`/`#[cfg(unix)]` (e.g. `console::setup`, `util::files::set_mode`).
 - `rust-toolchain.toml` pins the oldest supported Rust, for CI too; releases and nightlies build with the version pinned in `build.yml` (1.101.0). Raise the oldest one only if a dependency or the code needs newer Rust, in its own commit, together with `rust-version` in `Cargo.toml` and README's "Building from source".
 - TLS: rustls with `ring` and the OS certificate store, no OpenSSL. rustls 0.23.48+ deprecates `ring::default_provider()`; `http.rs` silences that.
@@ -125,7 +126,7 @@ Flow: `main` → `cli` → `run` → `prepare` → `download` → `finish`.
 | `finish/` | Ctrl-C choices, moves, `merge` (normal end) |
 | `mux` | ffmpeg command |
 | `output` | Final/temp paths, state files, cleanup |
-| `http`, `cookies`, `ytdlp_cookies` | HTTP client; cookies for our requests; repaired copy for yt-dlp |
+| `http`, `cookies`, `ytdlp_cookies` | HTTP client; cookies for our requests; repaired copy for yt-dlp, and the lock other ytarchive programs wait for |
 | `util/` | `files` (permissions, Windows retries, atomic writes), `filename`, `backoff` (failing channel checks), locks, sleeps |
 | `log.rs`, `printer.rs`, `interrupt.rs`, `console.rs`, `error.rs` | Go-style logs (with stream IDs while several record) and the progress line; the printing thread; signals; console setup, keeping the PC awake, and stdin prompts; crate error type |
 | `test_http.rs` | Test HTTP server and `TestDir` |

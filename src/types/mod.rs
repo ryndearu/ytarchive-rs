@@ -87,7 +87,7 @@ pub fn itags_for_label(label: &str) -> Option<VideoItag> {
     VIDEO_QUALITIES.iter().find(|(line, _)| *line == label).map(|(_, found)| *found)
 }
 
-fn codec_of(itag: u32) -> Option<VideoCodec> {
+pub fn codec_of(itag: u32) -> Option<VideoCodec> {
     let codecs = |itags: &VideoItag| {
         [(VideoCodec::H264, itags.h264), (VideoCodec::Vp9, itags.vp9), (VideoCodec::Av1, itags.av1)]
     };
@@ -99,7 +99,7 @@ fn codec_of(itag: u32) -> Option<VideoCodec> {
 }
 
 /// `--print` template used with yt-dlp to get only the fields we need.
-pub const YTDLP_INFO_PRINT_TEMPLATE: &str = r#"{"id":%(id|null)j,"title":%(fulltitle,title|null)j,"channel_id":%(channel_id,uploader_id|null)j,"channel":%(channel,uploader|null)j,"description":%(description|null)j,"thumbnail":%(thumbnail|null)j,"upload_date":%(upload_date|null)j,"release_timestamp":%(release_timestamp|null)j,"timestamp":%(timestamp|null)j,"live_status":%(live_status|null)j,"is_live":%(is_live|null)j,"formats":%(formats.:.{format_id,url,protocol,manifest_url,target_duration})j}"#;
+pub const YTDLP_INFO_PRINT_TEMPLATE: &str = r#"{"id":%(id|null)j,"title":%(fulltitle,title|null)j,"channel_id":%(channel_id,uploader_id|null)j,"channel":%(channel,uploader|null)j,"description":%(description|null)j,"thumbnail":%(thumbnail|null)j,"upload_date":%(upload_date|null)j,"release_timestamp":%(release_timestamp|null)j,"timestamp":%(timestamp|null)j,"live_status":%(live_status|null)j,"is_live":%(is_live|null)j,"formats":%(formats.:.{format_id,url,protocol,manifest_url,target_duration,vcodec,height})j}"#;
 
 #[derive(Debug, Deserialize)]
 pub struct YtdlpFormat {
@@ -113,6 +113,11 @@ pub struct YtdlpFormat {
     pub manifest_url: Option<String>,
     #[serde(default)]
     pub target_duration: Option<f64>,
+    /// `none` for audio.
+    #[serde(default)]
+    pub vcodec: Option<String>,
+    #[serde(default)]
+    pub height: Option<u32>,
 }
 
 impl YtdlpFormat {

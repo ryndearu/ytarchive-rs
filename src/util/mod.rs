@@ -173,20 +173,25 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
+#[cfg(not(windows))]
 fn find_executable(candidate: PathBuf) -> Option<PathBuf> {
-    if is_executable_file(&candidate) {
+    is_executable_file(&candidate).then_some(candidate)
+}
+
+/// Only an `.exe`, unless the name given has another extension that Windows
+/// can start: a script picked up from `PATH` could be anyone's. Without an
+/// extension it's e.g. the Unix script `yt-dlp` that some installers put next
+/// to `yt-dlp.exe`.
+#[cfg(windows)]
+fn find_executable(candidate: PathBuf) -> Option<PathBuf> {
+    let extension = candidate.extension().unwrap_or_default();
+    let startable = ["exe", "com", "bat", "cmd"].iter().any(|known| extension.eq_ignore_ascii_case(known));
+    if startable && is_executable_file(&candidate) {
         return Some(candidate);
     }
-    #[cfg(windows)]
-    {
-        let mut with_exe = candidate.into_os_string();
-        with_exe.push(".exe");
-        let exe_path = PathBuf::from(with_exe);
-        if is_executable_file(&exe_path) {
-            return Some(exe_path);
-        }
-    }
-    None
+    let mut with_exe = candidate.into_os_string();
+    with_exe.push(".exe");
+    Some(PathBuf::from(with_exe)).filter(|path| is_executable_file(path))
 }
 
 /// Resolves `program` as a path (if it contains a separator), else next to the

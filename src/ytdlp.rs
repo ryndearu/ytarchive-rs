@@ -10,14 +10,15 @@ use tokio::process::Command;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, YtdlpFailure};
 use crate::http::{Http, redact_proxy_args, redact_url_for_log};
 use crate::log;
 use crate::types::{
     FragmentUrl, IpVersion, LiveStatus, LogLevel, Options, YTDLP_INFO_PRINT_TEMPLATE, YtdlpExtraction, YtdlpFormat,
-    YtdlpRawInfo, is_fragmented,
+    YtdlpRawInfo, codec_of, is_fragmented,
 };
 use crate::util::{cancelled_soon, resolve_program, sleep_or_cancel};
+use crate::ytdlp_cookies::lock_for_ytdlp;
 use crate::{log_debug, log_trace, log_warn};
 
 const PROBE_ATTEMPTS: u32 = 3;
@@ -39,8 +40,8 @@ pub fn parse_output(stdout: &str) -> Result<YtdlpRawInfo> {
         })
         .find(|(_, line)| line.trim_start().starts_with('{'))
         .map(|(at, _)| at)
-        .ok_or_else(|| Error::Ytdlp("no JSON in yt-dlp output".into()))?;
-    let json_tail = stdout.get(start..).ok_or_else(|| Error::Ytdlp("no JSON in yt-dlp output".into()))?;
+        .ok_or_else(|| failure("no JSON in yt-dlp output"))?;
+    let json_tail = stdout.get(start..).ok_or_else(|| failure("no JSON in yt-dlp output"))?;
     // Stops at the object's end, so output after it is ignored.
     Ok(YtdlpRawInfo::deserialize(&mut serde_json::Deserializer::from_str(json_tail))?)
 }
@@ -105,6 +106,11 @@ fn to_extraction_with_probes(raw: YtdlpRawInfo, max_probes: usize) -> (YtdlpExtr
             && let Some(target) = duration
         {
             info.target_duration = target;
+        }
+        if let Some(vcodec) = format.vcodec.as_deref().filter(|vcodec| *vcodec != "none")
+            && codec_of(itag).is_none()
+        {
+            log_debug!("Unknown video format {itag} ({vcodec}, {}p), not offered", format.height.unwrap_or(0));
         }
         let exact = !format.format_id.contains('-');
         let url = format.url.unwrap_or_default();
@@ -265,6 +271,14 @@ async fn run(opts: &Options, url: &str, ignore_no_formats: bool, cancel: &Cancel
     } else {
         None
     };
+    // The repaired copy is this program's own.
+    let _other_programs = match &opts.cookies_file {
+        Some(path) if opts.ytdlp_cookies_file.is_none() => lock_for_ytdlp(path, cancel).await,
+        _ => None,
+    };
+    if cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
     let args = build_args(opts, url, ignore_no_formats);
     let executable = resolve_program(&opts.ytdlp_path).unwrap_or_else(|| PathBuf::from(&opts.ytdlp_path));
     if log::enabled(LogLevel::Trace) {
@@ -284,13 +298,16 @@ async fn run(opts: &Options, url: &str, ignore_no_formats: bool, cancel: &Cancel
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|error| Error::Ytdlp(format!("failed to start '{}': {error}", opts.ytdlp_path)))?;
+        .map_err(|error| Error::Ytdlp {
+            kind: YtdlpFailure::Start,
+            message: format!("failed to start '{}': {error}", opts.ytdlp_path),
+        })?;
 
     let out = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err(Error::Cancelled),
         result = tokio::time::timeout(RUN_TIMEOUT, child.wait_with_output()) => {
-            result.map_err(|_| Error::Ytdlp(format!("timed out after {}s", RUN_TIMEOUT.as_secs())))??
+            result.map_err(|_| failure(format!("timed out after {}s", RUN_TIMEOUT.as_secs())))??
         }
     };
 
@@ -307,7 +324,7 @@ async fn run(opts: &Options, url: &str, ignore_no_formats: bool, cancel: &Cancel
             return Err(Error::Cancelled);
         }
         let line = redact_urls(stderr_error_line(&stderr));
-        return Err(Error::Ytdlp(format!("{}: {line}", out.status)));
+        return Err(failure(format!("{}: {line}", out.status)));
     }
     Ok(String::from_utf8(out.stdout).unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
 }
@@ -339,55 +356,93 @@ fn redact_word(word: &str) -> String {
     format!("{prefix}{}{suffix}", redact_url_for_log(url))
 }
 
-/// Whether `error` came from failing to spawn the yt-dlp binary itself
-/// (e.g. not found or not executable), so retrying won't help.
-pub fn is_start_error(error: &Error) -> bool {
-    matches!(error, Error::Ytdlp(message) if message.starts_with("failed to start '"))
+/// Parts of yt-dlp's messages, in lower case. The first match counts: the
+/// message of a rate limit starts with "Video unavailable" too.
+const FAILURES: &[(YtdlpFailure, &[&str])] = &[
+    (YtdlpFailure::Blocked, &["not a bot", "try again later", "rate-limited", "captcha challenge"]),
+    (YtdlpFailure::Ended, &["this live event has ended", "this live stream recording is not available"]),
+    (
+        YtdlpFailure::Refused,
+        &[
+            "private video",
+            "this video is private",
+            "requires payment to watch",
+            "blocked it in your country",
+            "on copyright grounds",
+            "video unavailable",
+            "available to this channel's members",
+            "members-only content",
+            "has been removed",
+            "account associated with this video has been terminated",
+            "unsupported url",
+            "available in your country",
+            "sign in to confirm your age",
+            "this video is no longer available",
+            "copyright claim",
+        ],
+    ),
+    (YtdlpFailure::Offline, &["not currently live", "not live", "no live", "live event will begin"]),
+    (
+        YtdlpFailure::Passing,
+        &[
+            "timed out",
+            "unable to download webpage",
+            "unable to download api page",
+            "could not resolve host",
+            "max retries exceeded",
+            "host is unreachable",
+            "broken pipe",
+            "failed to resolve",
+            "temporary failure in name resolution",
+            "connection refused",
+            "connection reset",
+            "network is unreachable",
+            "no route to host",
+            "getaddrinfo failed",
+            "name or service not known",
+            "nodename nor servname",
+            "eof occurred",
+            "unexpected_eof",
+            "remotedisconnected",
+            "connection aborted",
+            "proxyerror",
+            "incompleteread",
+            "incomplete read",
+            "http error 5",
+            "http error 429",
+            // Empty or cut-off output, still there after retries.
+            "no json in yt-dlp output",
+        ],
+    ),
+];
+
+fn kind_of(message: &str) -> YtdlpFailure {
+    let lower = message.to_ascii_lowercase();
+    let found = FAILURES.iter().find(|(_, needles)| needles.iter().any(|needle| lower.contains(needle)));
+    found.map_or(YtdlpFailure::Other, |(kind, _)| *kind)
 }
 
-/// YouTube refused this computer for now (a bot check, a rate limit), which
-/// says nothing about the stream.
+/// The only place that reads yt-dlp's messages.
+pub fn failure(message: impl Into<String>) -> Error {
+    let message = message.into();
+    Error::Ytdlp { kind: kind_of(&message), message }
+}
+
+/// Whether YouTube's `reason` on a page is about this computer, not the
+/// stream; yt-dlp repeats the same texts.
 pub fn is_temporary_block(reason: &str) -> bool {
-    let lower = reason.to_ascii_lowercase();
-    ["not a bot", "try again later", "rate-limited", "captcha challenge"].iter().any(|needle| lower.contains(needle))
+    kind_of(reason) == YtdlpFailure::Blocked
 }
 
 /// yt-dlp's answer won't change on a retry (e.g. a private video), so
 /// `--recover-private` can take over without waiting.
 pub fn is_permanent_error(error: &Error) -> bool {
-    let Error::Ytdlp(message) = error else {
-        return false;
-    };
-    // The rate limit message starts with "Video unavailable" too.
-    if is_temporary_block(message) {
-        return false;
-    }
-    let lower = message.to_ascii_lowercase();
-    [
-        "private video",
-        "this video is private",
-        "requires payment to watch",
-        "blocked it in your country",
-        "on copyright grounds",
-        "video unavailable",
-        "available to this channel's members",
-        "members-only content",
-        "has been removed",
-        "account associated with this video has been terminated",
-        "unsupported url",
-        "available in your country",
-        "sign in to confirm your age",
-        "this video is no longer available",
-        "copyright claim",
-        "this live event has ended",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
+    matches!(error, Error::Ytdlp { kind: YtdlpFailure::Ended | YtdlpFailure::Refused, .. })
 }
 
 /// A permanent error that means the stream ended, not that it went private.
 pub fn is_ended_error(error: &Error) -> bool {
-    matches!(error, Error::Ytdlp(message) if message.to_ascii_lowercase().contains("this live event has ended"))
+    matches!(error, Error::Ytdlp { kind: YtdlpFailure::Ended, .. })
 }
 
 /// Runs yt-dlp up to `attempts` times, 2s apart, until its output parses.
@@ -399,14 +454,15 @@ async fn run_with_retry(
     attempts: u32,
     cancel: &CancellationToken,
 ) -> Result<YtdlpRawInfo> {
-    let mut last_err = Error::Ytdlp("not run".into());
+    let mut last_err = failure("not run");
     for attempt in 1..=attempts {
         // Empty or cut-off output on exit 0 happens too.
         let parsed = run(opts, url, ignore_no_formats, cancel).await.and_then(|out| parse_output(&out));
         match parsed {
             Ok(out) => return Ok(out),
             Err(Error::Cancelled) => return Err(Error::Cancelled),
-            Err(error) if is_start_error(&error) || is_permanent_error(&error) => return Err(error),
+            Err(error @ Error::Ytdlp { kind: YtdlpFailure::Start, .. }) => return Err(error),
+            Err(error) if is_permanent_error(&error) => return Err(error),
             Err(error) => {
                 log_warn!("yt-dlp attempt {attempt}/{attempts} failed: {error}");
                 last_err = error;
@@ -590,10 +646,12 @@ mod tests {
             ("ERROR: [youtube] x: Video unavailable. This content isn't available, try again later.", false),
         ];
         for (message, permanent) in cases {
-            assert_eq!(is_permanent_error(&Error::Ytdlp(message.into())), permanent, "{message}");
-            assert!(!is_ended_error(&Error::Ytdlp(message.into())), "{message}");
+            assert_eq!(is_permanent_error(&failure(message)), permanent, "{message}");
+            assert!(!is_ended_error(&failure(message)), "{message}");
         }
-        let ended = Error::Ytdlp("ERROR: [youtube] x: This live event has ended.".into());
-        assert!(is_permanent_error(&ended) && is_ended_error(&ended), "an ended stream isn't retried, nor private");
+        for reason in ["This live event has ended.", "This live stream recording is not available."] {
+            let ended = failure(format!("ERROR: [youtube] x: {reason}"));
+            assert!(is_permanent_error(&ended) && is_ended_error(&ended), "not retried, nor private: {reason}");
+        }
     }
 }

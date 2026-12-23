@@ -1,5 +1,5 @@
 use super::{ENDED_MESSAGE, Extractor, player, ytdlp_mode};
-use crate::error::Error;
+use crate::error::{Error, YtdlpFailure};
 use crate::stream_meta::{format_info_from_player_response, local_timestamp};
 use crate::types::{FormatSelection, LiveStatus};
 use crate::{log_debug, log_error, log_general, log_warn, ytdlp};
@@ -50,7 +50,7 @@ impl Extractor {
                 self.transient_failure = ytdlp_mode::is_transient_error(&error);
                 // The watch page can still say playable (cached) after yt-dlp
                 // already sees the stream private or removed.
-                let blocked = matches!(&error, Error::Ytdlp(message) if ytdlp::is_temporary_block(message));
+                let blocked = matches!(error, Error::Ytdlp { kind: YtdlpFailure::Blocked, .. });
                 if let Some(secs) = self.channel_wait_secs()
                     && (blocked || ytdlp::is_permanent_error(&error))
                 {

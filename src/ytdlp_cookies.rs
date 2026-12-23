@@ -12,19 +12,30 @@
 use std::borrow::Cow;
 use std::env;
 use std::fs::{self, File, OpenOptions, TryLockError};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, ErrorKind, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::util::{lock, remove_file_with_retry};
-use crate::{log_debug, log_warn};
+use tokio_util::sync::CancellationToken;
+
+use crate::log::finish_inline;
+use crate::util::{lock, remove_file_with_retry, sleep_or_cancel};
+use crate::{log_debug, log_general, log_warn};
 
 const HEADER: &str = "# Netscape HTTP Cookie File";
 const HTTPONLY_PREFIX: &str = "#HttpOnly_";
+
+/// Twice as long as yt-dlp may run, so a program that hangs can't hold up a
+/// recording.
+const LOCK_WAIT: Duration = Duration::from_secs(120);
+const LOCK_RETRY: Duration = Duration::from_millis(250);
+/// A normal yt-dlp run is over before this, and isn't worth a message.
+const LOCK_NOTICE: Duration = Duration::from_secs(10);
 
 struct ActiveCookies {
     path: PathBuf,
@@ -73,6 +84,50 @@ fn is_locked_by_live_process(cookie_path: &Path) -> bool {
     match file.try_lock() {
         Ok(()) => false,
         Err(TryLockError::WouldBlock) | Err(TryLockError::Error(_)) => true,
+    }
+}
+
+/// Keeps other ytarchive programs from running yt-dlp with `cookies` until the
+/// returned lock is dropped: yt-dlp rewrites the file as it exits, and another
+/// one could read half of it. `None` if it can't be locked, was in use for
+/// `LOCK_WAIT`, or on cancel. The lock file stays, since deleting it could
+/// break another program's lock.
+pub async fn lock_for_ytdlp(cookies: &Path, cancel: &CancellationToken) -> Option<File> {
+    let mut hasher = DefaultHasher::new();
+    fs::canonicalize(cookies).unwrap_or_else(|_| cookies.to_path_buf()).hash(&mut hasher);
+    // Not next to the cookies, whose folder may be read-only.
+    let path = env::temp_dir().join(format!("ytarchive-cookies-{:016x}.lock", hasher.finish()));
+    let file = File::options()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
+        .inspect_err(|error| log_debug!("Could not open {}: {error}", path.display()))
+        .ok()?;
+    let start = Instant::now();
+    let mut said = false;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(TryLockError::WouldBlock) if start.elapsed() < LOCK_WAIT => {
+                if !said && start.elapsed() > LOCK_NOTICE {
+                    said = true;
+                    finish_inline();
+                    log_general!(
+                        "Waiting for another ytarchive whose yt-dlp uses the same cookies file (up to {} seconds)...",
+                        LOCK_WAIT.as_secs()
+                    );
+                }
+                if !sleep_or_cancel(cancel, LOCK_RETRY).await {
+                    return None;
+                }
+            }
+            Err(error) => {
+                log_debug!("Not waiting for {}: {error}", path.display());
+                return None;
+            }
+        }
     }
 }
 

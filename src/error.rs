@@ -3,6 +3,25 @@ use std::time::Duration;
 
 use thiserror::Error;
 
+/// What a failed yt-dlp run says about the stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum YtdlpFailure {
+    /// yt-dlp itself couldn't be started.
+    Start,
+    /// YouTube refused this computer for now (a bot check, a rate limit),
+    /// which says nothing about the stream.
+    Blocked,
+    /// The stream ended, and its live download is gone.
+    Ended,
+    /// A retry won't change it: private, removed, or not for this viewer.
+    Refused,
+    /// The channel isn't live.
+    Offline,
+    /// A network or server error.
+    Passing,
+    Other,
+}
+
 #[derive(Debug, Error)]
 pub enum Error {
     #[error("http error: {0}")]
@@ -20,8 +39,9 @@ pub enum Error {
     #[error("sqlite error: {0}")]
     Sqlite(Box<rusqlite::Error>),
 
-    #[error("yt-dlp failed: {0}")]
-    Ytdlp(String),
+    /// Made by `ytdlp::failure`, which finds the kind.
+    #[error("yt-dlp failed: {message}")]
+    Ytdlp { kind: YtdlpFailure, message: String },
 
     #[error("no download urls found for {0}")]
     NoUrls(String),
