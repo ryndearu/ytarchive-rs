@@ -1,10 +1,8 @@
 use std::mem;
 use std::time::Duration;
 
-use time::OffsetDateTime;
-
 use super::channel::waiting_message;
-use super::wait::PollTimer;
+use super::wait::{PollTimer, late_poll_secs, sleep_until_recheck, still_ahead};
 use super::{ENDED_MESSAGE, Extractor, MAX_RETRIES, RETRY_DELAY};
 use crate::error::{Error, YtdlpFailure};
 use crate::http::is_transient_status;
@@ -14,6 +12,10 @@ use crate::types::{FormatSelection, LiveStatus, YtdlpExtraction};
 use crate::util::seconds_to_duration_and_time_str;
 use crate::util::sleep_or_cancel;
 use crate::{log, log_debug, log_error, log_general, log_info, log_warn, ytdlp};
+
+/// A channel wait that fell back to yt-dlp tries YouTube's pages again after
+/// this many checks.
+const PAGE_CHECK_EVERY: u32 = 5;
 
 enum Step {
     Retry,
@@ -91,13 +93,27 @@ impl Extractor {
         let mut poll = PollTimer::new(self.opts.status_newlines);
         let mut polling_announced = false;
         let mut last_warned: Option<String> = None;
+        let mut scheduled: Option<i64> = None;
 
         loop {
+            // yt-dlp sees only /live, and each check loads far more.
+            if waiting_on_channel
+                && !self.opts.ytdlp_info
+                && poll.retries > 0
+                && poll.retries.is_multiple_of(PAGE_CHECK_EVERY)
+                && self.channel_pages_readable().await
+            {
+                log::finish_inline();
+                log_general!("YouTube's pages can be read again; checking the channel with them.");
+                self.reset_to_channel();
+                self.recheck_channel = true;
+                return None;
+            }
             let extracted = self.run_ytdlp_extraction(probe_head, waiting_on_channel).await;
             let info = match extracted {
                 Ok(info) => info,
                 // `run_with_retry` already retried unparsable output.
-                Err(Error::Json(error)) => {
+                Err(Error::Json(error)) if still_ahead(scheduled).is_none() => {
                     return self.keep_urls_or_fail(&format!("Failed to parse yt-dlp JSON: {error}"));
                 }
                 Err(error) => {
@@ -134,6 +150,16 @@ impl Extractor {
                         let msg = waiting_message(secs);
                         let secs = poll.backoff.wait(Duration::from_secs(secs)).as_secs();
                         if !self.wait_channel_step(&mut poll, secs, &msg).await {
+                            return None;
+                        }
+                        continue;
+                    }
+                    // A passing error shouldn't end a wait of days.
+                    if let Some(start) = still_ahead(scheduled)
+                        && !ytdlp::is_permanent_error(&error)
+                    {
+                        log_debug!("Could not look up the scheduled stream again: {error}");
+                        if !sleep_until_recheck(&self.cancel, start).await {
                             return None;
                         }
                         continue;
@@ -175,7 +201,10 @@ impl Extractor {
                 if !polling_announced && !self.ask_ahead().await {
                     return None;
                 }
-                let secs = interval.as_secs().max(1);
+                let mut secs = interval.as_secs().max(1);
+                if self.retry_secs.is_none() && still_ahead(info.start_unix).is_none() {
+                    secs = late_poll_secs(poll.waited);
+                }
                 let mut polling = true;
                 if self.retry_secs.is_some() {
                     if !polling_announced {
@@ -183,21 +212,28 @@ impl Extractor {
                         polling_announced = true;
                     }
                 } else if let Some(start) = info.start_unix {
-                    if start > OffsetDateTime::now_utc().unix_timestamp() {
-                        log_general!(
-                            "Stream starts at {} in {secs} seconds. Waiting for this time to elapse...",
-                            local_unix_timestamp(start)
-                        );
+                    if still_ahead(info.start_unix).is_some() {
+                        if scheduled != Some(start) {
+                            if scheduled.is_some() {
+                                log_general!("Stream rescheduled.");
+                            }
+                            log_general!(
+                                "Stream starts at {} in {secs} seconds. Waiting for this time to elapse...",
+                                local_unix_timestamp(start)
+                            );
+                        }
+                        scheduled = Some(start);
                         polling = false;
                     } else if !polling_announced {
                         log_general!("Stream should have started. Checking back every {secs} seconds");
                         polling_announced = true;
                     }
-                } else {
+                } else if !polling_announced {
                     log_general!("Waiting {} before retrying yt-dlp...", seconds_to_duration_and_time_str(secs));
+                    polling_announced = true;
                 }
                 let waited = if let Some(start) = (!polling).then_some(info.start_unix).flatten() {
-                    super::sleep_until_unix(&self.cancel, start).await
+                    sleep_until_recheck(&self.cancel, start).await
                 } else {
                     poll.step(&self.cancel, secs).await
                 };

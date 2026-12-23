@@ -17,6 +17,7 @@ use crate::live_from::resolve_live_from;
 use crate::log::for_stream;
 use crate::prepare::{PrepareOutcome, Prepared, prepare, prepared_from_kept};
 use crate::types::{AUDIO_ITAG, Action, DataType, FormatSelection, Options};
+use crate::video_info::Extractor;
 use crate::{log_error, log_general, log_warn};
 
 /// Failed searches in a row for a channel's other live streams before giving
@@ -126,6 +127,10 @@ fn live_from_start(opts: &Options, prepared: &Prepared) -> Result<Option<u64>, (
         Ok(live_from) => {
             log_general!("{}", live_from.message);
             Ok(Some(live_from.start_sq))
+        }
+        Err(_) if prepared.extractor.as_ref().is_some_and(Extractor::starts_at_earliest) => {
+            log_general!("The stream has not been live for as long as --live-from; starting from its beginning.");
+            Ok(Some(0))
         }
         Err(error) => {
             log_error!("{error}");

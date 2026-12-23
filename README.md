@@ -18,7 +18,7 @@ The full list is in [docs/CHANGES_FROM_GO.md](docs/CHANGES_FROM_GO.md); what has
 
 - Downloads live streams from the beginning (up to YouTube's 7-day seek window), or from a chosen point with `--live-from`.
 - Downloads a stream that just ended as long as its live download still exists.
-- Waits for scheduled streams: until the scheduled time, or by polling.
+- Waits for scheduled streams: until the scheduled time (checking every hour whether it changed), or by polling.
 - Watches a channel and records each new stream (`--monitor-channel`), including members-only streams with cookies.
 - Records several of a channel's live streams at once (`--simultaneous-streams`).
 - Parallel fragment downloads, URL refresh when fragments start failing, and a background refresh every 5 hours before URLs expire.
@@ -176,7 +176,7 @@ Flag names match Go ytarchive, and Go-style single-dash long flags (`-threads 4`
         --trace    Trace output
         --newline  Print progress on new lines instead of updating one line
 
-Durations accept units (`1d8h10m`, `90s`) or time strings (`01:30:00`). `--live-from` also accepts negative durations (`-30m`) and `now`. On a stream that hasn't started, only `now` works; use `--start-delay` to start later.
+Durations accept units (`1d8h10m`, `90s`) or time strings (`01:30:00`). `--live-from` also accepts negative durations (`-30m`) and `now`. On a stream that hasn't started, only `now` works; use `--start-delay` to start later. With `--monitor-channel` or `--simultaneous-streams`, `-30m` records a stream that hasn't been live that long from its beginning.
 
 Without `--proxy`, the proxy environment variables (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`) are used. The proxy configured in the Windows or macOS system settings is not.
 

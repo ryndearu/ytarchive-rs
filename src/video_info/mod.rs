@@ -10,17 +10,16 @@ use std::time::{Duration, Instant, SystemTime};
 
 use tokio_util::sync::CancellationToken;
 
-use self::wait::sleep_until_unix;
 use crate::formats::{self, UrlMap};
 use crate::http::Http;
 use crate::input_url::InputUrl;
-use crate::live_from::is_offset;
+use crate::live_from::{is_offset, looks_back};
 use crate::stream_meta::{apply_metadata, default_metadata};
 use crate::types::{
     Action, DEFAULT_POLL_SECS, DEFAULT_TARGET_DURATION_SECS, FormatInfo, FormatSelection, MetaInfo, Options,
     VideoCodec, new_format_info,
 };
-use crate::util::{clock_now, elapsed_at_least};
+use crate::util::{Backoff, clock_now, elapsed_at_least};
 use crate::{log_error, log_general};
 
 /// Minimum time between two extractions; little changes faster than this.
@@ -54,6 +53,8 @@ pub struct Extractor {
     /// channel again (a loop, not recursion, since a temporary skip can
     /// repeat for hours).
     recheck_channel: bool,
+    /// For bot checks that yt-dlp runs into while waiting on a channel.
+    pub(super) blocked_backoff: Backoff,
     /// The last lookup failed on a network or server error that may pass,
     /// so `--monitor-channel` doesn't count it against the stream.
     pub transient_failure: bool,
@@ -110,6 +111,7 @@ impl Extractor {
             channel_skip_polls: HashMap::new(),
             skipped_already_recorded: false,
             recheck_channel: false,
+            blocked_backoff: Backoff::default(),
             transient_failure: false,
             wait: opts.wait,
             retry_secs: opts.retry_stream.map(|duration| duration.as_secs()),
@@ -176,13 +178,22 @@ impl Extractor {
     /// A stream that hasn't started has nothing to seek into; `30m` is
     /// often meant as `--start-delay 30m`.
     pub(super) fn reject_live_from_offset(&self) -> bool {
-        if self.opts.live_from.as_deref().is_some_and(is_offset) {
+        if self.opts.live_from.as_deref().is_some_and(is_offset) && !self.starts_at_earliest() {
             log_error!(
                 "Option --live-from with a duration or time is not valid for a scheduled stream. Use --start-delay to start later."
             );
             return true;
         }
         false
+    }
+
+    /// Whether a `--live-from -30m` from before the stream began means its
+    /// beginning: with `--monitor-channel` and `--simultaneous-streams`, an
+    /// error would only leave out a stream that has just started.
+    pub fn starts_at_earliest(&self) -> bool {
+        (self.opts.monitor_channel || self.opts.simultaneous_streams.is_some())
+            && self.channel_url.is_some()
+            && self.opts.live_from.as_deref().is_some_and(looks_back)
     }
 
     /// Fetches stream info and selects download URLs (probing `X-Head-Seqnum`

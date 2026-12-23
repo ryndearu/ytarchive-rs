@@ -9,7 +9,7 @@ use crate::error::Error;
 use crate::input_url::watch_url;
 use crate::types::player_response::{PLAYABLE_ERROR, PLAYABLE_OFFLINE, PLAYABLE_OK, PLAYABLE_UNPLAYABLE};
 use crate::types::{DEFAULT_POLL_SECS, PlayerResponse};
-use crate::util::{sleep_or_cancel, sleep_wall_clock};
+use crate::util::sleep_or_cancel;
 use crate::watch_page::{MembersFilter, get_video_html, parse_player_response_bytes, video_id_from_watch_page_bytes};
 use crate::{log, log_debug, log_error, log_general, log_info, log_warn, ytdlp};
 
@@ -27,7 +27,6 @@ pub enum Outcome {
     NotUsable,
 }
 
-pub(super) const POLL: Duration = Duration::from_secs(DEFAULT_POLL_SECS);
 /// The longest `Retry-After` followed before giving up on a video.
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
 /// An idle channel's /live page is loaded only in every this many checks: the
@@ -50,6 +49,26 @@ pub(super) fn log_unplayable(player_response: &PlayerResponse, ended: bool, in_p
 }
 
 impl Extractor {
+    fn members_filter(&self) -> MembersFilter {
+        if self.members_only {
+            MembersFilter::Only
+        } else if self.opts.cookies_file.is_some() {
+            MembersFilter::Any
+        } else {
+            MembersFilter::Exclude
+        }
+    }
+
+    /// Whether the channel's pages can be read again, for a wait that asks
+    /// yt-dlp because they couldn't.
+    pub(super) async fn channel_pages_readable(&self) -> bool {
+        let (members, skips) = (self.members_filter(), &self.channel_skip_ids);
+        match get_video_html(&self.http, &self.page_url, true, members, skips, true, &self.cancel).await {
+            Ok((page, _)) => parse_player_response_bytes(&page).is_ok(),
+            Err(error) => matches!(error, Error::NoLiveStream | Error::NoMembersStream),
+        }
+    }
+
     pub(super) async fn get_playable_player_response(&mut self) -> Outcome {
         let wait_on_channel = self.is_channel && self.retry_secs.is_some() && !self.in_progress;
         let mut wait_state = OfflineWaitState {
@@ -57,6 +76,7 @@ impl Extractor {
             poll: PollTimer::new(self.opts.status_newlines),
             secs_late: 0,
             wait_on_channel,
+            scheduled: None,
         };
         let mut response_retries = 0u32;
         let mut all_transient = true;
@@ -72,13 +92,7 @@ impl Extractor {
                 return Outcome::NotUsable;
             }
             let skips = if self.is_channel { self.next_channel_skips() } else { HashSet::new() };
-            let members = if self.members_only {
-                MembersFilter::Only
-            } else if self.opts.cookies_file.is_some() {
-                MembersFilter::Any
-            } else {
-                MembersFilter::Exclude
-            };
+            let members = self.members_filter();
             let mut watch_page = false;
             let (parsed, transient) = match get_video_html(
                 &self.http,
@@ -131,6 +145,11 @@ impl Extractor {
                         }
                         continue;
                     }
+                    match self.wait_on_after(&wait_state, &idle.to_string()).await {
+                        Some(true) => continue,
+                        Some(false) => return Outcome::NotUsable,
+                        None => {}
+                    }
                     log::finish_inline();
                     if self.skip_ids.is_empty() {
                         log_error!("{idle}");
@@ -170,6 +189,14 @@ impl Extractor {
                         }
                         continue;
                     }
+                    match self.wait_on_after(&wait_state, &err.to_string()).await {
+                        Some(true) => {
+                            unreadable = 0;
+                            continue;
+                        }
+                        Some(false) => return Outcome::NotUsable,
+                        None => {}
+                    }
                     all_transient &= transient;
                     if response_retries < MAX_RETRIES {
                         response_retries += 1;
@@ -202,6 +229,11 @@ impl Extractor {
                 && !matches!(playability.status.as_str(), "" | PLAYABLE_OK | PLAYABLE_OFFLINE)
                 && ytdlp::is_temporary_block(&playability.reason)
             {
+                match self.wait_on_after(&wait_state, &playability.reason).await {
+                    Some(true) => continue,
+                    Some(false) => return Outcome::NotUsable,
+                    None => {}
+                }
                 log::finish_inline();
                 let message = format!("YouTube refuses requests for now: {}", playability.reason);
                 if self.in_progress {
@@ -239,6 +271,11 @@ impl Extractor {
                         return Outcome::NotUsable;
                     }
                     continue;
+                }
+                match self.wait_on_after(&wait_state, "the page has no video details").await {
+                    Some(true) => continue,
+                    Some(false) => return Outcome::NotUsable,
+                    None => {}
                 }
                 if details_retries < MAX_RETRIES {
                     details_retries += 1;
@@ -366,9 +403,13 @@ impl Extractor {
                             }
                             continue;
                         }
-                        log_general!("Livestream is offline, should have started, and does not have an end timestamp.");
-                        log_general!("Waiting {DEFAULT_POLL_SECS} seconds and trying again.");
-                        if !sleep_wall_clock(&self.cancel, POLL).await {
+                        if wait_state.secs_late == 0 {
+                            log_general!(
+                                "Livestream is offline, should have started, and does not have an end timestamp."
+                            );
+                            log_general!("Checking back every {DEFAULT_POLL_SECS} seconds");
+                        }
+                        if !self.wait_while_late(&mut wait_state).await {
                             return Outcome::NotUsable;
                         }
                         continue;

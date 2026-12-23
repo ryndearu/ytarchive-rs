@@ -112,16 +112,18 @@ pub(super) async fn download(
     if let Some(delay) = opts.start_delay {
         if earlier.resuming() {
             log_warn!("Option --start-delay is being ignored as a download is being resumed.");
-        } else if prepared.live
-            && let Some(last) = prepared.last_sq
-        {
-            let (sequence, wait) = start_delay(delay, last, prepared.target_duration);
+        } else if prepared.live {
+            let start = prepared.last_sq.map(|last| start_delay(delay, last, prepared.target_duration));
+            start_sq = start.map(|(sequence, _)| sequence);
+            // The position can be unknown, e.g. of a stream that has just
+            // started. Then it's looked up after the delay, which must be
+            // longer than the time between two lookups.
+            let wait = start.map_or(delay.max(Duration::from_secs(DEFAULT_POLL_SECS + 1)), |(_, wait)| wait);
             log_general!("Waiting {} before starting to download...", seconds_to_duration_and_time_str(wait.as_secs()));
-            log_debug!("Will start from sequence {sequence} [current is {last}]");
+            log_debug!("Will start from sequence {start_sq:?} [current is {:?}]", prepared.last_sq);
             if !sleep_wall_clock(&cancel, wait).await {
                 return interrupt.cancel_code();
             }
-            start_sq = Some(sequence);
             if wait > Duration::from_secs(DEFAULT_POLL_SECS)
                 && let Some(extractor) = prepared.extractor.as_mut()
             {
@@ -171,6 +173,14 @@ pub(super) async fn download(
                             return 1;
                         }
                     }
+                }
+            }
+            if start_sq.is_none() {
+                start_sq = prepared.last_sq;
+                if start_sq.is_none() {
+                    log_warn!(
+                        "The stream's current position couldn't be determined, so --start-delay is ignored and it's recorded from the beginning."
+                    );
                 }
             }
         }

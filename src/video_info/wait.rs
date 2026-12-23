@@ -4,7 +4,7 @@ use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
 
 use super::Extractor;
-use super::player::{Outcome, POLL};
+use super::player::Outcome;
 use crate::console::{explain, get_user_input};
 use crate::stream_meta::local_unix_timestamp;
 use crate::types::player_response::PLAYABLE_OFFLINE;
@@ -41,6 +41,29 @@ pub(super) struct OfflineWaitState {
     pub poll: PollTimer,
     pub secs_late: u64,
     pub wait_on_channel: bool,
+    /// The start time being waited for (Unix seconds).
+    pub scheduled: Option<i64>,
+}
+
+/// A scheduled stream is looked up again this often, since it can start
+/// early, move, or be cancelled. Go looked only at the scheduled time.
+const SCHEDULED_RECHECK_SECS: i64 = 3600;
+
+/// Time between checks of a stream that is `late` seconds late. One that
+/// isn't live after 10 minutes may take hours, or never start.
+pub(super) fn late_poll_secs(late: u64) -> u64 {
+    if late < 600 { DEFAULT_POLL_SECS } else { 60 }
+}
+
+/// `scheduled`, unless it has passed.
+pub(super) fn still_ahead(scheduled: Option<i64>) -> Option<i64> {
+    scheduled.filter(|start| *start > OffsetDateTime::now_utc().unix_timestamp())
+}
+
+/// Sleeps until `start` or the next recheck, whichever is first.
+pub(super) async fn sleep_until_recheck(cancel: &CancellationToken, start: i64) -> bool {
+    let recheck = OffsetDateTime::now_utc().unix_timestamp() + SCHEDULED_RECHECK_SECS;
+    sleep_until_unix(cancel, start.min(recheck)).await
 }
 
 pub(super) enum OfflineStep {
@@ -50,7 +73,7 @@ pub(super) enum OfflineStep {
 
 /// Sleeps until `unix` in chunks of at most 60 s, re-checking the wall clock
 /// because tokio's timer stops while the system is suspended.
-pub(super) async fn sleep_until_unix(cancel: &CancellationToken, unix: i64) -> bool {
+async fn sleep_until_unix(cancel: &CancellationToken, unix: i64) -> bool {
     loop {
         let left = unix - OffsetDateTime::now_utc().unix_timestamp();
         if left <= 0 {
@@ -147,6 +170,15 @@ impl Extractor {
         Some(Duration::from_secs(until_start.map_or(DEFAULT_POLL_SECS, |seconds| seconds as u64)))
     }
 
+    /// After a recheck of a scheduled stream that failed: a passing error
+    /// shouldn't end a wait of days, so it goes on until the next one.
+    /// `None` if no start time is ahead, `Some(false)` if cancelled.
+    pub(super) async fn wait_on_after(&self, state: &OfflineWaitState, problem: &str) -> Option<bool> {
+        let start = still_ahead(state.scheduled)?;
+        log_debug!("Could not look up the scheduled stream again: {problem}");
+        Some(sleep_until_recheck(&self.cancel, start).await)
+    }
+
     pub(super) async fn handle_offline(
         &mut self,
         player_response: &PlayerResponse,
@@ -204,18 +236,23 @@ impl Extractor {
 
         let until = scheduled - OffsetDateTime::now_utc().unix_timestamp();
         if until > 0 {
-            if !state.first_wait {
-                log_general!("Stream rescheduled.");
+            if state.scheduled == Some(scheduled) {
+                log_debug!("The stream is still scheduled for {}", local_unix_timestamp(scheduled));
+            } else {
+                if !state.first_wait {
+                    log_general!("Stream rescheduled.");
+                }
+                log_general!(
+                    "Stream starts at {} in {until} seconds. Waiting for this time to elapse...",
+                    // The time actually waited for; `startTimestamp` can be empty
+                    // or stale after a reschedule.
+                    local_unix_timestamp(scheduled)
+                );
             }
             state.first_wait = false;
             state.secs_late = 0;
-            log_general!(
-                "Stream starts at {} in {until} seconds. Waiting for this time to elapse...",
-                // The time actually waited for; `startTimestamp` can be empty
-                // or stale after a reschedule.
-                local_unix_timestamp(scheduled)
-            );
-            if !sleep_until_unix(&self.cancel, scheduled).await {
+            state.scheduled = Some(scheduled);
+            if !sleep_until_recheck(&self.cancel, scheduled).await {
                 return OfflineStep::Return(Outcome::NotUsable);
             }
             return OfflineStep::Continue;
@@ -225,11 +262,17 @@ impl Extractor {
             log_general!("Stream should have started. Checking back every {DEFAULT_POLL_SECS} seconds");
             state.first_wait = false;
         }
-        if !sleep_wall_clock(&self.cancel, POLL).await {
-            return OfflineStep::Return(Outcome::NotUsable);
+        if self.wait_while_late(state).await { OfflineStep::Continue } else { OfflineStep::Return(Outcome::NotUsable) }
+    }
+
+    /// Returns `false` if cancelled.
+    pub(super) async fn wait_while_late(&self, state: &mut OfflineWaitState) -> bool {
+        let secs = late_poll_secs(state.secs_late);
+        if !sleep_wall_clock(&self.cancel, Duration::from_secs(secs)).await {
+            return false;
         }
-        state.secs_late += DEFAULT_POLL_SECS;
-        log_general!("Stream is {} seconds late...", state.secs_late);
-        OfflineStep::Continue
+        state.secs_late += secs;
+        log::late_status(state.secs_late, state.poll.newlines);
+        true
     }
 }

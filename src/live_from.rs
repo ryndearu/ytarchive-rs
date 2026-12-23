@@ -62,6 +62,11 @@ pub fn is_offset(value: &str) -> bool {
     matches!(parse_live_from(value), Ok(Some((_, duration))) if !duration.is_zero())
 }
 
+/// Whether `value` counts back from now, like `-30m`.
+pub fn looks_back(value: &str) -> bool {
+    matches!(parse_live_from(value), Ok(Some((true, _))))
+}
+
 /// Resolves `--live-from` (`now`, `-DURATION`, or `DURATION`/time string)
 /// against the current stream position.
 pub fn resolve_live_from(value: &str, last_sq: u64, target_duration: u32) -> Result<LiveFrom> {

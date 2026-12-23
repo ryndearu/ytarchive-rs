@@ -2,7 +2,8 @@
 
 - **Members-only streams and cookies** with a real account.
 - **`--sqlite` on a hard disk or network share**: on NVMe limited to 5 MB/s, one insert paused up to about 3.4 s.
+- **A stream over 10 minutes late** (checked every 60 seconds from then on).
 - **Sleep/suspend during the 15-second extraction cooldown.**
 - **The default consent cookie from an EU/EEA address.**
-- **Several recordings at once with `--simultaneous-streams`:** for over 7 hours, and when YouTube ends one of them (it isn't recorded again).
-- **A recording over 7 hours:** it goes on without gaps after the first URLs expire (about 6 hours).
+- **YouTube ending one of several recordings with `--simultaneous-streams`** (it isn't recorded again).
+- **A real recording over 7 hours**, also with `--simultaneous-streams`: URLs that expire (after about 6 hours) were only simulated.

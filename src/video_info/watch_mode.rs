@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use super::{ENDED_MESSAGE, Extractor, player, ytdlp_mode};
 use crate::error::{Error, YtdlpFailure};
 use crate::stream_meta::{format_info_from_player_response, local_timestamp};
@@ -58,6 +60,12 @@ impl Extractor {
                         "The stream on the channel ({}) can't be downloaded ({error}); continuing to check the channel.",
                         self.video_id
                     );
+                    let secs = if blocked {
+                        self.blocked_backoff.failed(None);
+                        self.blocked_backoff.wait(Duration::from_secs(secs)).as_secs()
+                    } else {
+                        secs
+                    };
                     self.skip_channel_stream(secs, blocked).await;
                     return None;
                 }
@@ -80,6 +88,7 @@ impl Extractor {
                 return None;
             }
         };
+        self.blocked_backoff.reset();
         self.apply_timing(info.last_sq.filter(|last| *last > 0), info.target_duration);
         // A cached watch page can still say live after yt-dlp sees the
         // stream ended.
