@@ -76,14 +76,25 @@ pub async fn write_file_with_mode(path: &Path, data: impl AsRef<[u8]> + Send + '
     res
 }
 
-/// Runs a file operation, retrying briefly on Windows when antivirus or an
-/// indexer holds a transient lock on the state, storage, or temp file
-/// (access-denied 5, sharing-violation 32, lock-violation 33), or a deleted
-/// file it holds still keeps a folder from being removed (not-empty 145).
+/// How often to retry an operation on a locked file; the wait starts at 10 ms
+/// and doubles each time.
+#[derive(Clone, Copy)]
+pub enum LockRetries {
+    /// 70 ms in all, for files written again and again during a download.
+    Few = 3,
+    /// 5 seconds in all, for a finished recording: antivirus or OneDrive can
+    /// hold a file of many GB that long.
+    Many = 9,
+}
+
+/// Runs a file operation, retrying on Windows when antivirus or an indexer
+/// holds a transient lock on the state, storage, or temp file (access-denied
+/// 5, sharing-violation 32, lock-violation 33), or a deleted file it holds
+/// still keeps a folder from being removed (not-empty 145).
 #[cfg(windows)]
-pub fn with_lock_retry(mut operation: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+pub fn with_lock_retry(retries: LockRetries, mut operation: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     let mut delay = Duration::from_millis(10);
-    for _ in 0..3 {
+    for _ in 0..retries as u32 {
         match operation() {
             Ok(()) => return Ok(()),
             Err(error)
@@ -100,18 +111,26 @@ pub fn with_lock_retry(mut operation: impl FnMut() -> io::Result<()>) -> io::Res
 }
 
 #[cfg(not(windows))]
-pub fn with_lock_retry(mut operation: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+pub fn with_lock_retry(_: LockRetries, mut operation: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     operation()
 }
 
-#[expect(clippy::disallowed_methods, reason = "this is what to use instead")]
 pub fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
-    with_lock_retry(|| fs::rename(from, to))
+    rename_retrying(LockRetries::Few, from, to)
 }
 
 #[expect(clippy::disallowed_methods, reason = "this is what to use instead")]
+fn rename_retrying(retries: LockRetries, from: &Path, to: &Path) -> io::Result<()> {
+    with_lock_retry(retries, || fs::rename(from, to))
+}
+
 pub fn remove_file_with_retry(path: &Path) -> io::Result<()> {
-    with_lock_retry(|| fs::remove_file(path))
+    remove_retrying(LockRetries::Few, path)
+}
+
+#[expect(clippy::disallowed_methods, reason = "this is what to use instead")]
+fn remove_retrying(retries: LockRetries, path: &Path) -> io::Result<()> {
+    with_lock_retry(retries, || fs::remove_file(path))
 }
 
 async fn remove_file_with_retry_async(path: PathBuf) -> io::Result<()> {
@@ -182,7 +201,7 @@ fn place(src: &Path, dst: &Path, mode: u32, cancel: &CancellationToken) -> io::R
     if src == dst {
         return Ok(Placed::Not);
     }
-    match rename_with_retry(src, dst) {
+    match rename_retrying(LockRetries::Many, src, dst) {
         Ok(()) => {
             crate::log_info!("Moving file {} to {}", src.display(), dst.display());
             return Ok(Placed::Renamed);
@@ -233,7 +252,7 @@ pub fn move_together(files: &[(PathBuf, PathBuf)], mode: u32, cancel: &Cancellat
         }
     }
     for (src, _, _) in placed.iter().filter(|(_, _, how)| *how == Placed::Copied) {
-        if let Err(error) = remove_file_with_retry(src) {
+        if let Err(error) = remove_retrying(LockRetries::Many, src) {
             crate::log_warn!("{} was copied but couldn't be deleted: {error}", src.display());
         }
     }
@@ -244,8 +263,8 @@ fn move_back(placed: &[(&PathBuf, &PathBuf, Placed)]) {
     for (src, dst, how) in placed {
         let undone = match how {
             Placed::Not => continue,
-            Placed::Renamed => rename_with_retry(dst, src),
-            Placed::Copied => remove_file_with_retry(dst),
+            Placed::Renamed => rename_retrying(LockRetries::Many, dst, src),
+            Placed::Copied => remove_retrying(LockRetries::Many, dst),
         };
         match undone {
             Ok(()) => crate::log_info!("Moved {} back to {}", dst.display(), src.display()),
@@ -256,7 +275,7 @@ fn move_back(placed: &[(&PathBuf, &PathBuf, Placed)]) {
 
 /// Deletes `path` if it exists, logging (not returning) errors.
 pub fn try_delete(path: &Path) {
-    match remove_file_with_retry(path) {
+    match remove_retrying(LockRetries::Many, path) {
         Ok(()) => crate::log_info!("Deleting file {}", path.display()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => crate::log_warn!("Error deleting file {}: {error}", path.display()),

@@ -6,7 +6,7 @@ use crate::error::{Error, Result};
 use crate::types::{DownloadState, FormatInfo, Options};
 use crate::util::filename::{MAX_FILENAME_LEN, SUFFIX_ROOM, format_filename_untruncated};
 use crate::util::{
-    NameStyle, apply_mode, create_temp_dir, format_filename, portable_file_name, remove_file_with_retry,
+    LockRetries, NameStyle, apply_mode, create_temp_dir, format_filename, portable_file_name, remove_file_with_retry,
     sterilize_filename, try_delete, with_lock_retry,
 };
 use crate::{log_debug, log_error, log_warn};
@@ -75,14 +75,14 @@ impl OutputPlan {
                 .is_some_and(|extension| matches!(extension, "old" | "old-wal" | "old-shm"))
         });
         if kept.is_empty() {
-            if let Err(error) = with_lock_retry(|| fs::remove_dir_all(&self.temp_dir)) {
+            if let Err(error) = with_lock_retry(LockRetries::Many, || fs::remove_dir_all(&self.temp_dir)) {
                 log_warn!("Error removing temporary directory {}: {error}", self.temp_dir.display());
             }
             return;
         }
         for path in others {
             let removed = if path.is_dir() {
-                with_lock_retry(|| fs::remove_dir_all(&path))
+                with_lock_retry(LockRetries::Many, || fs::remove_dir_all(&path))
             } else {
                 remove_file_with_retry(&path)
             };
@@ -170,6 +170,19 @@ pub fn final_location(opts: &Options, format_info: &FormatInfo) -> Result<(PathB
     Ok((dir, name))
 }
 
+/// Cuts a folder name to the 255 that file systems allow: UTF-16 units on
+/// Windows, bytes elsewhere.
+fn shorten_folder_name(name: &str) -> &str {
+    let mut length = 0;
+    for (index, character) in name.char_indices() {
+        length += if cfg!(windows) { character.len_utf16() } else { character.len_utf8() };
+        if length > 255 {
+            return name.get(..index).unwrap_or(name);
+        }
+    }
+    name
+}
+
 fn output_dir(opts: &Options, full: &str, style: NameStyle) -> PathBuf {
     let mut dir = Path::new(full).parent().map(Path::to_path_buf).unwrap_or_default();
     // Relative templates must stay relative (a value can't make them absolute).
@@ -181,15 +194,17 @@ fn output_dir(opts: &Options, full: &str, style: NameStyle) -> PathBuf {
     // With --windows-filenames, folder names from the template (e.g.
     // %(channel)s) must be valid on Windows too; drive prefixes, roots, `.`
     // and `..` are kept as-is.
-    if style.windows {
-        dir = dir
-            .components()
-            .map(|component| match component {
-                Component::Normal(name) => PathBuf::from(portable_file_name(&name.to_string_lossy())),
-                other => PathBuf::from(other.as_os_str()),
-            })
-            .collect();
-    }
+    dir = dir
+        .components()
+        .map(|component| match component {
+            Component::Normal(name) => {
+                let name = name.to_string_lossy();
+                let name = shorten_folder_name(&name);
+                PathBuf::from(if style.windows { portable_file_name(name) } else { name.to_string() })
+            }
+            other => PathBuf::from(other.as_os_str()),
+        })
+        .collect();
     if dir.as_os_str().is_empty() {
         dir = PathBuf::from(".");
     }
@@ -378,6 +393,10 @@ mod tests {
         // `..` in the template itself is kept.
         let (dir, _) = final_location(&opts("../%(title)s", true), &info).unwrap();
         assert_eq!(dir, path::absolute("..").unwrap());
+
+        let (dir, _) = final_location(&opts("%(title)s/%(id)s", false), &format_info(&"あ".repeat(300))).unwrap();
+        let folder = dir.file_name().unwrap().to_str().unwrap();
+        assert_eq!(folder.chars().count(), if cfg!(windows) { 255 } else { 85 }, "a folder name of 255 at most");
     }
 
     #[test]

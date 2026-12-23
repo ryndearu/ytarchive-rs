@@ -141,7 +141,7 @@ pub struct Cli {
     /// Sanitize filenames only minimally (default on other than Windows).
     #[arg(long, help_heading = FILESYSTEM)]
     pub no_windows_filenames: bool,
-    /// Don't shorten titles to fit Windows' 260-character path limit (ffmpeg may need long paths enabled in Windows).
+    /// Don't shorten titles to fit Windows' 260-character path limit (needs ffmpeg 5.1 or newer).
     #[arg(long, help_heading = FILESYSTEM)]
     pub no_path_limit: bool,
     /// Use lookalike characters in place of forbidden filename characters.

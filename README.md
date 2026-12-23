@@ -128,7 +128,7 @@ Flag names match Go ytarchive, and Go-style single-dash long flags (`-threads 4`
         --temporary-dir <DIR>           Directory for temporary files (created if missing; also -td) [default: the output file's folder; .state files in the current folder]
         --windows-filenames             Force filenames to be Windows-compatible (default on Windows)
         --no-windows-filenames          Sanitize filenames only minimally (default on other than Windows)
-        --no-path-limit                 Don't shorten titles to fit Windows' 260-character path limit (ffmpeg may need long paths enabled in Windows)
+        --no-path-limit                 Don't shorten titles to fit Windows' 260-character path limit (needs ffmpeg 5.1 or newer)
     -l, --lookalike-chars               Use lookalike characters in place of forbidden filename characters
         --write-description             Write the description to a separate file
         --write-thumbnail               Write the thumbnail to a separate file
@@ -222,7 +222,7 @@ The command in `.ffmpeg.txt` (`--write-mux-file`) works in cmd and PowerShell. U
 ### File names
 
 - `--windows-filenames` (default on Windows) replaces characters Windows forbids (`<>:"/\|?*`, control characters), renames reserved names (`CON`, `NUL`, …) in folders too, and shortens titles so every file stays within the 260-character path limit. Use it on Linux/macOS for files headed to Windows.
-- `--no-path-limit` keeps full titles. ffmpeg and other tools may then need Windows' `LongPathsEnabled` setting.
+- `--no-path-limit` keeps full titles. ffmpeg 5.1 and newer can write such paths; older versions and other tools may need Windows' `LongPathsEnabled` setting.
 - `--no-windows-filenames` (default on Linux and macOS) only replaces path separators. On Windows, a title with `?` or `:` can't be saved, and ytarchive stops without merging.
 - Resume state (`{id}.f{itag}.state`) goes to `--temporary-dir`, or the current folder. Resume from the same folder; a different `-o` still finds it by video ID.
 - One ytarchive at a time can record a stream in a folder (`{id}.f{itag}.lock` marks it). To record it twice, use another folder or `--temporary-dir`.
@@ -272,6 +272,19 @@ By default, a stream that goes private mid-recording ends the download. With `--
 yt-dlp does the extraction, so pass PO tokens to it with `--ytdlp-opts`, e.g. `--ytdlp-opts "--extractor-args youtube:po_token=..."`. yt-dlp doesn't merge `youtube:` extractor args: these replace any from your yt-dlp config, so repeat the ones you need. Cookies (`-c cookies.txt`, Netscape format) are used by yt-dlp and by ytarchive's own requests to the watch, `/live`, and `/streams` pages.
 
 yt-dlp gets the cookies file itself, so it can save refreshed cookies back. If it can't read the file, ytarchive warns and passes a repaired copy instead, and cookies refreshed in that run aren't saved back. Several ytarchive programs can use the same file; they take turns running yt-dlp. JSON cookie exports aren't supported.
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Recorded and muxed, also after Ctrl-C and choosing to merge |
+| 1 | Nothing was recorded, saving or muxing it failed, or Ctrl-C at a question before recording |
+| 2 | Stopped with Ctrl-C without merging, or a mistake in the options |
+| 130 | Stopped with a second Ctrl-C |
+| 143 | Stopped by SIGTERM, or by closing the window on Windows |
+| other | ffmpeg's own exit code (128 plus the signal if one killed it) |
+
+With several streams it's the highest code. `--monitor-channel` runs until it's stopped, and a stream that failed earlier doesn't change its code.
 
 ## Credits
 
