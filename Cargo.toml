@@ -23,7 +23,7 @@ rustls = { version = "0.23.49", default-features = false, features = ["ring", "s
 rusqlite = { version = "0.44.0", default-features = false, features = ["blob", "bundled", "cache"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 time = { version = "0.3.55", default-features = false, features = ["formatting", "local-offset", "macros", "parsing"] }
 tokio = { version = "1.55.0", features = ["rt", "macros", "fs", "io-util", "process", "signal", "sync", "time"] }
 tokio-util = "0.7.20"
@@ -48,6 +48,8 @@ expect_used = "deny"
 indexing_slicing = "deny"
 string_slice = "deny"
 let_underscore_must_use = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
 
 [profile.release]
 opt-level = "s"
@@ -63,7 +65,7 @@ opt-level = 0
 overflow-checks = true
 debug-assertions = true
 lto = "off"
-codegen-units = 256
+codegen-units = 128
 incremental = true
 
 # File and line in backtraces, at 40% of the full debug info's size.

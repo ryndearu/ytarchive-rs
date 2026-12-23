@@ -80,29 +80,15 @@ pub fn complete_codec_order(preferred: &[VideoCodec]) -> [VideoCodec; 3] {
 /// Parses a slash-delimited codec list (`vp9/h264`); `best`/`any` mean the
 /// default order. `None` for an empty list, like an empty quality.
 pub fn parse_codec_list(text: &str) -> Option<[VideoCodec; 3]> {
-    let mut preferred = [VideoCodec::Av1; 3];
-    let mut len = 0usize;
+    let mut preferred = Vec::new();
     for part in text.split('/').map(str::trim).filter(|part| !part.is_empty()) {
         if part.eq_ignore_ascii_case("best") || part.eq_ignore_ascii_case("any") {
-            for codec in BEST_CODEC_ORDER {
-                if preferred.get(..len).is_some_and(|head| !head.contains(&codec))
-                    && let Some(slot) = preferred.get_mut(len)
-                {
-                    *slot = codec;
-                    len += 1;
-                }
-            }
+            preferred.extend(BEST_CODEC_ORDER);
         } else {
-            let codec = VideoCodec::parse(part)?;
-            if preferred.get(..len).is_some_and(|head| !head.contains(&codec))
-                && let Some(slot) = preferred.get_mut(len)
-            {
-                *slot = codec;
-                len += 1;
-            }
+            preferred.push(VideoCodec::parse(part)?);
         }
     }
-    (len > 0).then(|| complete_codec_order(preferred.get(..len).unwrap_or_default()))
+    (!preferred.is_empty()).then(|| complete_codec_order(&preferred))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -209,6 +195,4 @@ pub struct Options {
 
     pub log_level: LogLevel,
     pub status_newlines: bool,
-    #[cfg(test)]
-    pub test_ytdlp_stdout: Option<String>,
 }

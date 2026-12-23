@@ -92,6 +92,7 @@ pub struct Interrupt {
 }
 
 impl Interrupt {
+    #[expect(clippy::disallowed_methods, reason = "belongs to the whole program, not one stream")]
     pub fn install() -> Arc<Self> {
         let interrupt = Arc::new(Self { signal: AtomicI32::new(0), token: CancellationToken::new() });
         tokio::spawn({

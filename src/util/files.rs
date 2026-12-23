@@ -104,10 +104,12 @@ pub fn with_lock_retry(mut operation: impl FnMut() -> io::Result<()>) -> io::Res
     operation()
 }
 
+#[expect(clippy::disallowed_methods, reason = "this is what to use instead")]
 pub fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
     with_lock_retry(|| fs::rename(from, to))
 }
 
+#[expect(clippy::disallowed_methods, reason = "this is what to use instead")]
 pub fn remove_file_with_retry(path: &Path) -> io::Result<()> {
     with_lock_retry(|| fs::remove_file(path))
 }

@@ -92,11 +92,11 @@ pub async fn report_progress(
 }
 
 tokio::task_local! {
-    /// ID of the stream a task records for the channel monitor.
+    /// ID of the stream a task records, for channel recordings.
     static STREAM: Arc<str>;
 }
 
-/// Streams the channel monitor is recording or muxing.
+/// Streams of a channel being recorded or muxed.
 static RECORDING: AtomicUsize = AtomicUsize::new(0);
 
 struct RecordingGuard;
@@ -107,8 +107,8 @@ impl Drop for RecordingGuard {
     }
 }
 
-/// Runs the recording of `video_id`, one of a channel's streams. While several run, the
-/// log lines of each start with its ID.
+/// Runs the recording of `video_id`, one of a channel's streams. While
+/// several run, the log lines of each start with its ID.
 pub fn for_stream<F: Future>(video_id: &str, recording: F) -> impl Future<Output = F::Output> + use<F> {
     let video_id = Arc::from(video_id);
     async move {
@@ -120,6 +120,7 @@ pub fn for_stream<F: Future>(video_id: &str, recording: F) -> impl Future<Output
 
 /// `tokio::spawn` for part of a recording: a spawned task doesn't inherit
 /// the ID on its own.
+#[expect(clippy::disallowed_methods, reason = "this is what to use instead")]
 pub fn spawn_for_stream<F>(task: F) -> JoinHandle<F::Output>
 where
     F: Future + Send + 'static,
@@ -150,6 +151,7 @@ pub fn stream_label() -> String {
 }
 
 /// Tokio's `spawn_blocking` for part of a recording, keeping the ID too.
+#[expect(clippy::disallowed_methods, reason = "this is what to use instead")]
 pub fn spawn_blocking<F, R>(work: F) -> JoinHandle<R>
 where
     F: FnOnce() -> R + Send + 'static,

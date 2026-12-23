@@ -37,15 +37,9 @@ impl Cli {
         if let Some(list) = self.codec {
             return Some(list.0);
         }
-        let mut flagged = [VideoCodec::Av1; 3];
-        let mut len = 0usize;
-        for (codec, on) in [(VideoCodec::Av1, self.av1), (VideoCodec::Vp9, self.vp9), (VideoCodec::H264, self.h264)] {
-            if on && let Some(slot) = flagged.get_mut(len) {
-                *slot = codec;
-                len += 1;
-            }
-        }
-        (len > 0).then(|| complete_codec_order(flagged.get(..len).unwrap_or_default()))
+        let flags = [(VideoCodec::Av1, self.av1), (VideoCodec::Vp9, self.vp9), (VideoCodec::H264, self.h264)];
+        let flagged: Vec<VideoCodec> = flags.into_iter().filter(|(_, on)| *on).map(|(codec, _)| codec).collect();
+        (!flagged.is_empty()).then(|| complete_codec_order(&flagged))
     }
 
     pub fn into_options(self) -> Result<Options> {
@@ -251,8 +245,6 @@ impl Cli {
             proxy: self.proxy,
             log_level,
             status_newlines: self.newline,
-            #[cfg(test)]
-            test_ytdlp_stdout: None,
         };
 
         Ok(options)

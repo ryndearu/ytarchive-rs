@@ -8,11 +8,11 @@ use std::process::{Child, Command, Stdio};
 #[cfg(windows)]
 use std::sync::OnceLock;
 
-use tokio::task::spawn_blocking;
 #[cfg(windows)]
 use winapi_util::console;
 
 use crate::interrupt::enter_prompt;
+use crate::log::spawn_blocking;
 use crate::{log, log_debug, printer};
 
 pub struct ConsoleGuard {

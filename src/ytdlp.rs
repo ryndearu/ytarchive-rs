@@ -255,10 +255,6 @@ fn stderr_error_line(stderr: &str) -> &str {
 }
 
 async fn run(opts: &Options, url: &str, ignore_no_formats: bool, cancel: &CancellationToken) -> Result<String> {
-    #[cfg(test)]
-    if let Some(stdout) = &opts.test_ytdlp_stdout {
-        return Ok(stdout.clone());
-    }
     // yt-dlp rewrites its cookies file as it exits, so with several streams
     // recorded at once, another run could read half of it.
     static COOKIES_FILE: Mutex<()> = Mutex::const_new(());

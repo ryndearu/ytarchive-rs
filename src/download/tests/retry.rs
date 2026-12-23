@@ -1,10 +1,15 @@
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use tokio::time::{sleep, timeout};
+use tokio_util::sync::CancellationToken;
 
 use super::super::fragment::{RetryDecision, continue_fragment_download};
 use super::*;
+use crate::input_url::InputUrl;
+use crate::log::spawn_for_stream;
 use crate::types::{DEFAULT_FRAG_MAX_TRIES, FragThreadState, StreamProgress};
+use crate::video_info::Extractor;
 
 fn moved(downloaded: u64) -> StreamProgress {
     StreamProgress { downloaded, ..Default::default() }
@@ -21,7 +26,7 @@ async fn a_stream_that_ends_mid_download_is_finished() {
     let session = session_for(opts(2, false), &url, true);
     let (stream_params, _rx) = params(&dir, 10, DownloadState::default());
     // While live the workers keep asking for fragment 11, which never comes.
-    tokio::spawn({
+    spawn_for_stream({
         let session = session.clone();
         async move {
             sleep(Duration::from_millis(80)).await;
@@ -152,6 +157,24 @@ async fn a_response_that_is_not_media_is_retried() {
     }
 }
 
+/// The path and options of a program that answers like yt-dlp for a stream
+/// that ended, with `url` for the audio.
+fn fake_ytdlp(dir: &Path, url: &str) -> (String, Vec<String>) {
+    let format = format!(r#"{{"format_id":"140","url":"{url}","protocol":"http_dash_segments"}}"#);
+    let answer = format!(r#"{{"id":"vid","live_status":"post_live","formats":[{format}]}}"#);
+    if cfg!(windows) {
+        fs::write(dir.join("answer.json"), answer).unwrap();
+        let script = dir.join("yt-dlp.cmd");
+        fs::write(&script, "@type \"%~dp0answer.json\"").unwrap();
+        (script.to_str().unwrap().into(), Vec::new())
+    } else {
+        // Running a file just written can fail while another test starts a
+        // program ("Text file busy"); `echo` prints the answer among the
+        // other arguments, on a line of its own.
+        ("echo".into(), vec![format!("\n{answer}\n")])
+    }
+}
+
 #[tokio::test]
 async fn refreshed_url_is_retried_after_403_on_ended_stream() {
     for (query, frag_max_tries, forbidden_count) in [("", 2, 2), ("&expire=1", 2, 1), ("", 10, 3)] {
@@ -165,15 +188,16 @@ async fn refreshed_url_is_retried_after_403_on_ended_stream() {
         let expired_url = serve_until(5, vec![], 0, Some(on_forbidden)).await + query;
         let fresh_url = serve(5, vec![]).await;
         let dir = temp_dir("refresh-403-ended");
-        let session = Session::for_test_with_refresh(
-            Options { frag_max_tries, ..opts(1, false) },
-            Some(FragmentUrl::with_sq_param(&expired_url)),
-            false,
-            Arc::new({
-                let fresh = FragmentUrl::with_sq_param(&fresh_url);
-                move || Some(fresh.clone())
-            }),
-        );
+        let (ytdlp_path, ytdlp_opts) = fake_ytdlp(&dir, &fresh_url);
+        let options =
+            Options { frag_max_tries, ytdlp_info: true, ytdlp_path, ytdlp_opts, audio_only: true, ..opts(1, false) };
+        let options = Arc::new(options);
+        let input = InputUrl::Video { id: "vid".into() };
+        let mut extractor =
+            Extractor::new(options.clone(), test_http::client(), CancellationToken::new(), &input, &HashSet::new());
+        extractor.in_progress = true;
+        let expired = Some(FragmentUrl::with_sq_param(&expired_url));
+        let session = Session::for_test_with(options, expired, false, Some(extractor));
         let out = download_quickly(session, &dir, 5).await;
         assert_complete(&out, &dir, 5);
         assert_eq!(forbidden.load(Ordering::Relaxed), forbidden_count, "{query:?}, {frag_max_tries} tries");

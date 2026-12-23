@@ -1,3 +1,9 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-indexing-slicing-in-tests = true
+disallowed-methods = [
+    { path = "tokio::spawn", reason = "log lines lose the stream's ID; use log::spawn_for_stream" },
+    { path = "tokio::task::spawn_blocking", reason = "log lines lose the stream's ID; use log::spawn_blocking" },
+    { path = "std::fs::rename", reason = "fails while a virus scanner has the file open; use util::rename_with_retry" },
+    { path = "std::fs::remove_file", reason = "fails while a virus scanner has the file open; use util::remove_file_with_retry" },
+]

@@ -20,7 +20,7 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (fork of 
 - `.cargo/config.toml` builds SQLite without the parts `download/db_sink.rs` doesn't use (JSON, full-text search, R-tree); remove the flag there before using one.
 - Measured, keep as is: Tokio `current_thread` (less CPU and memory, same speed), the default allocator (mimalloc used 2–4× the memory), unboxed rarely awaited futures.
 - Blocking work (files, SQLite) goes in `spawn_blocking`, or it stalls every download.
-- Several recordings can run at once (`run/mod`, `run/monitor`): spawn their tasks with `log::spawn_for_stream`, `log::spawn_in_set`, and `log::spawn_blocking`, or log lines lose the stream's ID.
+- Several recordings can run at once (`run/mod`, `run/monitor`): spawn their tasks with `log::spawn_for_stream`, `log::spawn_in_set`, and `log::spawn_blocking`, or log lines lose the stream's ID (clippy checks all but `JoinSet`).
 - Print only through `log` and `printer`: `println!` panics once `| head` has ended, and waits for a frozen terminal. Call `printer::flush_async` before a prompt or a program that prints.
 - Keep panic unwinding: download code catches panicked workers, and `ConsoleGuard` restores the Windows console.
 
@@ -31,7 +31,7 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (fork of 
 - No clippy warnings and no crate-wide `allow(...)`; silence false positives narrowly with `#[expect(..., reason = "...")]`. Delete unused code, deps, and obsolete tests.
 - Dependencies: `cargo add`/`cargo remove`, never edit `Cargo.lock`. Keep each at its newest release within its major (`0.x` counts as major); new majors only when asked.
 - No `unsafe` unless truly necessary (prefer a safe crate). Lifting `#![forbid(unsafe_code)]` needs a good reason and a `// SAFETY:` comment per block.
-- Outside tests: no `unwrap()`/`expect()` (use `?`), unchecked indexing or slicing, or `let _ =` on a `Result` (handle or log it). Enforced by `[lints.clippy]` in `Cargo.toml`; `clippy.toml` exempts tests. Use `util::lock` for mutexes and `util::apply_mode` for permissions that may fail.
+- Outside tests: no `unwrap()`/`expect()` (use `?`), unchecked indexing or slicing, or `let _ =` on a `Result` (handle or log it). Enforced by `[lints.clippy]` in `Cargo.toml`; `clippy.toml` exempts tests and lists functions that have a replacement here (`fs::rename`, `tokio::spawn`, …). Use `util::lock` for mutexes and `util::apply_mode` for permissions that may fail.
 - Clear names. Imports at file top, grouped `std`, external, `crate::`; short one-off paths may stay inline (`std::env::temp_dir()`). Clone/shadow before `async move`.
 - Comments only for a non-obvious why (especially Go differences) or a hidden contract (data copied, what `None` means, why a value is clamped). No summaries or section headers.
 - Times stay in UTC (Unix seconds) until shown to a person: logs, file names, and metadata are local (`util::to_local`).

@@ -16,9 +16,6 @@ use crate::util::{clock_now, elapsed_at_least, lock};
 use crate::video_info::Extractor;
 use crate::{log_debug, log_warn, ytdlp};
 
-#[cfg(test)]
-type RefreshHook = Arc<dyn Fn() -> Option<FragmentUrl> + Send + Sync>;
-
 pub struct Session {
     pub opts: Arc<Options>,
     pub http: Http,
@@ -38,8 +35,6 @@ pub struct Session {
     /// Both clocks at the last URL refresh so system sleep/suspend counts
     /// toward the 5-hour interval while backward clock jumps cannot stall it.
     last_url_refresh: Mutex<(SystemTime, Instant)>,
-    #[cfg(test)]
-    on_refresh: Option<RefreshHook>,
 }
 
 impl Session {
@@ -67,8 +62,6 @@ impl Session {
             known: PerType::default(),
             finished: PerType::default(),
             last_url_refresh: Mutex::new(clock_now()),
-            #[cfg(test)]
-            on_refresh: None,
         };
         session.apply_selection(sel);
         Arc::new(session)
@@ -204,14 +197,6 @@ impl Session {
         if !self.url_is(data_type, current) {
             return self.has_url(data_type);
         }
-        #[cfg(test)]
-        if let Some(hook) = &self.on_refresh {
-            if let Some(url) = hook() {
-                self.set_url(data_type, Some(url));
-                *lock(&self.last_url_refresh) = clock_now();
-            }
-            return self.has_url_other_than(data_type, current);
-        }
         let Some(mutex) = &self.extractor else {
             return false;
         };
@@ -232,25 +217,15 @@ impl Session {
 
     #[cfg(test)]
     pub fn for_test(opts: Options, audio: Option<FragmentUrl>, live: bool) -> Arc<Self> {
-        Self::for_test_inner(opts, audio, live, None)
+        Self::for_test_with(Arc::new(opts), audio, live, None)
     }
 
     #[cfg(test)]
-    pub fn for_test_with_refresh(
-        opts: Options,
+    pub fn for_test_with(
+        opts: Arc<Options>,
         audio: Option<FragmentUrl>,
         live: bool,
-        on_refresh: RefreshHook,
-    ) -> Arc<Self> {
-        Self::for_test_inner(opts, audio, live, Some(on_refresh))
-    }
-
-    #[cfg(test)]
-    fn for_test_inner(
-        opts: Options,
-        audio: Option<FragmentUrl>,
-        live: bool,
-        on_refresh: Option<RefreshHook>,
+        extractor: Option<Extractor>,
     ) -> Arc<Self> {
         let sel = FormatSelection {
             label: "audio_only".into(),
@@ -264,24 +239,7 @@ impl Session {
         } else {
             Http::new(&opts, Default::default()).unwrap()
         };
-        let session = Self {
-            opts: Arc::new(opts),
-            http,
-            cancel: CancellationToken::new(),
-            extractor: None,
-            page_url: String::new(),
-            video_itag: sel.video_itag,
-            live: AtomicBool::new(live),
-            unavailable: AtomicBool::new(false),
-            target_duration: AtomicU32::new(1),
-            urls: PerType::default(),
-            known: PerType::default(),
-            finished: PerType::default(),
-            last_url_refresh: Mutex::new(clock_now()),
-            on_refresh,
-        };
-        session.apply_selection(&sel);
-        Arc::new(session)
+        Self::new(opts, http, CancellationToken::new(), extractor, &sel, live, 1)
     }
 }
 

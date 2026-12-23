@@ -62,13 +62,13 @@ fn run(jobs: &Receiver<Job>) {
     }
 }
 
+#[expect(clippy::print_stdout, clippy::print_stderr, reason = "only the macros' output is captured by the tests")]
 fn write(job: Job) {
     fn write_to(mut stream: impl Write, text: &str) {
         // There's nowhere left to report an error to.
         stream.write_all(text.as_bytes()).and_then(|()| stream.flush()).ok();
     }
     match job {
-        // Only the macros' output is captured by the tests.
         Job::Stdout(text) if cfg!(test) => print!("{text}"),
         Job::Stderr(text) if cfg!(test) => eprint!("{text}"),
         Job::Stdout(text) => write_to(io::stdout(), &text),
@@ -104,6 +104,7 @@ pub fn stderr(text: impl Into<String>) {
 
 /// `flush` for before a prompt or a program that prints too: other recordings
 /// go on while it waits.
+#[expect(clippy::disallowed_methods, reason = "logs nothing")]
 pub async fn flush_async() {
     // An error means the runtime is shutting down.
     tokio::task::spawn_blocking(flush).await.ok();

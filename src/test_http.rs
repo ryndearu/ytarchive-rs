@@ -61,6 +61,7 @@ pub fn client() -> Http {
 /// Serves HTTP/1.1 (with keep-alive) on 127.0.0.1 until the test's runtime
 /// stops. `respond` gets the request line and headers and returns the whole
 /// response, or `None` to hang up without one (a transport error).
+#[expect(clippy::disallowed_methods, reason = "a server belongs to no stream")]
 pub async fn serve<Respond, Reply>(respond: Respond) -> SocketAddr
 where
     Respond: Fn(String) -> Reply + Send + Sync + 'static,
