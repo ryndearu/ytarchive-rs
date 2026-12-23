@@ -84,11 +84,6 @@ impl Signals {
             signal = self.sigterm.recv() => signal.map(|()| 143),
         }
     }
-
-    #[cfg(not(any(windows, unix)))]
-    async fn recv(&mut self) -> Option<i32> {
-        tokio::signal::ctrl_c().await.ok().map(|()| 130)
-    }
 }
 
 pub struct Interrupt {
@@ -102,7 +97,15 @@ impl Interrupt {
         tokio::spawn({
             let interrupt = interrupt.clone();
             async move {
-                let Ok(mut signals) = Signals::new() else { return };
+                let mut signals = match Signals::new() {
+                    Ok(signals) => signals,
+                    Err(error) => {
+                        log_warn!(
+                            "Ctrl-C can't be handled ({error}): it will end ytarchive at once, without merging. Run the same command again to resume."
+                        );
+                        return;
+                    }
+                };
                 while let Some(code) = signals.recv().await {
                     let quiet = log::level() <= LogLevel::Quiet;
                     let already_interrupted =

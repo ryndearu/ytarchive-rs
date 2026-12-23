@@ -203,10 +203,16 @@ async fn finish_skips_muxing_when_move_fails() {
 /// data is then the only complete copy, so it stays.
 #[tokio::test]
 async fn output_cut_short_keeps_the_ts_files() {
-    let (_dir, plan, state_file) = downloaded("cut-short");
+    let (dir, plan, state_file) = downloaded("cut-short");
     // Exits with 0 whatever the arguments, and writes nothing.
-    let program = if cfg!(windows) { "cmd" } else { "true" };
-    let opts = Options { ffmpeg_path: program.into(), ..Default::default() };
+    let program = if cfg!(windows) {
+        let script = dir.join("ffmpeg.cmd");
+        fs::write(&script, "@exit /b 0").unwrap();
+        script.to_str().unwrap().to_string()
+    } else {
+        "true".into()
+    };
+    let opts = Options { ffmpeg_path: program, ..Default::default() };
     fs::write(plan.temp(".f140.ts"), [0; 80_000]).unwrap();
     let mut finish = finish_of(&opts, &plan, &state_file);
     assert_eq!(finish.finish().await, 1);

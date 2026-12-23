@@ -4,9 +4,12 @@
 
 use std::io::{self, Write};
 use std::sync::OnceLock;
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::thread;
 use std::time::Duration;
+
+use crate::log_warn;
 
 /// Texts waiting for a terminal that doesn't read; more are dropped.
 const BACKLOG: usize = 1024;
@@ -21,6 +24,8 @@ enum Job {
 }
 
 static JOBS: OnceLock<SyncSender<Job>> = OnceLock::new();
+/// Lines dropped since the last message about them.
+static DROPPED: AtomicUsize = AtomicUsize::new(0);
 
 /// Prints what is left when dropped.
 pub struct Printer;
@@ -41,8 +46,19 @@ pub fn start() -> Printer {
 }
 
 fn run(jobs: &Receiver<Job>) {
-    for job in jobs {
-        write(job);
+    loop {
+        let job = jobs.try_recv().or_else(|_| {
+            // Only with an empty backlog, or this could be dropped as well.
+            let dropped = DROPPED.swap(0, Ordering::Relaxed);
+            if dropped > 0 {
+                log_warn!("The terminal stopped reading for a while; {dropped} line(s) could not be shown.");
+            }
+            jobs.recv()
+        });
+        match job {
+            Ok(job) => write(job),
+            Err(_) => break,
+        }
     }
 }
 
@@ -67,8 +83,12 @@ fn write(job: Job) {
 fn print(job: Job) {
     match JOBS.get() {
         Some(jobs) => {
-            // An error means the backlog is full.
-            jobs.try_send(job).ok();
+            // Updates of the progress line don't end in a newline.
+            if let Err(TrySendError::Full(Job::Stdout(text) | Job::Stderr(text))) = jobs.try_send(job)
+                && text.ends_with('\n')
+            {
+                DROPPED.fetch_add(1, Ordering::Relaxed);
+            }
         }
         None => write(job),
     }
@@ -82,8 +102,15 @@ pub fn stderr(text: impl Into<String>) {
     print(Job::Stderr(text.into()));
 }
 
-/// Waits until everything is printed: before a prompt, a program that prints
-/// too, and the exit.
+/// `flush` for before a prompt or a program that prints too: other recordings
+/// go on while it waits.
+pub async fn flush_async() {
+    // An error means the runtime is shutting down.
+    tokio::task::spawn_blocking(flush).await.ok();
+}
+
+/// Waits until everything is printed, for before the exit. It blocks every
+/// download, so use `flush_async` elsewhere.
 pub fn flush() {
     let (done, printed) = mpsc::channel();
     print(Job::Flush(done));

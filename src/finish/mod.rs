@@ -10,7 +10,7 @@ use crate::console::read_yes_no;
 use crate::download::{PendingExport, local_time};
 use crate::input_url::watch_url;
 use crate::interrupt::Interrupt;
-use crate::log::spawn_blocking;
+use crate::log::{spawn_blocking, stream_label};
 use crate::mux::{MuxCommand, mux_file_contents};
 use crate::output::{OutputPlan, remove_stream_files};
 use crate::types::{Action, Options};
@@ -68,7 +68,7 @@ async fn decide(action: Action, question: &str) -> Option<bool> {
     match action {
         Action::Do => Some(true),
         Action::DoNot => Some(false),
-        Action::Ask => read_yes_no(question).await,
+        Action::Ask => read_yes_no(&format!("\n{}{question}", stream_label())).await,
     }
 }
 
@@ -317,7 +317,7 @@ impl Finish<'_> {
         let options = self.opts;
         let Some(merge) = decide(
             options.merge_on_cancel,
-            "\nDownload stopped prematurely. Would you like to merge the currently downloaded data?",
+            "Download stopped prematurely. Would you like to merge the currently downloaded data?",
         )
         .await
         else {
@@ -326,8 +326,7 @@ impl Finish<'_> {
         if merge {
             return None;
         }
-        let Some(save_files) =
-            decide(options.save_files_on_cancel, "\nWould you like to save any created files?").await
+        let Some(save_files) = decide(options.save_files_on_cancel, "Would you like to save any created files?").await
         else {
             return Some(self.keep_for_resume());
         };
@@ -335,7 +334,7 @@ impl Finish<'_> {
             false
         } else {
             let Some(answer) =
-                decide(options.save_state_on_cancel, "\nWould you like to leave files to resume downloading later?")
+                decide(options.save_state_on_cancel, "Would you like to leave files to resume downloading later?")
                     .await
             else {
                 return Some(self.keep_for_resume());

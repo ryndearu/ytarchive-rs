@@ -15,6 +15,7 @@ use super::fragment::{content_type, fragment_request, not_media, unix_now};
 use super::sink::Event;
 use crate::error::Result;
 use crate::http::{drain, header_u64, read_body, without_query};
+use crate::log::spawn_in_set;
 use crate::session::Session;
 use crate::stream_meta::local_unix_timestamp;
 use crate::types::{DataType, FragData, Fragment, FragmentUrl};
@@ -205,7 +206,7 @@ pub async fn recover(
                 && !session.is_stopping()
                 && let Some(seq) = queue.next()
             {
-                tasks.spawn(fetch(session.clone(), urls.clone(), seq, preferred.clone()));
+                spawn_in_set(tasks, fetch(session.clone(), urls.clone(), seq, preferred.clone()));
             }
         };
         // Stops early while the URLs are refused: a long recording can miss

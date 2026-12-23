@@ -216,7 +216,7 @@ pub async fn execute(program: &str, args: &[OsString], cancel: &CancellationToke
     let quiet = log::level() <= LogLevel::Quiet;
     let stdout = if quiet { Stdio::null() } else { Stdio::inherit() };
     let stderr = if quiet { Stdio::null() } else { Stdio::inherit() };
-    printer::flush();
+    printer::flush_async().await;
     let mut child = match Command::new(&executable)
         .args(args)
         .stdin(Stdio::null())

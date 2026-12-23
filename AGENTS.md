@@ -19,8 +19,8 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (fork of 
 - `.cargo/config.toml` builds SQLite without the parts `download/db_sink.rs` doesn't use (JSON, full-text search, R-tree); remove the flag there before using one.
 - Measured, keep as is: Tokio `current_thread` (less CPU and memory, same speed), the default allocator (mimalloc used 2–4× the memory), unboxed rarely awaited futures.
 - Blocking work (files, SQLite) goes in `spawn_blocking`, or it stalls every download.
-- Several recordings can run at once (`run/mod`, `run/monitor`): spawn their tasks with `log::spawn_for_stream` and `log::spawn_blocking`, or log lines lose the stream's ID.
-- Print only through `log` and `printer`: `println!` panics once `| head` has ended, and waits for a frozen terminal. Call `printer::flush` before a prompt or a program that prints.
+- Several recordings can run at once (`run/mod`, `run/monitor`): spawn their tasks with `log::spawn_for_stream`, `log::spawn_in_set`, and `log::spawn_blocking`, or log lines lose the stream's ID.
+- Print only through `log` and `printer`: `println!` panics once `| head` has ended, and waits for a frozen terminal. Call `printer::flush_async` before a prompt or a program that prints.
 - Keep panic unwinding: download code catches panicked workers, and `ConsoleGuard` restores the Windows console.
 
 ## Code

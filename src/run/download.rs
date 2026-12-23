@@ -323,7 +323,7 @@ pub(super) async fn download(
     }
 
     let (sender, receiver) = mpsc::unbounded_channel();
-    let reporter = tokio::spawn(report_progress(receiver, opts.status_newlines));
+    let reporter = tokio::spawn(report_progress(receiver, opts.status_newlines, prepared.target_duration));
 
     let mut tasks = Vec::new();
     for ((data_type, itag), state) in streams.iter().copied().zip(states) {

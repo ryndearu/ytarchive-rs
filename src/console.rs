@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use std::io::IsTerminal;
 use std::io::{self, BufRead};
 #[cfg(not(windows))]
 use std::os::unix::process::CommandExt;
@@ -80,7 +82,9 @@ const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
 pub fn enable_ansi() -> bool {
     let stderr = io::stderr();
     let Ok(mode) = console::mode(&stderr) else {
-        return false;
+        // Redirected, or the window of Git Bash (mintty), a terminal that
+        // Windows sees as a pipe. It shows ANSI escapes.
+        return stderr.is_terminal();
     };
     mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0
         || console::set_mode(&stderr, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING).is_ok()
@@ -137,7 +141,7 @@ pub fn explain(text: &str) {
 /// stdin is closed or unreadable.
 pub async fn read_answer(prompt: &str) -> Option<String> {
     printer::stdout(prompt);
-    printer::flush();
+    printer::flush_async().await;
 
     let _prompt = enter_prompt();
     let answer = spawn_blocking(|| {

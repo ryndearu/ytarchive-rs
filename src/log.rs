@@ -1,7 +1,6 @@
 //! Lines match Go ytarchive's format: `2006/01/02 15:04:05 LEVEL: message`.
 
 use std::collections::BTreeMap;
-use std::env;
 use std::fmt::Arguments;
 use std::io::{self, IsTerminal};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
@@ -10,11 +9,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use time::OffsetDateTime;
 use time::macros::format_description;
 use tokio::sync::mpsc;
-use tokio::task::{self, JoinHandle};
+use tokio::task::{self, JoinHandle, JoinSet};
 
 use crate::printer;
 use crate::types::{DataType, LogLevel, PerType, ProgressInfo};
-use crate::util::{format_size, lock, to_local};
+use crate::util::{format_size, lock, seconds_to_time_str, to_local};
 
 /// The "Video Fragments: N; Audio Fragments: M; ..." status line.
 #[derive(Debug, Default, Clone, Copy)]
@@ -24,6 +23,8 @@ pub struct Totals {
     pub bytes: u64,
     pub max_seq: Option<u64>,
     pub start_frag: PerType<Option<u64>>,
+    /// Seconds per fragment; 0 in the sum of several downloads.
+    pub target_duration: u32,
 }
 
 impl Totals {
@@ -46,6 +47,10 @@ impl Totals {
             text.push_str(&format!("Max Fragments: {}; Max Sequence: {max}; ", (max + 1).saturating_sub(start_frag)));
         }
         text.push_str(&format!("Total Downloaded: {}", format_size(self.bytes)));
+        if self.target_duration > 0 {
+            let seconds = self.video_frags.max(self.audio_frags).saturating_mul(self.target_duration.into());
+            text.push_str(&format!("; Recorded: {}", seconds_to_time_str(seconds)));
+        }
         text
     }
 }
@@ -68,12 +73,19 @@ fn progress_line(verbose: bool) -> String {
     format!("{} streams: {}", downloads.len(), sum.line(false))
 }
 
-pub async fn report_progress(mut receiver: mpsc::UnboundedReceiver<ProgressInfo>, newlines: bool) {
+pub async fn report_progress(
+    mut receiver: mpsc::UnboundedReceiver<ProgressInfo>,
+    newlines: bool,
+    target_duration: u32,
+) {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
     let verbose = enabled(LogLevel::Info);
     while let Some(progress) = receiver.recv().await {
-        lock(&DOWNLOADS).entry(number).or_default().add(&progress);
+        lock(&DOWNLOADS)
+            .entry(number)
+            .or_insert_with(|| Totals { target_duration, ..Default::default() })
+            .add(&progress);
         show_status(&progress_line(verbose), status_is_inline(newlines));
     }
     lock(&DOWNLOADS).remove(&number);
@@ -119,6 +131,24 @@ where
     }
 }
 
+/// The same for a task of a `JoinSet`.
+pub fn spawn_in_set<F>(tasks: &mut JoinSet<F::Output>, task: F)
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    match STREAM.try_with(Arc::clone) {
+        Ok(video_id) => tasks.spawn(STREAM.scope(video_id, task)),
+        Err(_) => tasks.spawn(task),
+    };
+}
+
+/// `[ID] ` for a question about one of a channel's streams, else empty. Shown
+/// even once the others have ended: their questions may still be on screen.
+pub fn stream_label() -> String {
+    STREAM.try_with(|video_id| format!("[{video_id}] ")).unwrap_or_default()
+}
+
 /// Tokio's `spawn_blocking` for part of a recording, keeping the ID too.
 pub fn spawn_blocking<F, R>(work: F) -> JoinHandle<R>
 where
@@ -136,6 +166,8 @@ static LEVEL: AtomicU8 = AtomicU8::new(LogLevel::Warning as u8);
 static NEWLINES: AtomicBool = AtomicBool::new(false);
 /// Whether an inline `\r` status line is currently sitting on stderr without a trailing newline.
 static INLINE_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Characters in that status line, 0 without one.
+static STATUS_LENGTH: AtomicUsize = AtomicUsize::new(0);
 
 fn is_tty() -> bool {
     static TTY: OnceLock<bool> = OnceLock::new();
@@ -147,12 +179,6 @@ static ANSI: AtomicBool = AtomicBool::new(true);
 
 pub fn disable_ansi() {
     ANSI.store(false, Ordering::Relaxed);
-}
-
-fn use_color() -> bool {
-    static COLOR: OnceLock<bool> = OnceLock::new();
-    ANSI.load(Ordering::Relaxed)
-        && *COLOR.get_or_init(|| is_tty() && env::var_os("NO_COLOR").is_none_or(|value| value.is_empty()))
 }
 
 pub fn set_newlines(on: bool) {
@@ -178,28 +204,24 @@ pub fn enabled(at: LogLevel) -> bool {
     level() >= at
 }
 
-/// Label and ANSI color for each level. `None` label = general message.
-fn style(at: LogLevel, general: bool) -> (Option<&'static str>, &'static str) {
-    if general {
-        return (None, "");
-    }
+/// Starts the message of a line; general messages have none.
+fn label(at: LogLevel, general: bool) -> &'static str {
     match at {
-        LogLevel::Error => (Some("ERROR"), "\x1b[31m"),
-        LogLevel::Warning => (Some("WARNING"), "\x1b[33m"),
-        LogLevel::Info => (Some("INFO"), "\x1b[32m"),
-        LogLevel::Debug => (Some("DEBUG"), "\x1b[36m"),
-        LogLevel::Trace => (Some("TRACE"), "\x1b[35m"),
-        LogLevel::Quiet => (None, ""),
+        _ if general => "",
+        LogLevel::Error => "ERROR: ",
+        LogLevel::Warning => "WARNING: ",
+        LogLevel::Info => "INFO: ",
+        LogLevel::Debug => "DEBUG: ",
+        LogLevel::Trace => "TRACE: ",
+        LogLevel::Quiet => "",
     }
 }
 
-fn format_line_styled(at: LogLevel, general: bool, msg: &str, color_on: bool, clear_line: bool) -> String {
-    let clear = if clear_line { "\x1b[K" } else { "" };
-    match style(at, general) {
-        (Some(label), color) if color_on => format!("{label}: {color}{msg}\x1b[0m{clear}"),
-        (Some(label), _) => format!("{label}: {msg}{clear}"),
-        (None, _) => format!("{msg}{clear}"),
-    }
+/// Written after `length` characters to hide what the status line before
+/// them has beyond that.
+fn clear_rest(length: usize) -> String {
+    let status = STATUS_LENGTH.swap(0, Ordering::Relaxed);
+    if ANSI.load(Ordering::Relaxed) { "\x1b[K".into() } else { " ".repeat(status.saturating_sub(length)) }
 }
 
 fn local_now() -> String {
@@ -215,17 +237,21 @@ pub fn write(at: LogLevel, general: bool, args: Arguments<'_>) {
     }
     let timestamp = local_now();
     let inline = is_tty() && !NEWLINES.load(Ordering::Relaxed);
-    let line_start = if inline { "\r" } else { "" };
     INLINE_ACTIVE.store(false, Ordering::Relaxed);
     let stream = STREAM.try_with(Arc::clone).ok().filter(|_| RECORDING.load(Ordering::Relaxed) > 1);
     let text = stream.map_or_else(|| args.to_string(), |video_id| format!("[{video_id}] {args}"));
-    let line = format_line_styled(at, general, &text, use_color(), inline);
-    printer::stderr(format!("{line_start}{timestamp} {line}\n"));
+    let line = format!("{timestamp} {}{text}", label(at, general));
+    printer::stderr(if inline {
+        format!("\r{line}{}\n", clear_rest(line.chars().count()))
+    } else {
+        format!("{line}\n")
+    });
 }
 
 /// Terminates an active inline `\r` status line with a newline. No-op under
 /// `--quiet`, `--newline`, non-TTY stderr, or when no inline line is active.
 pub fn finish_inline() {
+    STATUS_LENGTH.store(0, Ordering::Relaxed);
     if INLINE_ACTIVE.swap(false, Ordering::Relaxed) && level() > LogLevel::Quiet {
         printer::stderr("\n");
     }
@@ -254,7 +280,16 @@ pub fn show_status(text: &str, inline: bool) {
         return;
     }
     INLINE_ACTIVE.store(inline, Ordering::Relaxed);
-    printer::stderr(if inline { format!("\r{text}\x1b[K") } else { format!("{text}\n") });
+    if !inline {
+        printer::stderr(format!("{text}\n"));
+        return;
+    }
+    let length = text.chars().count();
+    let line = format!("\r{text}{}", clear_rest(length));
+    STATUS_LENGTH.store(length, Ordering::Relaxed);
+    // Without line wrapping: `\r` returns only to the start of the last row,
+    // so in a narrow window every update would leave a row behind.
+    printer::stderr(if ANSI.load(Ordering::Relaxed) { format!("\x1b[?7l{line}\x1b[?7h") } else { line });
 }
 
 // Checked before the arguments are evaluated, so disabled levels cost nothing.

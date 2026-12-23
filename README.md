@@ -244,7 +244,7 @@ On Windows, use double quotes instead of single quotes around templates, e.g. `-
 
 A video URL records only that stream; run ytarchive once per video to record several.
 
-`--simultaneous-streams` also counts and records 24/7 streams on the channel's `/streams` tab (the first page, about 30 entries); mind the bandwidth and disk space. While several streams record, log lines start with the stream's ID, and the progress line shows their sum.
+`--simultaneous-streams` also counts and records 24/7 streams on the channel's `/streams` tab (the first page, about 30 entries); mind the bandwidth and disk space. While several streams record, log lines start with the stream's ID, and the progress line shows their sum. After Ctrl-C, each question starts with the ID of its stream too.
 
 With `--monitor-channel`:
 
