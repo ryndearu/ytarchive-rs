@@ -1,6 +1,6 @@
-use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use time::macros::format_description;
+use time::{OffsetDateTime, UtcOffset};
 
 use crate::input_url::watch_url;
 use crate::types::{FormatInfo, MetaInfo, PlayerResponse, YtdlpExtraction, new_format_info};
@@ -12,6 +12,8 @@ pub fn default_metadata(overrides: &[(String, String)]) -> MetaInfo {
         ("title", "%(title)s"),
         ("artist", "%(channel)s"),
         ("date", "%(upload_date)s"),
+        // Players and media libraries sort by it.
+        ("creation_time", "%(start_utc)s"),
         ("comment", "%(url)s\n\n%(description)s"),
     ]
     .into_iter()
@@ -30,18 +32,29 @@ pub fn apply_metadata(meta: &MetaInfo, format_info: &FormatInfo) -> MetaInfo {
         .collect()
 }
 
-fn take_digits<const N: usize>(text: &str) -> ([u8; N], usize) {
-    let mut buf = [0u8; N];
-    let mut len = 0usize;
-    for byte in text.bytes().filter(u8::is_ascii_digit) {
-        if let Some(slot) = buf.get_mut(len) {
-            *slot = byte;
-            len += 1;
-        } else {
-            break;
-        }
-    }
-    (buf, len)
+/// `YYYYMMDDhhmmss` in local time. Go used UTC.
+fn local_stamp(date_time: OffsetDateTime) -> Option<String> {
+    to_local(date_time).format(format_description!("[year][month][day][hour][minute][second]")).ok()
+}
+
+/// `local_stamp` of a timestamp in YouTube's page, e.g.
+/// `2026-11-07T01:02:03+00:00`. A date without a time stays as written.
+fn local_stamp_of(text: &str) -> String {
+    OffsetDateTime::parse(text.trim(), &Rfc3339)
+        .ok()
+        .and_then(local_stamp)
+        .unwrap_or_else(|| text.chars().filter(char::is_ascii_digit).take(14).collect())
+}
+
+/// `2026-11-07T01:02:03Z`, as ffmpeg wants a `creation_time`.
+fn utc_stamp(date_time: OffsetDateTime) -> Option<String> {
+    date_time.to_offset(UtcOffset::UTC).truncate_to_second().format(&Rfc3339).ok()
+}
+
+/// `YYYYMMDD` in local time.
+fn local_date(unix: i64) -> Option<String> {
+    let stamp = local_stamp(OffsetDateTime::from_unix_timestamp(unix).ok()?)?;
+    stamp.get(..8).map(str::to_string)
 }
 
 fn trim_owned(text: String) -> String {
@@ -68,24 +81,23 @@ fn set_time_parts(format_info: &mut FormatInfo, time6: &str) {
     }
 }
 
-/// From the watch page player response. Dates come from the broadcast start
-/// timestamp as written by YouTube (no timezone conversion, as in Go).
+/// From the watch page player response. Dates come from the broadcast start.
 pub fn format_info_from_player_response(response: PlayerResponse) -> FormatInfo {
     let mut format_info = new_format_info();
     let details = response.video_details;
     let pmfr = response.microformat.player_microformat_renderer;
 
-    // "2026-11-07T01:02:03+00:00" -> date 20261107, time 010203
-    let (start_buf, start_len) = take_digits::<14>(&pmfr.live_broadcast_details.start_timestamp);
-    let start_digits = std::str::from_utf8(start_buf.get(..start_len).unwrap_or_default()).unwrap_or("");
-    let start_date = start_digits.get(..8).unwrap_or("").to_string();
-    let (pub_buf, pub_len) = take_digits::<8>(&pmfr.publish_date);
-    let publish_date = std::str::from_utf8(pub_buf.get(..pub_len).unwrap_or_default()).unwrap_or("").to_string();
+    let start_timestamp = &pmfr.live_broadcast_details.start_timestamp;
+    let start_utc = OffsetDateTime::parse(start_timestamp.trim(), &Rfc3339).ok().and_then(utc_stamp);
+    format_info.insert("start_utc".into(), start_utc.unwrap_or_default());
+    let start = local_stamp_of(start_timestamp);
+    let start_date = start.get(..8).unwrap_or("").to_string();
+    let publish_date = local_stamp_of(&pmfr.publish_date).get(..8).unwrap_or("").to_string();
     // Without a start time (not started yet), the date comes from the
     // publish date, as with yt-dlp's upload date.
     let upload_date = if start_date.is_empty() { publish_date.clone() } else { start_date.clone() };
     set_date_parts(&mut format_info, &upload_date);
-    if let Some(time) = start_digits.get(8..14) {
+    if let Some(time) = start.get(8..14) {
         set_time_parts(&mut format_info, time);
     }
 
@@ -101,41 +113,29 @@ pub fn format_info_from_player_response(response: PlayerResponse) -> FormatInfo 
     format_info
 }
 
-/// From yt-dlp. Start date/time are derived from the unix start time in UTC.
+/// From yt-dlp, with the same dates as from the watch page.
 pub fn format_info_from_ytdlp(info: YtdlpExtraction, page_url: String) -> FormatInfo {
     let mut format_info = new_format_info();
-    let start = info
-        .start_unix
-        .and_then(|unix| OffsetDateTime::from_unix_timestamp(unix).ok())
-        .and_then(|date_time| date_time.format(format_description!("[year][month][day][hour][minute][second]")).ok());
-    let start_date = match start {
-        Some(stamped) => {
-            if let Some(time) = stamped.get(8..14) {
-                set_time_parts(&mut format_info, time);
-            }
-            stamped.get(..8).unwrap_or("").to_string()
-        }
-        None => String::new(),
-    };
-    if start_date.is_empty() {
-        let (date_buf, date_len) = take_digits::<8>(&info.upload_date);
-        let date_str = std::str::from_utf8(date_buf.get(..date_len).unwrap_or_default()).unwrap_or("");
-        set_date_parts(&mut format_info, date_str);
-    } else {
-        set_date_parts(&mut format_info, &start_date);
+    let start_time = info.start_unix.and_then(|unix| OffsetDateTime::from_unix_timestamp(unix).ok());
+    format_info.insert("start_utc".into(), start_time.and_then(utc_stamp).unwrap_or_default());
+    let start = start_time.and_then(local_stamp).unwrap_or_default();
+    let start_date = start.get(..8).unwrap_or("").to_string();
+    if let Some(time) = start.get(8..14) {
+        set_time_parts(&mut format_info, time);
     }
+    let published = info.published_unix.and_then(local_date).unwrap_or(info.upload_date);
+    let upload_date = if start_date.is_empty() { published.clone() } else { start_date.clone() };
+    let publish_date = if published.is_empty() { start_date.clone() } else { published };
+    set_date_parts(&mut format_info, &upload_date);
 
     format_info.insert("id".into(), info.id);
     format_info.insert("url".into(), page_url);
     format_info.insert("title".into(), trim_owned(info.title));
     format_info.insert("channel_id".into(), info.channel_id);
     format_info.insert("channel".into(), info.channel);
-    // yt-dlp can leave upload_date null for a live stream; the watch-page
-    // path uses the start date as well.
-    let upload_date = if info.upload_date.is_empty() { start_date.clone() } else { info.upload_date };
-    format_info.insert("upload_date".into(), upload_date.clone());
+    format_info.insert("upload_date".into(), upload_date);
     format_info.insert("start_date".into(), start_date);
-    format_info.insert("publish_date".into(), upload_date);
+    format_info.insert("publish_date".into(), publish_date);
     format_info.insert("description".into(), trim_owned(info.description));
     format_info
 }
@@ -156,6 +156,8 @@ fn format_local(date_time: OffsetDateTime) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use time::macros::datetime;
+
     use super::*;
 
     fn sample_response() -> PlayerResponse {
@@ -176,17 +178,20 @@ mod tests {
         assert_eq!(format_info["url"], "https://www.youtube.com/watch?v=vid");
         assert_eq!(format_info["title"], "T");
         assert_eq!(format_info["channel"], "Chan");
-        assert_eq!(format_info["upload_date"], "20261107");
+        let start = to_local(datetime!(2026-11-07 01:02:03 UTC));
+        assert_eq!(format_info["upload_date"], format!("202611{:02}", start.day()));
         assert_eq!(
             (format_info["year"].as_str(), format_info["month"].as_str(), format_info["day"].as_str()),
-            ("2026", "11", "07")
+            ("2026", "11", format!("{:02}", start.day()).as_str())
         );
-        assert_eq!(format_info["start_time"], "010203");
+        let (hours, minutes) = (format!("{:02}", start.hour()), format!("{:02}", start.minute()));
+        assert_eq!(format_info["start_time"], format!("{hours}{minutes}03"));
         assert_eq!(
             (format_info["hours"].as_str(), format_info["minutes"].as_str(), format_info["seconds"].as_str()),
-            ("01", "02", "03")
+            (hours.as_str(), minutes.as_str(), "03")
         );
-        assert_eq!(format_info["publish_date"], "20261106");
+        let published = format!("202611{:02}", to_local(datetime!(2026-11-07 04:00 UTC)).day());
+        assert_eq!(format_info["publish_date"], published);
         assert_eq!(format_info["description"], "d");
 
         // Missing start timestamp: empty dates, no panic.
@@ -198,7 +203,7 @@ mod tests {
         let mut not_started = sample_response();
         not_started.microformat.player_microformat_renderer.live_broadcast_details.start_timestamp.clear();
         let format_info = format_info_from_player_response(not_started);
-        assert_eq!((format_info["upload_date"].as_str(), format_info["start_date"].as_str()), ("20261106", ""));
+        assert_eq!((format_info["upload_date"].as_str(), format_info["start_date"].as_str()), (&*published, ""));
         assert_eq!(format_info["year"], "2026");
     }
 
@@ -208,6 +213,7 @@ mod tests {
         let meta = default_metadata(&[("artist".into(), "Someone".into()), ("bad".into(), "%(nope)s".into())]);
         let metadata = apply_metadata(&meta, &format_info);
         assert_eq!(metadata["title"], "T");
+        assert_eq!(metadata["creation_time"], "2026-11-07T01:02:03Z");
         assert_eq!(metadata["artist"], "Someone");
         assert_eq!(metadata["comment"], "https://www.youtube.com/watch?v=vid\n\nd");
         assert_eq!(metadata["bad"], "%(nope)s");

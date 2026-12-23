@@ -77,6 +77,7 @@ fn to_extraction_with_probes(raw: YtdlpRawInfo, max_probes: usize) -> (YtdlpExtr
         description: raw.description.unwrap_or_default(),
         thumbnail: raw.thumbnail.unwrap_or_default(),
         upload_date: raw.upload_date.unwrap_or_default(),
+        published_unix: raw.timestamp.filter(|time| *time > 0),
         start_unix,
         live_status,
         is_live: raw.is_live.unwrap_or(false) || live_status == LiveStatus::IsLive,

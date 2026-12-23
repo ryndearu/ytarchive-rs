@@ -231,7 +231,7 @@ On Windows, use double quotes instead of single quotes around templates, e.g. `-
 
 ### Output template keys
 
-`-o` accepts `%(key)s` placeholders: `id`, `title`, `channel_id`, `channel`, `upload_date`, `start_date`, `publish_date`, `year`, `month`, `day`, `start_time`, `hours`, `minutes`, `seconds`, `quality` (`1080p60`, `audio_only`), `codec` (`av1`, `vp9`, `h264`; `aac` for audio only), `url`. `description` is accepted but expands to nothing in file names.
+`-o` accepts `%(key)s` placeholders: `id`, `title`, `channel_id`, `channel`, `upload_date`, `start_date`, `publish_date`, `year`, `month`, `day`, `start_time`, `hours`, `minutes`, `seconds`, `start_utc` (`2026-11-07T01:02:03Z`), `quality` (`1080p60`, `audio_only`), `codec` (`av1`, `vp9`, `h264`; `aac` for audio only), `url`. `description` is accepted but expands to nothing in file names. Other dates and times are in your PC's time zone, like the log (Go used UTC), and `upload_date` is the day the stream started.
 
 ### Recording a channel
 

@@ -43,6 +43,7 @@ pub const FORMAT_INFO_KEYS: &[&str] = &[
     "hours",
     "minutes",
     "seconds",
+    "start_utc",
     "publish_date",
     "quality",
     "codec",
@@ -178,8 +179,9 @@ pub struct YtdlpExtraction {
     pub channel: String,
     pub description: String,
     pub thumbnail: String,
-    /// `YYYYMMDD` as reported by yt-dlp.
+    /// `YYYYMMDD` in UTC, for when `published_unix` is unknown.
     pub upload_date: String,
+    pub published_unix: Option<i64>,
     /// Unix start time (release_timestamp, else timestamp).
     pub start_unix: Option<i64>,
     pub live_status: LiveStatus,

@@ -33,6 +33,7 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (fork of 
 - Outside tests: no `unwrap()`/`expect()` (use `?`), unchecked indexing or slicing, or `let _ =` on a `Result` (handle or log it). Enforced by `[lints.clippy]` in `Cargo.toml`; `clippy.toml` exempts tests. Use `util::lock` for mutexes and `util::apply_mode` for permissions that may fail.
 - Clear names. Imports at file top, grouped `std`, external, `crate::`; short one-off paths may stay inline (`std::env::temp_dir()`). Clone/shadow before `async move`.
 - Comments only for a non-obvious why (especially Go differences) or a hidden contract (data copied, what `None` means, why a value is clamped). No summaries or section headers.
+- Times stay in UTC (Unix seconds) until shown to a person: logs, file names, and metadata are local (`util::to_local`).
 - Paths stay `OsString`/`PathBuf` until shown to a person, ffmpeg and yt-dlp arguments included; `to_string_lossy` only for display.
 - Cookies are read twice on purpose: `cookies` follows Go for our requests; `ytdlp_cookies` mirrors yt-dlp's loader only to decide whether yt-dlp needs a repaired copy. Keep them separate.
 - Never pass yt-dlp `--extractor-args`: a later `youtube:` set replaces the user's whole set (PO tokens, `player_client`).
