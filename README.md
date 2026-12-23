@@ -217,6 +217,8 @@ ytarchive --monitor-channel -r 120 -o '%(channel)s/%(upload_date)s %(title)s' ht
 
 On Windows, use double quotes instead of single quotes around templates, e.g. `-o "%(channel)s/%(title)s"`. In cmd (not PowerShell), write `%` as `%%` inside batch files.
 
+The command in `.ffmpeg.txt` (`--write-mux-file`) works in cmd and PowerShell. Use cmd if a name or metadata in it has `$`, a backtick, or `"`, or if ffmpeg's path is in quotes.
+
 ### File names
 
 - `--windows-filenames` (default on Windows) replaces characters Windows forbids (`<>:"/\|?*`, control characters), renames reserved names (`CON`, `NUL`, …) in folders too, and shortens titles so every file stays within the 260-character path limit. Use it on Linux/macOS for files headed to Windows.

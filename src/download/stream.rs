@@ -122,6 +122,8 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
     let mut sink = opened.sink;
     let cur = opened.cur;
     params.state = opened.state;
+    // A database is asked for these again.
+    let skipped_before = if sink.is_db() { 0 } else { params.state.skipped };
     // Counted from what storage holds, not the state file: a resume that
     // starts over (its .ts file is gone) holds nothing.
     if params.state.fragments > 0 {
@@ -386,5 +388,6 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
     // Scheduled URL refreshes skip a stream that has ended.
     session.set_finished(data_type);
     log_debug!("{name} thread closing");
-    Ok(StreamOutcome { state: params.state, skipped, retry_until, pending_export })
+    let missing = skipped_before + skipped.len() as u64;
+    Ok(StreamOutcome { state: params.state, skipped, missing, retry_until, pending_export })
 }

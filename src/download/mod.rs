@@ -68,6 +68,8 @@ pub const MEMORY_LIMIT: u64 = 256 * 1024 * 1024;
 pub struct StreamOutcome {
     pub state: DownloadState,
     pub skipped: Vec<u64>,
+    /// Those, and the ones an earlier run left out of the `.ts` file.
+    pub missing: u64,
     /// Set when fragments are missing but a later run can retry them (the
     /// database has a download URL that hasn't expired): until when, in
     /// Unix seconds (`u64::MAX` if the URLs don't say).

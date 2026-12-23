@@ -11,9 +11,9 @@ use crate::download::{PendingExport, local_time};
 use crate::input_url::watch_url;
 use crate::interrupt::Interrupt;
 use crate::log::{spawn_blocking, stream_label};
-use crate::mux::{MuxCommand, mux_file_contents};
+use crate::mux::{self, MuxCommand, MuxExit, mux_file_contents};
 use crate::output::{OutputPlan, remove_stream_files};
-use crate::types::{Action, Options};
+use crate::types::{Action, Options, PerType};
 use crate::util::{move_together, off_thread, try_delete_all, write_file_with_mode};
 use crate::{log_error, log_warn};
 
@@ -38,6 +38,9 @@ pub struct Finish<'a> {
     /// Fragment counts, for the audio/video mismatch warning.
     pub audio_frags: Option<u64>,
     pub video_frags: Option<u64>,
+    /// Fragments that couldn't be downloaded, for the summary.
+    pub missing: PerType<u64>,
+    pub target_duration: u32,
     /// Fragments are missing but can be retried by running again until
     /// this time (Unix seconds, `u64::MAX` if unknown): keep the temp dir
     /// with the database, and the state files that lead to it (always saved:
@@ -88,6 +91,34 @@ impl Finish<'_> {
             exported.push(out);
         }
         Some(exported)
+    }
+
+    /// Where ffmpeg writes `output` until it's complete: cut off by a crash,
+    /// it would look finished. Named after the temp folder, which a resumed
+    /// run uses again, so it replaces the part left by such a crash.
+    fn part_of(&self, output: &Path) -> PathBuf {
+        let plan = self.plan;
+        let folder = plan.temp_dir.file_name().filter(|_| plan.owns_temp_dir(self.video_id));
+        let mut name = folder.unwrap_or(plan.file_name.as_ref()).to_os_string();
+        name.push(".part.");
+        name.push(output.extension().unwrap_or_default());
+        plan.final_dir.join(name)
+    }
+
+    /// Runs `command` with `part_of` its output, which exists afterwards only
+    /// if ffmpeg exits with 0.
+    async fn mux_to_part(&self, command: &MuxCommand, cancel: &CancellationToken) -> (MuxExit, PathBuf) {
+        let part = self.part_of(&command.output);
+        // ffmpeg doesn't replace a file.
+        try_delete_all(vec![part.clone()]).await;
+        let mut command = command.clone();
+        let output = command.output.clone();
+        command.rename(&output, &part);
+        let exit = mux::execute(&self.opts.ffmpeg_path, &command.args, cancel).await;
+        if exit != MuxExit::Code(0) {
+            try_delete_all(vec![part.clone()]).await;
+        }
+        (exit, part)
     }
 
     /// Gives this recording's files the first of `name`, `name-1`, `name-2`, …
@@ -152,24 +183,29 @@ impl Finish<'_> {
     /// the databases.
     async fn move_all(&mut self, exported: &[PathBuf]) -> bool {
         self.choose_name().await;
+        let files = [&self.audio_ts, &self.video_ts, &self.thumbnail, &self.description].into_iter().flatten();
+        let files: Vec<(PathBuf, PathBuf)> =
+            files.chain([&self.mux_file]).map(|file| (file.temp.clone(), file.dest.clone())).collect();
+        let ok = self.move_files(files).await;
+        if !ok {
+            // The databases stay for the resume, which exports again.
+            try_delete_all(exported.to_vec()).await;
+        }
+        ok
+    }
+
+    /// Moves all of them or none. A missing one is skipped.
+    async fn move_files(&self, files: Vec<(PathBuf, PathBuf)>) -> bool {
         // A signal from before (a merge or save the user chose) doesn't stop
         // the moves; only a new one does.
         let cancel = match self.interrupt {
             Some(interrupt) if !interrupt.is_set() => interrupt.child_token(),
             _ => CancellationToken::new(),
         };
-        let files = [&self.audio_ts, &self.video_ts, &self.thumbnail, &self.description].into_iter().flatten();
-        let files: Vec<(PathBuf, PathBuf)> =
-            files.chain([&self.mux_file]).map(|file| (file.temp.clone(), file.dest.clone())).collect();
         let mode = self.opts.file_mode;
         // A move to another filesystem copies the whole file.
         let result = spawn_blocking(move || move_together(&files, mode, &cancel)).await;
-        let ok = matches!(result, Ok(Ok(())));
-        if !ok {
-            // The databases stay for the resume, which exports again.
-            try_delete_all(exported.to_vec()).await;
-        }
-        ok
+        matches!(result, Ok(Ok(())))
     }
 
     async fn delete_state_files(&self) {

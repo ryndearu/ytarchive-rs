@@ -23,6 +23,7 @@ pub struct MuxInput<'a> {
     pub file_name: &'a str,
 }
 
+#[derive(Clone)]
 pub struct MuxCommand {
     /// The output path is the last argument. OS strings, so a non-UTF-8 path
     /// reaches ffmpeg unchanged.
@@ -69,15 +70,10 @@ pub fn ffmpeg_args(mux_input: &MuxInput<'_>) -> MuxCommand {
         args.extend(["-seekable", "0", "-i"].map(OsString::from));
         args.push(input.into());
     }
-    if mux_input.video.is_some() {
-        if !mkv {
-            args.extend(["-movflags".into(), "faststart".into()]);
-        }
-        if thumb_input.is_some() {
-            let inputs = 1 + usize::from(mux_input.audio.is_some()) + 1;
-            for index in 0..inputs {
-                args.extend(["-map".into(), index.to_string().into()]);
-            }
+    if mux_input.video.is_some() && thumb_input.is_some() {
+        let inputs = 1 + usize::from(mux_input.audio.is_some()) + 1;
+        for index in 0..inputs {
+            args.extend(["-map".into(), index.to_string().into()]);
         }
     }
 
@@ -131,10 +127,14 @@ pub fn posix_quote(arg: &str) -> String {
 }
 
 /// Windows command-line quoting (the rules ffmpeg's argument parser uses),
-/// so the `.ffmpeg.txt` command can be pasted into cmd or PowerShell.
+/// so the `.ffmpeg.txt` command can be pasted into cmd or PowerShell. No
+/// quoting of `$`, a backtick, or `"` works in both; these are right for cmd.
 pub fn windows_quote(arg: &str) -> String {
     let flat = flatten_newlines(arg);
-    if !flat.is_empty() && !flat.contains([' ', '\t', '"', '&', '|', '<', '>', '^']) {
+    // PowerShell also splits words at `(`, `;`, `'`, `,` and more.
+    let safe = !flat.is_empty()
+        && flat.chars().all(|character| character.is_ascii_alphanumeric() || r"-_./\=:+".contains(character));
+    if safe {
         return flat;
     }
     let mut out = String::from("\"");
@@ -302,21 +302,13 @@ mod tests {
                 "out.mp4",
                 &[
                     "-hide_banner -nostdin -loglevel fatal -stats -i t.jpg -seekable 0",
-                    "-seekable 0 -i a.ts -seekable 0 -i v.ts -movflags faststart -map 0 -map 1 -map 2 -c copy -disposition:v:0 attached_pic",
+                    "-seekable 0 -i a.ts -seekable 0 -i v.ts -map 0 -map 1 -map 2 -c copy -disposition:v:0 attached_pic",
                     "-metadata TITLE=T",
                 ][..],
                 &["DATE"][..],
             ),
-            ("mkv", true, true, None, "out.mkv", &["-attach t.jpg"][..], &["-i t.jpg", "faststart"][..]),
-            (
-                "m4a",
-                false,
-                true,
-                None,
-                "out.m4a",
-                &["-i t.jpg", "-disposition:v:0 attached_pic"][..],
-                &["-attach", "-movflags"][..],
-            ),
+            ("mkv", true, true, None, "out.mkv", &["-attach t.jpg"][..], &["-i t.jpg"][..]),
+            ("m4a", false, true, None, "out.m4a", &["-i t.jpg", "-disposition:v:0 attached_pic"][..], &["-attach"][..]),
         ] {
             let out_dir = TestDir::new(&format!("mux-{case}"));
             let cmd = ffmpeg_args(&MuxInput {

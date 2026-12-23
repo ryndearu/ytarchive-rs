@@ -355,6 +355,7 @@ pub(super) async fn download(
     drop(sender);
 
     let mut frags: PerType<Option<u64>> = PerType::default();
+    let mut missing: PerType<u64> = PerType::default();
     let mut storage_failed = false;
     let mut stored_before_failing = false;
     let mut retry_until: Option<u64> = None;
@@ -373,6 +374,7 @@ pub(super) async fn download(
                     );
                 }
                 *frags.get_mut(*data_type) = Some(out.state.fragments);
+                *missing.get_mut(*data_type) = out.missing;
                 if let Some(time) = out.retry_until {
                     retry_until = Some(retry_until.map_or(time, |until| until.max(time)));
                 }
@@ -420,6 +422,8 @@ pub(super) async fn download(
         state_files,
         audio_frags: frags.audio,
         video_frags: frags.video,
+        missing,
+        target_duration: prepared.target_duration,
         keep_for_retry: retry_until,
         keep_other_streams: prepared.kept_other_stream,
         // Against what the earlier merges held, not the state files, which

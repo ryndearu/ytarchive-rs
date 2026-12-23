@@ -10,7 +10,9 @@ use crate::interrupt::Interrupt;
 use crate::log::spawn_blocking;
 use crate::mux::{self, MuxExit};
 use crate::output::remove_stream_files;
-use crate::util::{apply_mode, format_size, off_thread, try_delete_all, write_atomic};
+use crate::util::{
+    apply_mode, format_size, off_thread, seconds_to_duration_and_time_str, try_delete_all, write_atomic,
+};
 use crate::{log_debug, log_error, log_general, log_warn};
 
 /// Copies a small file whole or not at all: a retry reuses any file it
@@ -24,6 +26,9 @@ async fn keep_copy(from: &Path, to: &Path, mode: u32) -> io::Result<()> {
 /// Smallest plausible size of a muxed file, in percent of the media in its
 /// inputs.
 const MIN_OUTPUT_PERCENT: u64 = 80;
+/// Audio and video end at slightly different fragments in a complete recording
+/// too.
+const EXPECTED_FRAGMENT_DIFFERENCE: u64 = 2;
 /// Headers of one fragment, which muxing drops. Measured at up to 1.9 KB for
 /// 30 fps: a sixth of a 144p stream of a still picture. 60 fps needs more.
 const FRAGMENT_HEADERS: u64 = 4096;
@@ -89,7 +94,7 @@ impl Finish<'_> {
         log_general!("Download Finished");
 
         if let (Some(audio), Some(value)) = (self.audio_frags, self.video_frags)
-            && audio != value
+            && audio.abs_diff(value) > EXPECTED_FRAGMENT_DIFFERENCE
         {
             log_warn!("Mismatched number of video ({value}) and audio ({audio}) fragments.");
             log_warn!("The files should still be mergeable but data might be missing.");
@@ -170,19 +175,21 @@ impl Finish<'_> {
         let cancel_code = || self.interrupt.map_or(2, Interrupt::cancel_code);
 
         log_general!("Muxing final file...");
-        let mut code = match mux::execute(&options.ffmpeg_path, &mux.args, &mux_cancel).await {
+        let (exit, part) = self.mux_to_part(mux, &mux_cancel).await;
+        let mut code = match exit {
             MuxExit::Cancelled => {
                 log_warn!(
                     "Muxing interrupted; keeping .ts files. The ffmpeg command was written to {}",
                     self.mux_file.dest.display()
                 );
-                try_delete_all(vec![mux.output.clone()]).await;
                 self.cleanup_or_keep(moves_ok).await;
                 return cancel_code();
             }
             MuxExit::Code(code) => code,
         };
-        if code == 0 {
+        if code == 0 && !self.name_output(part, &mux.output).await {
+            code = 1;
+        } else if code == 0 {
             // ffmpeg creates the final files with the default mode, so apply
             // --file-permissions afterwards. Go never did.
             apply_mode(&mux.output, options.file_mode);
@@ -190,6 +197,8 @@ impl Finish<'_> {
             let inputs = self.audio_ts.iter().chain(&self.video_ts).map(|moved| moved.dest.clone()).collect();
             if cut_short(&mux.output, inputs, self.total_frags()).await {
                 code = 1;
+            } else {
+                self.log_summary(&mux.output).await;
             }
         } else {
             log_error!("ffmpeg returned code {code}. Something must have gone wrong with ffmpeg.");
@@ -199,20 +208,22 @@ impl Finish<'_> {
         // file either.
         if let Some(audio_mux) = audio_mux.filter(|_| code != -1) {
             log_general!("Creating separate audio file...");
-            audio_code = match mux::execute(&options.ffmpeg_path, &audio_mux.args, &mux_cancel).await {
+            let (exit, part) = self.mux_to_part(audio_mux, &mux_cancel).await;
+            audio_code = match exit {
                 MuxExit::Cancelled => {
                     log_warn!(
                         "Muxing interrupted; keeping .ts files. The ffmpeg command was written to {}",
                         self.mux_file.dest.display()
                     );
-                    try_delete_all(vec![audio_mux.output.clone()]).await;
                     self.write_mux_file(&self.mux_file.dest, (code != 0).then_some(mux), Some(audio_mux)).await;
                     self.cleanup_or_keep(moves_ok).await;
                     return cancel_code();
                 }
                 MuxExit::Code(audio_code) => audio_code,
             };
-            if audio_code == 0 {
+            if audio_code == 0 && !self.name_output(part, &audio_mux.output).await {
+                audio_code = 1;
+            } else if audio_code == 0 {
                 apply_mode(&audio_mux.output, options.file_mode);
                 log_general!("Final audio file: {}", audio_mux.output.display());
                 let inputs = self.audio_ts.iter().map(|moved| moved.dest.clone()).collect();
@@ -246,6 +257,32 @@ impl Finish<'_> {
         self.mark_merged().await;
         try_delete_all(to_delete).await;
         0
+    }
+
+    /// Gives a complete mux its final name; false if that failed.
+    async fn name_output(&self, part: PathBuf, output: &Path) -> bool {
+        // ffmpeg, which wrote to this name directly in Go, doesn't replace a
+        // file, but a move does.
+        let free = !output.exists();
+        if free && self.move_files(vec![(part.clone(), output.to_path_buf())]).await {
+            return true;
+        }
+        let reason = if free { "it couldn't be renamed" } else { "a file of that name appeared meanwhile" };
+        log_error!("{} stays under this name instead of {}: {reason}.", part.display(), output.display());
+        false
+    }
+
+    /// Go left the user to find gaps in the lines above, which can be hours of
+    /// output ago.
+    async fn log_summary(&self, output: &Path) {
+        let size = tokio::fs::metadata(output).await.map_or(0, |metadata| metadata.len());
+        let fragments = self.video_frags.max(self.audio_frags).unwrap_or(0);
+        let length = seconds_to_duration_and_time_str(fragments.saturating_mul(self.target_duration.into()));
+        let gaps = match (self.missing.video, self.missing.audio) {
+            (0, 0) => "no fragments missing".into(),
+            (video, audio) => format!("{video} video and {audio} audio fragment(s) missing"),
+        };
+        log_general!("Recorded about {length}, {}, {gaps}.", format_size(size));
     }
 
     /// Whether what an earlier merge made is still there. If it was moved or

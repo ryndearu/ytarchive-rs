@@ -46,6 +46,8 @@ fn finish_of<'a>(opts: &'a Options, plan: &'a OutputPlan, state_file: &Path) -> 
         state_files: vec![state_file.to_path_buf()],
         audio_frags: Some(1),
         video_frags: None,
+        missing: PerType::default(),
+        target_duration: 5,
         keep_for_retry: None,
         keep_other_streams: false,
         recovered_nothing: false,
