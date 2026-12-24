@@ -27,7 +27,8 @@ const STUCK_ROUNDS: u32 = 4;
 const STUCK_BEHIND: u64 = 30;
 /// 403s in a row that count as the URL's fault, not a passing one.
 const FORBIDDEN_TRIES: u32 = 3;
-/// Requests in a row without an answer that count as the server's fault.
+/// Requests in a row without a complete answer that count as the server's
+/// fault.
 const UNANSWERED_TRIES: u32 = 3;
 /// New URLs per fragment that start its tries over.
 const MAX_URL_REFRESHES: u32 = 2;
@@ -38,8 +39,8 @@ pub(super) fn unix_now() -> u64 {
 
 /// After a failure that used up the try limit (or every `DEFAULT_FRAG_MAX_TRIES`
 /// failures when `--retry-frags 0` is set), a 403 from an expired URL, or
-/// `FORBIDDEN_TRIES` 403s or `UNANSWERED_TRIES` requests without an answer in
-/// a row, refresh URLs. Returns whether a new URL is now active.
+/// `FORBIDDEN_TRIES` 403s or `UNANSWERED_TRIES` requests without a complete
+/// answer in a row, refresh URLs. Returns whether a new URL is now active.
 async fn retry_fragment_url(session: &Session, state: &FragThreadState, url: &FragmentUrl) -> bool {
     if session.is_finished(state.data_type) || session.is_stopping() {
         return false;
@@ -165,7 +166,6 @@ pub(super) async fn download_fragment(
             _ = session.cancel.cancelled() => return FragOutcome::Stopped,
             result = fragment_request(session, &url, state.seq).send() => result,
         };
-        state.unanswered = if response.is_err() { state.unanswered + 1 } else { 0 };
         let fetch_error = match response {
             Err(error) => Some(FetchError::Transport(error)),
             Ok(resp) if resp.status().as_u16() >= 400 => Some(FetchError::Http(resp)),
@@ -219,6 +219,9 @@ pub(super) async fn download_fragment(
                 }
             }
         };
+        // Also a server that sends the headers, then nothing more.
+        let unanswered = matches!(fetch_error, Some(FetchError::Transport(_)));
+        state.unanswered = if unanswered { state.unanswered + 1 } else { 0 };
         if let Some(FetchError::Http(resp)) = &fetch_error {
             seen_head = seen_head.max(header_u64(resp.headers(), "x-head-seqnum"));
         }

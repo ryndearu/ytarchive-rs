@@ -10,8 +10,8 @@ mod worker;
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, SystemTime};
 
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -46,8 +46,8 @@ pub struct StreamParams {
     /// The same for audio and video, so they start together.
     pub oldest_sq: Option<u64>,
     pub capture_duration: Option<Duration>,
-    /// The first fragment after `--capture-until`.
-    pub capture_end: Option<u64>,
+    /// Shared by audio and video, so they end together.
+    pub capture_until: Option<Arc<CaptureUntil>>,
     pub retry_sleep: Duration,
     pub progress: mpsc::UnboundedSender<ProgressInfo>,
     /// Stored in the SQLite database for retrying in a later run.
@@ -62,6 +62,28 @@ pub struct StreamParams {
 /// memory. Once this many bytes wait, no more are started until the missing
 /// one arrives or is given up on. Go had no limit.
 pub const MEMORY_LIMIT: u64 = 256 * 1024 * 1024;
+
+/// The end set with `--capture-until`. Found once the clock shows the time:
+/// counted ahead in fragments, it would be off after a break in the stream, or
+/// with an old or unknown position.
+#[derive(Debug)]
+pub struct CaptureUntil {
+    at: SystemTime,
+    end: OnceLock<u64>,
+}
+
+impl CaptureUntil {
+    pub fn new(at: SystemTime) -> Self {
+        Self { at, end: OnceLock::new() }
+    }
+
+    /// The first fragment to leave out, `None` before the time. `head` is the
+    /// stream's newest fragment now.
+    fn end(&self, head: u64) -> Option<u64> {
+        // One more, as a worker of the other stream may be on it already.
+        (SystemTime::now() >= self.at).then(|| *self.end.get_or_init(|| head.saturating_add(2)))
+    }
+}
 
 #[derive(Debug)]
 pub struct StreamOutcome {

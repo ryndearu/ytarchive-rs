@@ -123,7 +123,7 @@ fn params(dir: &Path, last_sq: u64, state: DownloadState) -> (StreamParams, mpsc
             start_sq: None,
             oldest_sq: None,
             capture_duration: None,
-            capture_end: None,
+            capture_until: None,
             retry_sleep: Duration::from_millis(10),
             progress: sender,
             saved: None,

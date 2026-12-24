@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::io;
 use std::sync::{Arc, Mutex};
 
@@ -8,7 +8,7 @@ use super::db_sink::{MetaUpdate, Saved, save_end_async, save_info_async};
 use super::recovery::{Span, recover, usable_until};
 use super::sink::remove_frag_file;
 use super::sink::{self, Event, Sink};
-use super::worker::{Dispatch, Msg, worker};
+use super::worker::{Dispatch, Msg, StopOnPanic, worker};
 use super::{StateSaver, StreamOutcome, StreamParams};
 use crate::error::{Error, Result};
 use crate::live_from::seekable_start_sq;
@@ -77,6 +77,7 @@ fn still_live(session: &Session) -> bool {
 }
 
 pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) -> Result<StreamOutcome> {
+    let _stop_on_panic = StopOnPanic(session.clone());
     let data_type = params.data_type;
     let name = format!("{}-download", data_type.as_str());
     let mode = session.opts.file_mode;
@@ -145,26 +146,15 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
 
     let end_seq = params
         .capture_duration
-        .map(|duration| params.state.start_frag.saturating_add(duration.as_secs().div_ceil(u64::from(target))))
-        .or(params.capture_end);
+        .map(|duration| params.state.start_frag.saturating_add(duration.as_secs().div_ceil(u64::from(target))));
+    // A resumed recovery knows the head an earlier run saw, even when this
+    // run's probe failed.
+    let max_seq = params.last_sq.max(saved.head);
     let dispatch = Arc::new(Mutex::new(Dispatch {
-        next: cur,
-        // A resumed recovery knows the head an earlier run saw, even when
-        // this run's probe failed.
-        max_seq: params.last_sq.max(saved.head),
         end_seq,
-        stop_from: None,
-        in_flight: 0,
-        downloaded: 0,
+        capture_until: params.capture_until.clone(),
         skip: opened.skip,
-        waiting_bytes: 0,
-        memory_limit: params.memory_limit,
-        ended: Vec::new(),
-        retry: Vec::new(),
-        delivered: cur,
-        delivered_ahead: BTreeSet::new(),
-        gone_before: 0,
-        wake: Arc::default(),
+        ..Dispatch::new(cur, max_seq, params.memory_limit)
     }));
 
     // A kept download whose stream can't be looked up anymore goes straight
@@ -317,7 +307,7 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
         let dispatch = lock(&dispatch);
         if let Some(head) = dispatch.max_seq {
             // The last two may never have existed, as for `Event::Gap`.
-            let limit = head.saturating_sub(2).min(end_seq.unwrap_or(u64::MAX));
+            let limit = head.saturating_sub(2).min(dispatch.end_seq.unwrap_or(u64::MAX));
             let untried = dispatch.retry.iter().copied().chain(dispatch.next..limit);
             skipped.extend(untried.filter(|sequence| *sequence < limit && !dispatch.skip.contains(sequence)));
         }
@@ -326,7 +316,10 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
     // --recover-private: recover what's missing if the stream went private,
     // then take the missing list from the database (it also covers
     // fragments after the point where the workers stopped).
-    let mut head = lock(&dispatch).max_seq;
+    let (mut head, end_seq) = {
+        let dispatch = lock(&dispatch);
+        (dispatch.max_seq, dispatch.end_seq)
+    };
     let mut retry_until = None;
     if recovering && let Sink::Db(database, _) = &mut sink {
         if store_err.is_none()

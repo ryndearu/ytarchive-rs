@@ -10,6 +10,7 @@ use std::time::Duration;
 use tokio::sync::mpsc::error::SendError;
 use tokio::sync::{Notify, mpsc};
 
+use super::CaptureUntil;
 use super::fragment::{FragOutcome, download_fragment};
 use super::sink::remove_frag_file;
 use crate::error::Error;
@@ -25,6 +26,8 @@ pub(super) struct Dispatch {
     pub next: u64,
     pub max_seq: Option<u64>,
     pub end_seq: Option<u64>,
+    /// Sets `end_seq` once its time has come.
+    pub capture_until: Option<Arc<CaptureUntil>>,
     /// Sequence at or after which an ended stream stopped having fragments.
     pub stop_from: Option<u64>,
     pub in_flight: usize,
@@ -58,6 +61,27 @@ enum Take {
 }
 
 impl Dispatch {
+    pub fn new(next: u64, max_seq: Option<u64>, memory_limit: u64) -> Self {
+        Self {
+            next,
+            max_seq,
+            end_seq: None,
+            capture_until: None,
+            stop_from: None,
+            in_flight: 0,
+            downloaded: 0,
+            skip: HashSet::new(),
+            waiting_bytes: 0,
+            memory_limit,
+            ended: Vec::new(),
+            retry: Vec::new(),
+            delivered: next,
+            delivered_ahead: BTreeSet::new(),
+            gone_before: 0,
+            wake: Arc::default(),
+        }
+    }
+
     fn skip_stored(&mut self) {
         while self.skip.remove(&self.next) {
             self.next += 1;
@@ -174,12 +198,20 @@ impl Dispatch {
         self.wake.notify_waiters();
         self.in_flight = self.in_flight.saturating_sub(1);
         self.downloaded += u64::from(downloaded);
-        self.see_head(head);
+        // Without a head in the answer, the newest one seen has to do, or
+        // --capture-until would never end.
+        self.see_head(head.or(self.max_seq.filter(|_| downloaded)));
     }
 
     /// Records a head from any response, waking waiting workers when it's new.
     fn see_head(&mut self, head: Option<u64>) {
         let Some(head_seq) = head else { return };
+        if self.end_seq.is_none()
+            && let Some(end) = self.capture_until.as_ref().and_then(|capture| capture.end(head_seq))
+        {
+            self.end_seq = Some(end);
+            self.wake.notify_waiters();
+        }
         if self.max_seq.is_some_and(|max| max >= head_seq) {
             return;
         }
@@ -204,9 +236,10 @@ pub(super) enum Msg {
     StorageError(u64, Error),
 }
 
-/// Stops the download when its worker panics. The lost fragment counts as in
-/// flight forever, so the other workers would wait for it without end.
-struct StopOnPanic(Arc<Session>);
+/// Stops both downloads when a worker or a download task panics. A worker's
+/// lost fragment counts as in flight forever, so the other workers would wait
+/// for it without end.
+pub(super) struct StopOnPanic(pub(super) Arc<Session>);
 
 impl Drop for StopOnPanic {
     fn drop(&mut self) {
@@ -353,23 +386,7 @@ mod tests {
     use super::*;
 
     fn dispatch(next: u64, max_seq: u64) -> Dispatch {
-        Dispatch {
-            next,
-            max_seq: Some(max_seq),
-            end_seq: None,
-            stop_from: None,
-            in_flight: 0,
-            downloaded: 0,
-            skip: HashSet::new(),
-            waiting_bytes: 0,
-            memory_limit: u64::MAX,
-            ended: Vec::new(),
-            retry: Vec::new(),
-            delivered: next,
-            delivered_ahead: BTreeSet::new(),
-            gone_before: 0,
-            wake: Arc::default(),
-        }
+        Dispatch::new(next, Some(max_seq), u64::MAX)
     }
 
     /// A worker hit end-of-stream at 101 against a stale head (100), then a

@@ -200,16 +200,28 @@ fn fake_ytdlp(dir: &Path, url: &str) -> (String, Vec<String>) {
 }
 
 #[tokio::test]
-async fn refreshed_url_is_retried_after_403_on_ended_stream() {
-    for (query, frag_max_tries, forbidden_count) in [("", 2, 2), ("&expire=1", 2, 1), ("", 10, 3)] {
-        let forbidden = Arc::new(AtomicU64::new(0));
-        let on_forbidden: OnForbidden = Arc::new({
-            let forbidden = forbidden.clone();
+async fn refreshed_url_is_retried_after_403_or_no_answer() {
+    let cases = [(false, "", 2, 2), (false, "&expire=1", 2, 1), (false, "", 10, 3), (true, "", 10, 3)];
+    for (broken_body, query, frag_max_tries, want_requests) in cases {
+        let requests = Arc::new(AtomicU64::new(0));
+        let on_request: OnForbidden = Arc::new({
+            let requests = requests.clone();
             move || {
-                forbidden.fetch_add(1, Ordering::Relaxed);
+                requests.fetch_add(1, Ordering::Relaxed);
             }
         });
-        let expired_url = serve_until(5, vec![], 0, Some(on_forbidden)).await + query;
+        let old_url = if broken_body {
+            let addr = test_http::serve(move |_| {
+                on_request();
+                let answer =
+                    b"HTTP/1.1 200 OK\r\ncontent-type: video/mp4\r\ntransfer-encoding: chunked\r\n\r\nbroken\r\n";
+                async move { Some(answer.to_vec()) }
+            })
+            .await;
+            fragment_url(addr)
+        } else {
+            serve_until(5, vec![], 0, Some(on_request)).await + query
+        };
         let fresh_url = serve(5, vec![]).await;
         let dir = temp_dir("refresh-403-ended");
         let (ytdlp_path, ytdlp_opts) = fake_ytdlp(&dir, &fresh_url);
@@ -220,10 +232,11 @@ async fn refreshed_url_is_retried_after_403_on_ended_stream() {
         let mut extractor =
             Extractor::new(options.clone(), test_http::client(), CancellationToken::new(), &input, &HashSet::new());
         extractor.in_progress = true;
-        let expired = Some(FragmentUrl::with_sq_param(&expired_url));
-        let session = Session::for_test_with(options, expired, false, Some(extractor));
+        let old = Some(FragmentUrl::with_sq_param(&old_url));
+        let session = Session::for_test_with(options, old, false, Some(extractor));
         let out = download_quickly(session, &dir, 5).await;
         assert_complete(&out, &dir, 6);
-        assert_eq!(forbidden.load(Ordering::Relaxed), forbidden_count, "{query:?}, {frag_max_tries} tries");
+        let name = format!("broken body: {broken_body}, {query:?}, {frag_max_tries} tries");
+        assert_eq!(requests.load(Ordering::Relaxed), want_requests, "{name}");
     }
 }

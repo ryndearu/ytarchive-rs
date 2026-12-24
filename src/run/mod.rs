@@ -4,13 +4,14 @@ mod monitor;
 use std::collections::HashSet;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use download::{Report, download};
 use time::OffsetDateTime;
 use tokio::task::{JoinSet, LocalSet};
 
 use crate::console::read_answer;
+use crate::download::CaptureUntil;
 use crate::http::Http;
 use crate::input_url::{InputUrl, parse_input_url};
 use crate::interrupt::Interrupt;
@@ -145,25 +146,21 @@ fn live_from_start(opts: &Options, prepared: &Prepared) -> Result<Option<u64>, (
     }
 }
 
-/// The first fragment after `--capture-until`.
-fn capture_end(opts: &Options, prepared: &Prepared) -> Option<u64> {
+fn capture_until(opts: &Options, live: bool) -> Option<Arc<CaptureUntil>> {
     let clock = opts.capture_until?;
-    if !prepared.live {
+    if !live {
         log_warn!("Option --capture-until is being ignored as the stream isn't live.");
         return None;
     }
-    let left = until_clock(clock, to_local(OffsetDateTime::now_utc())).as_secs();
+    let left = until_clock(clock, to_local(OffsetDateTime::now_utc()));
     log_general!(
         "Recording until {:02}:{:02}:{:02} ({} from now).",
         clock.hour(),
         clock.minute(),
         clock.second(),
-        seconds_to_duration_and_time_str(left)
+        seconds_to_duration_and_time_str(left.as_secs())
     );
-    // The newest fragment ends about now. An unknown position is that of a
-    // stream that has just started.
-    let next = prepared.last_sq.map_or(0, |last| last.saturating_add(1));
-    Some(next.saturating_add(left.div_ceil(prepared.target_duration.max(1).into())))
+    SystemTime::now().checked_add(left).map(|at| Arc::new(CaptureUntil::new(at)))
 }
 
 fn select_streams(sel: &FormatSelection) -> Vec<(DataType, u32)> {

@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::sync::{Mutex, OwnedSemaphorePermit, mpsc};
 use tokio_util::sync::CancellationToken;
 
-use super::{capture_end, live_from_start, select_streams};
+use super::{capture_until, live_from_start, select_streams};
 use crate::download::{MEMORY_LIMIT, PendingExport, StreamParams, db_path, download_stream, oldest_served};
 use crate::error::Error;
 use crate::finish::{Finish, Moved};
@@ -328,7 +328,7 @@ pub(super) async fn download(
         label: prepared.sel.label.clone(),
         video_itag: prepared.sel.video_itag,
     });
-    let capture_end = capture_end(&opts, &prepared);
+    let capture_until = capture_until(&opts, prepared.live);
     let refresher = session.spawn_periodic_refresh();
 
     let mut oldest_sq = None;
@@ -362,7 +362,7 @@ pub(super) async fn download(
                 start_sq,
                 oldest_sq,
                 capture_duration: opts.capture_duration,
-                capture_end,
+                capture_until: capture_until.clone(),
                 retry_sleep: Duration::from_secs(u64::from(prepared.target_duration.max(1))),
                 progress: sender.clone(),
                 saved: Some(saved.clone()),

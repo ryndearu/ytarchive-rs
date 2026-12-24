@@ -48,14 +48,23 @@ async fn is_served(session: &Session, url: &FragmentUrl, seq: u64) -> Option<boo
     Some(false)
 }
 
-/// The first fragment served after `gone`, up to `served`.
+/// The first fragment served after `gone`, up to `served`. Asks for a few at
+/// a time, since each expired one can take YouTube many seconds.
 async fn first_served(session: &Session, url: &FragmentUrl, mut gone: u64, mut served: u64) -> Option<u64> {
     while served - gone > 1 {
-        let middle = gone + (served - gone) / 2;
-        if is_served(session, url, middle).await? {
-            served = middle;
-        } else {
-            gone = middle;
+        let step = (served - gone).div_ceil(5);
+        let end = served;
+        let probe = async |count: u64| {
+            let seq = gone + count * step;
+            (seq, if seq >= end { Some(true) } else { is_served(session, url, seq).await })
+        };
+        let (first, second, third, fourth) = tokio::join!(probe(1), probe(2), probe(3), probe(4));
+        for (seq, answer) in [first, second, third, fourth] {
+            if answer? {
+                served = served.min(seq);
+                break;
+            }
+            gone = seq;
         }
     }
     Some(served)

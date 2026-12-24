@@ -143,7 +143,8 @@ pub struct FragThreadState {
     pub is_403: bool,
     /// 403s in a row from the current URL.
     pub forbidden: u32,
-    /// Requests in a row that got no answer from the current URL's server.
+    /// Requests in a row that got no complete answer from the current URL's
+    /// server.
     pub unanswered: u32,
     pub sleep: Duration,
     /// Failed attempts in a row where the server was unreachable, failing,

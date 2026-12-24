@@ -121,7 +121,7 @@ Flow: `main` → `cli` → `run` → `prepare` → `download` → `finish`.
 | `live_from` | `--live-from`/`--start-delay` sequence math, duration and clock time parsing |
 | `session` | Per-stream shared state: URLs, live/unavailable flags, refreshes (every 5 hours) |
 | `stream_meta` | Filename-template values and file metadata |
-| `download/` | `mod` (`StreamParams`, `MEMORY_LIMIT`, `StateSaver`), `stream` (workers → sink), `worker` (dispatch), `fragment` (one request and its retries), `oldest` (which fragments are still served), `recovery` (`--recover-private`), `sink/` (`ts` writer, strips `sidx`/`ftyp` so fragments concatenate), `db_sink` (SQLite) |
+| `download/` | `mod` (`StreamParams`, `CaptureUntil`, `MEMORY_LIMIT`, `StateSaver`), `stream` (workers → sink), `worker` (dispatch), `fragment` (one request and its retries), `oldest` (which fragments are still served), `recovery` (`--recover-private`), `sink/` (`ts` writer, strips `sidx`/`ftyp` so fragments concatenate), `db_sink` (SQLite) |
 | `finish/` | Ctrl-C choices, moves, `merge` (normal end) |
 | `mux` | ffmpeg command |
 | `output` | Final/temp paths, state files, cleanup |
