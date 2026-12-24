@@ -195,8 +195,8 @@ fn find_executable(candidate: PathBuf) -> Option<PathBuf> {
 }
 
 /// Resolves `program` as a path (if it contains a separator), else next to the
-/// current executable, else on `PATH`. Does not fall back to the working
-/// directory for bare names.
+/// current executable, else on `PATH`. Never in the working directory, which
+/// is what an empty or relative entry of `PATH` (a trailing `;`) means.
 pub fn resolve_program(program: &str) -> Option<PathBuf> {
     if program.is_empty() {
         return None;
@@ -207,5 +207,6 @@ pub fn resolve_program(program: &str) -> Option<PathBuf> {
     }
     let exe_dir = env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
     let path_dirs = env::var_os("PATH").map(|paths| env::split_paths(&paths).collect::<Vec<_>>()).unwrap_or_default();
+    let path_dirs = path_dirs.into_iter().filter(|dir| dir.is_absolute());
     exe_dir.into_iter().chain(path_dirs).find_map(|dir| find_executable(dir.join(program)))
 }

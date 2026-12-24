@@ -26,7 +26,8 @@ pub(super) struct Dispatch {
     pub next: u64,
     pub max_seq: Option<u64>,
     pub end_seq: Option<u64>,
-    /// Sets `end_seq` once its time has come.
+    /// Sets `end_seq` once its time has come, unless `--capture-duration` ends
+    /// earlier.
     pub capture_until: Option<Arc<CaptureUntil>>,
     /// Sequence at or after which an ended stream stopped having fragments.
     pub stop_from: Option<u64>,
@@ -206,8 +207,8 @@ impl Dispatch {
     /// Records a head from any response, waking waiting workers when it's new.
     fn see_head(&mut self, head: Option<u64>) {
         let Some(head_seq) = head else { return };
-        if self.end_seq.is_none()
-            && let Some(end) = self.capture_until.as_ref().and_then(|capture| capture.end(head_seq))
+        if let Some(end) = self.capture_until.as_ref().and_then(|capture| capture.end(head_seq))
+            && self.end_seq.is_none_or(|earlier| end < earlier)
         {
             self.end_seq = Some(end);
             self.wake.notify_waiters();

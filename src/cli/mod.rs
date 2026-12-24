@@ -5,11 +5,13 @@ mod tests;
 
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use clap::{ArgAction, Parser};
 
 pub use args::normalize_args;
 
+use crate::live_from::parse_duration_or_time;
 use crate::types::{DEFAULT_FILENAME_FORMAT, DEFAULT_FRAG_MAX_TRIES, VideoCodec, parse_codec_list};
 
 const AFTER_HELP: &str = "\
@@ -22,7 +24,8 @@ Valid values: av1, vp9, h264, best (= av1/vp9/h264). Codecs not listed are used 
 Without --codec (or --av1/--vp9/--h264), av1/vp9/h264 is used.
 
 Durations accept units (1d8h10m, 90s) or time strings (01:30:00).
---live-from also accepts negative durations (-30m), 'now', and the last time your clock showed a time (T20:30).";
+--live-from also accepts negative durations (-30m), 'now', the last time your clock showed a time (T20:30),
+and a date and time ('2026-12-24 20:30').";
 
 const GENERAL: &str = "General Options";
 const WAITING: &str = "Waiting Options";
@@ -80,21 +83,21 @@ pub struct Cli {
     /// Do not wait for a scheduled stream to start.
     #[arg(short = 'n', long, help_heading = WAITING)]
     pub no_wait: bool,
-    /// Seconds between stream status checks while waiting (min 15; with --monitor-channel, under 30 means 60) [default: the scheduled start time; 60 with --monitor-channel].
-    #[arg(short = 'r', long, value_name = "SECS", help_heading = WAITING)]
-    pub retry_stream: Option<u64>,
+    /// Time between stream status checks while waiting, in seconds or as a duration (5m) (min 15; with --monitor-channel, under 30 means 60) [default: the scheduled start time; 60 with --monitor-channel].
+    #[arg(short = 'r', long, value_name = "TIME", value_parser = parse_interval, help_heading = WAITING)]
+    pub retry_stream: Option<Duration>,
     /// Wait this long after the stream starts before capturing (min 1s) [default: none].
     #[arg(long, value_name = "DURATION", help_heading = WAITING)]
     pub start_delay: Option<String>,
 
-    /// Start from a point in the stream: duration (-30m), time string, clock time (T20:30), or 'now' [default: the start of the stream].
+    /// Start from a point in the stream: duration (-30m), time string, clock time (T20:30), date and time ('2026-12-24 20:30'), or 'now' [default: the start of the stream].
     #[arg(long, value_name = "WHEN", allow_hyphen_values = true, help_heading = DOWNLOAD)]
     pub live_from: Option<String>,
     /// Capture this much of the stream, then finish (min 1s) [default: until the stream ends].
     #[arg(long, value_name = "DURATION", help_heading = DOWNLOAD)]
     pub capture_duration: Option<String>,
-    /// Record until your clock next shows this time (22:00), then finish.
-    #[arg(long, value_name = "TIME", conflicts_with = "capture_duration", help_heading = DOWNLOAD)]
+    /// Record until your clock next shows this time (22:00), or until a date and time ('2026-12-31 22:00'), then finish. With --capture-duration, whichever comes first.
+    #[arg(long, value_name = "TIME", help_heading = DOWNLOAD)]
     pub capture_until: Option<String>,
     /// Download threads per stream type.
     #[arg(long, value_name = "N", default_value_t = 1, help_heading = DOWNLOAD)]
@@ -258,6 +261,10 @@ fn parse_octal(text: &str) -> std::result::Result<u32, String> {
         .ok()
         .filter(|mode| *mode <= 0o7777)
         .ok_or_else(|| format!("'{text}' is not an octal permission mode like 0644"))
+}
+
+fn parse_interval(text: &str) -> std::result::Result<Duration, String> {
+    parse_duration_or_time("--retry-stream", text).map_err(|error| error.to_string())
 }
 
 fn parse_proxy(text: &str) -> std::result::Result<reqwest::Url, String> {

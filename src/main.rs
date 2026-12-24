@@ -3,6 +3,8 @@
 /// Version string stamped by build.rs: `v0.1.0 (date)` for releases,
 /// `v0.1.0+<commit> (date)` for nightly and other builds.
 const VERSION: &str = env!("YTARCHIVE_VERSION_STRING");
+/// The exit code clap uses for its own errors.
+const OPTION_ERROR: u8 = 2;
 
 mod cli;
 mod console;
@@ -47,7 +49,7 @@ async fn main() -> ExitCode {
         Ok(options) => options,
         Err(error) => {
             log_error!("{error}");
-            return ExitCode::FAILURE;
+            return OPTION_ERROR.into();
         }
     };
     log::set_level(options.log_level);
@@ -83,7 +85,7 @@ async fn main() -> ExitCode {
     log::set_level(level);
     if let Err(error) = checked {
         log_error!("{error} (-o {})", options.output_format);
-        return ExitCode::FAILURE;
+        return OPTION_ERROR.into();
     }
     for (key, value) in &options.metadata_overrides {
         if let Err(error) = util::format_python_map(value, &sample) {

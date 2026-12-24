@@ -12,7 +12,7 @@ pub use fragment::{
     is_fragmented,
 };
 pub use options::{
-    Action, BEST_CODEC_ORDER, IpVersion, LogLevel, Options, StorageMode, VideoCodec, complete_codec_order,
+    Action, BEST_CODEC_ORDER, CaptureEnd, IpVersion, LogLevel, Options, StorageMode, VideoCodec, complete_codec_order,
     parse_codec_list,
 };
 pub use player_response::{PlayerResponse, RichItemContent, YtInitialData};

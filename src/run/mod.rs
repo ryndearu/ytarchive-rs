@@ -15,10 +15,10 @@ use crate::download::CaptureUntil;
 use crate::http::Http;
 use crate::input_url::{InputUrl, parse_input_url};
 use crate::interrupt::Interrupt;
-use crate::live_from::{resolve_live_from, until_clock};
+use crate::live_from::{resolve_live_from, until_end};
 use crate::log::{for_stream, run_blocking};
 use crate::prepare::{PrepareOutcome, Prepared, prepare, prepared_from_kept};
-use crate::types::{AUDIO_ITAG, Action, DataType, FormatSelection, Options};
+use crate::types::{AUDIO_ITAG, Action, CaptureEnd, DataType, FormatSelection, Options};
 use crate::util::{seconds_to_duration_and_time_str, to_local};
 use crate::video_info::Extractor;
 use crate::{log_error, log_general, log_warn};
@@ -147,14 +147,18 @@ fn live_from_start(opts: &Options, prepared: &Prepared) -> Result<Option<u64>, (
 }
 
 fn capture_until(opts: &Options, live: bool) -> Option<Arc<CaptureUntil>> {
-    let clock = opts.capture_until?;
+    let end = opts.capture_until?;
     if !live {
         log_warn!("Option --capture-until is being ignored as the stream isn't live.");
         return None;
     }
-    let left = until_clock(clock, to_local(OffsetDateTime::now_utc()));
+    let left = until_end(end, to_local(OffsetDateTime::now_utc()));
+    let (date, clock) = match end {
+        CaptureEnd::Clock(clock) => (String::new(), clock),
+        CaptureEnd::Date(date_time) => (format!("{} ", date_time.date()), date_time.time()),
+    };
     log_general!(
-        "Recording until {:02}:{:02}:{:02} ({} from now).",
+        "Recording until {date}{:02}:{:02}:{:02} ({} from now).",
         clock.hour(),
         clock.minute(),
         clock.second(),

@@ -17,7 +17,7 @@ The full list is in [docs/CHANGES_FROM_GO.md](docs/CHANGES_FROM_GO.md); what has
 ## Features
 
 - Downloads live streams from the beginning (up to YouTube's 7-day seek window), or from a chosen point with `--live-from`.
-- Stops after a chosen length (`--capture-duration`) or at a clock time (`--capture-until`).
+- Stops after a chosen length (`--capture-duration`) or at a clock time or date (`--capture-until`).
 - Downloads a stream that just ended as long as its live download still exists.
 - Waits for scheduled streams: until the scheduled time (checking every hour whether it changed), or by polling.
 - Watches a channel and records each new stream (`--monitor-channel`), including members-only streams with cookies.
@@ -33,7 +33,7 @@ The full list is in [docs/CHANGES_FROM_GO.md](docs/CHANGES_FROM_GO.md); what has
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp), kept up to date. It extracts the download URLs. The **nightly** channel is recommended, since YouTube changes often and fixes land there first: `yt-dlp --update-to nightly`, `pip install -U --pre "yt-dlp[default]"`, or the binary from [yt-dlp-nightly-builds](https://github.com/yt-dlp/yt-dlp-nightly-builds/releases) (distro packages and Homebrew only have stable).
 - A JavaScript runtime for yt-dlp's YouTube support: [deno](https://deno.com/) by default. If you only have node, add `--ytdlp-opts "--js-runtimes node"`.
 
-ytarchive looks for `ffmpeg` and `yt-dlp` next to the `ytarchive` executable first, and then on your `PATH` (on Windows, put `ffmpeg.exe` and `yt-dlp.exe` in the same folder as `ytarchive.exe`).
+ytarchive looks for `ffmpeg` and `yt-dlp` next to the `ytarchive` executable first, and then on your `PATH`, but never in the current folder (on Windows, put `ffmpeg.exe` and `yt-dlp.exe` in the same folder as `ytarchive.exe`).
 
 ## Installing
 
@@ -110,13 +110,13 @@ Flag names match Go ytarchive, and Go-style single-dash long flags (`-threads 4`
 ### Waiting Options:
     -w, --wait                    Wait for a scheduled stream to start [default: ask]
     -n, --no-wait                 Do not wait for a scheduled stream to start
-    -r, --retry-stream <SECS>     Seconds between stream status checks while waiting (min 15; with --monitor-channel, under 30 means 60) [default: the scheduled start time; 60 with --monitor-channel]
+    -r, --retry-stream <TIME>     Time between stream status checks while waiting, in seconds or as a duration (5m) (min 15; with --monitor-channel, under 30 means 60) [default: the scheduled start time; 60 with --monitor-channel]
         --start-delay <DURATION>  Wait this long after the stream starts before capturing (min 1s) [default: none]
 
 ### Download Options:
-        --live-from <WHEN>             Start from a point in the stream: duration (-30m), time string, clock time (T20:30), or 'now' [default: the start of the stream]
+        --live-from <WHEN>             Start from a point in the stream: duration (-30m), time string, clock time (T20:30), date and time ('2026-12-24 20:30'), or 'now' [default: the start of the stream]
         --capture-duration <DURATION>  Capture this much of the stream, then finish (min 1s) [default: until the stream ends]
-        --capture-until <TIME>         Record until your clock next shows this time (22:00), then finish
+        --capture-until <TIME>         Record until your clock next shows this time (22:00), or until a date and time ('2026-12-31 22:00'), then finish; with --capture-duration, whichever comes first
         --threads <N>                  Download threads per stream type [default: 1]
         --retry-frags <ATTEMPTS>       Attempts per fragment before refreshing URLs / giving up (0 = unlimited) [default: 10]
         --no-frag-files                Keep out-of-order fragments in memory instead of temp files
@@ -181,7 +181,7 @@ Flag names match Go ytarchive, and Go-style single-dash long flags (`-threads 4`
         --trace    Trace output
         --newline  Print progress on new lines instead of updating one line
 
-Durations accept units (`1d8h10m`, `90s`) or time strings (`01:30:00`). `--live-from` also accepts negative durations (`-30m`), `now`, and the last time your clock showed a time (`T20:30`; without the `T` it means 20 minutes and 30 seconds). On a stream that hasn't started, only `now` works; use `--start-delay` to start later. `--capture-until` takes a clock time (`22:00`, `22:00:30`), which is tomorrow's if it has passed today; it's ignored for a stream that has ended, and can't be combined with `--capture-duration`. With `--monitor-channel` or `--simultaneous-streams`, `-30m` records a stream that hasn't been live that long from its beginning.
+Durations accept units (`1d8h10m`, `90s`) or time strings (`01:30:00`). `--live-from` also accepts negative durations (`-30m`), `now`, the last time your clock showed a time (`T20:30`; without the `T` it means 20 minutes and 30 seconds), and a date and time up to 7 days ago (`2026-12-24 20:30`). On a stream that hasn't started, only `now` works; use `--start-delay` to start later. `--capture-until` takes a clock time (`22:00`, `22:00:30`), which is tomorrow's if it has passed today, or a date and time (`2026-12-31 22:00`; not with `--monitor-channel`); it's ignored for a stream that has ended. Together with `--capture-duration`, whichever comes first ends the recording. With `--monitor-channel` or `--simultaneous-streams`, `-30m` records a stream that hasn't been live that long from its beginning.
 
 Without `--proxy`, the proxy environment variables (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`) are used. The proxy configured in the Windows or macOS system settings is not.
 
@@ -221,7 +221,7 @@ ytarchive --live-from T20:30 URL best
 ytarchive --live-from now --capture-until 22:00 URL best
 
 # Keep recording a channel's streams, checking every 2 minutes
-ytarchive --monitor-channel -r 120 -o '%(channel)s/%(upload_date)s %(title)s' https://www.youtube.com/@channel 1080p/best
+ytarchive --monitor-channel -r 2m -o '%(channel)s/%(upload_date)s %(title)s' https://www.youtube.com/@channel 1080p/best
 ```
 
 On Windows, use double quotes instead of single quotes around templates, e.g. `-o "%(channel)s/%(title)s"`. In cmd (not PowerShell), write `%` as `%%` inside batch files.
@@ -287,7 +287,7 @@ yt-dlp gets the cookies file itself, so it can save refreshed cookies back. The 
 | --- | --- |
 | 0 | Recorded and muxed, also after Ctrl-C and choosing to merge |
 | 1 | Nothing was recorded, saving or muxing it failed, or Ctrl-C at a question before recording |
-| 2 | Stopped with Ctrl-C without merging, or a mistake in the options |
+| 2 | Stopped with Ctrl-C without merging, or a mistake in the options or the URL |
 | 130 | Stopped with a second Ctrl-C |
 | 143 | Stopped by SIGTERM, or by closing the window on Windows |
 | other | ffmpeg's own exit code (128 plus the signal if one killed it) |

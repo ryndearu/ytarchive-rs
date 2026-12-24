@@ -2,16 +2,19 @@ use std::num::NonZeroUsize;
 use std::path;
 use std::time::Duration;
 
+use time::OffsetDateTime;
+
 use super::Cli;
 use super::args::split_ytdlp_opts;
 use crate::error::{Error, Result};
 use crate::formats::{parse_quality_selection, quality_list_string, selectable_qualities};
 use crate::input_url::{InputUrl, parse_input_url};
-use crate::live_from::{parse_capture_until, parse_duration_or_time, validate_live_from};
+use crate::live_from::{parse_capture_until, parse_duration_or_time, until_end, validate_live_from};
 use crate::types::{
-    Action, DEFAULT_MONITOR_SECS, DEFAULT_POLL_SECS, IpVersion, LogLevel, MINIMUM_MONITOR_SECS, Options, StorageMode,
-    VideoCodec, complete_codec_order,
+    Action, CaptureEnd, DEFAULT_MONITOR_SECS, DEFAULT_POLL_SECS, IpVersion, LogLevel, MINIMUM_MONITOR_SECS, Options,
+    StorageMode, VideoCodec, complete_codec_order,
 };
+use crate::util::to_local;
 
 impl Cli {
     /// `--codec`, else Go's `--av1`/`--vp9`/`--h264` flags (flagged codecs
@@ -26,6 +29,7 @@ impl Cli {
     }
 
     pub fn into_options(self) -> Result<Options> {
+        let input = self.url.as_deref().map(parse_input_url).transpose()?;
         // --no-video downloads audio whatever the quality says.
         let would_ask = self.url.is_none() || (self.quality.is_none() && !self.no_video);
         if self.monitor_channel && would_ask {
@@ -36,7 +40,7 @@ impl Cli {
         if self.simultaneous_streams.is_some() && would_ask {
             return Err(Error::InvalidArg("--simultaneous-streams needs a channel URL and QUALITY".into()));
         }
-        if self.no_wait && self.retry_stream.is_some_and(|seconds| seconds > 0) {
+        if self.no_wait && self.retry_stream.is_some_and(|interval| !interval.is_zero()) {
             return Err(Error::InvalidArg("--no-wait and --retry-stream cannot be combined".into()));
         }
         if self.start_delay.is_some() && self.live_from.is_some() {
@@ -94,17 +98,18 @@ impl Cli {
 
         // A video URL is downloaded once (with a warning), without the
         // monitoring defaults.
-        let monitors = self.monitor_channel
-            && self.url.as_deref().is_some_and(|raw| matches!(parse_input_url(raw), Ok(InputUrl::Channel { .. })));
+        let monitors = self.monitor_channel && matches!(input, Some(InputUrl::Channel { .. }));
         // Every scheduled stream would count as a failed one, and its pause
         // could last past its start.
         if monitors && self.no_wait {
             return Err(Error::InvalidArg("--no-wait and --monitor-channel cannot be combined".into()));
         }
-        let mut retry_stream =
-            self.retry_stream.filter(|seconds| *seconds > 0).map(|seconds| seconds.max(DEFAULT_POLL_SECS));
-        if monitors && retry_stream.is_none_or(|seconds| seconds < MINIMUM_MONITOR_SECS) {
-            retry_stream = Some(DEFAULT_MONITOR_SECS);
+        let mut retry_stream = self
+            .retry_stream
+            .filter(|interval| !interval.is_zero())
+            .map(|interval| interval.max(Duration::from_secs(DEFAULT_POLL_SECS)));
+        if monitors && retry_stream.is_none_or(|interval| interval < Duration::from_secs(MINIMUM_MONITOR_SECS)) {
+            retry_stream = Some(Duration::from_secs(DEFAULT_MONITOR_SECS));
         }
 
         let start_delay =
@@ -127,6 +132,18 @@ impl Cli {
         }
 
         let capture_until = self.capture_until.as_deref().map(parse_capture_until).transpose()?;
+        if let Some(end @ CaptureEnd::Date(_)) = capture_until {
+            // Every stream after it would end at once and count as a failed one.
+            if monitors {
+                return Err(Error::InvalidArg(
+                    "--capture-until with a date and --monitor-channel cannot be combined; give only a clock time"
+                        .into(),
+                ));
+            }
+            if until_end(end, to_local(OffsetDateTime::now_utc())).is_zero() {
+                return Err(Error::InvalidArg("the --capture-until date has already passed".into()));
+            }
+        }
 
         let log_level = if self.trace {
             LogLevel::Trace
@@ -192,7 +209,7 @@ impl Cli {
             } else {
                 Action::from_flags(self.save_state, false)
             },
-            retry_stream: retry_stream.map(Duration::from_secs),
+            retry_stream,
             live_from: self.live_from,
             start_delay,
             capture_duration,

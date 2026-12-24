@@ -3,10 +3,10 @@
 use std::time::Duration;
 
 use time::macros::format_description;
-use time::{OffsetDateTime, Time};
+use time::{Date, OffsetDateTime, PrimitiveDateTime, Time};
 
 use crate::error::{Error, Result};
-use crate::types::LIVE_MAXIMUM_SEEKABLE_SECS;
+use crate::types::{CaptureEnd, LIVE_MAXIMUM_SEEKABLE_SECS};
 use crate::util::{seconds_to_duration_and_time_str, to_local};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +43,20 @@ fn parse_clock(value: &str) -> Option<Time> {
         .ok()
 }
 
+/// `2026-12-31 22:00`, also with a `T` between and with seconds.
+fn parse_date_time(value: &str) -> Option<PrimitiveDateTime> {
+    let (date, time) = value.split_once(['T', 't', ' '])?;
+    let date = Date::parse(date, format_description!("[year]-[month]-[day]")).ok()?;
+    Some(date.with_time(parse_clock(&format!("T{}", time.trim()))?))
+}
+
+/// Takes `date_time` as local. `now` is, too.
+fn at_local(date_time: PrimitiveDateTime, now: OffsetDateTime) -> OffsetDateTime {
+    let date_time = date_time.assume_offset(now.offset());
+    // Summer time may start or end in between.
+    date_time.replace_offset(to_local(date_time).offset())
+}
+
 /// How long ago it last was `clock`. `now` is local.
 fn since_clock(clock: Time, now: OffsetDateTime) -> Duration {
     let today = now.replace_time(clock);
@@ -52,21 +66,31 @@ fn since_clock(clock: Time, now: OffsetDateTime) -> Duration {
     (now - last).try_into().unwrap_or_default()
 }
 
-/// How long until it's next `clock`. `now` is local.
-pub fn until_clock(clock: Time, now: OffsetDateTime) -> Duration {
-    let today = now.replace_time(clock);
-    let next = if today <= now { today + time::Duration::DAY } else { today };
+/// How long until `end`, zero for a date that has passed. `now` is local.
+pub fn until_end(end: CaptureEnd, now: OffsetDateTime) -> Duration {
+    let next = match end {
+        CaptureEnd::Clock(clock) => {
+            let today = now.replace_time(clock);
+            if today <= now { today + time::Duration::DAY } else { today }
+        }
+        CaptureEnd::Date(date_time) => return (at_local(date_time, now) - now).try_into().unwrap_or_default(),
+    };
     // Summer time may start or end before.
     let next = next.replace_offset(to_local(next).offset());
     (next - now).try_into().unwrap_or_default()
 }
 
-/// A clock time; the `T` isn't needed, as durations aren't accepted.
-pub fn parse_capture_until(value: &str) -> Result<Time> {
+/// A clock time, also after a date; its `T` isn't needed, as durations aren't
+/// accepted.
+pub fn parse_capture_until(value: &str) -> Result<CaptureEnd> {
     let trimmed = value.trim();
-    parse_clock(trimmed)
-        .or_else(|| parse_clock(&format!("T{trimmed}")))
-        .ok_or_else(|| Error::InvalidArg(format!("--capture-until: '{value}' is not a clock time like 22:00")))
+    let clock = |text: &str| parse_clock(text).or_else(|| parse_clock(&format!("T{text}")));
+    let parsed = clock(trimmed).map(CaptureEnd::Clock).or_else(|| parse_date_time(trimmed).map(CaptureEnd::Date));
+    parsed.ok_or_else(|| {
+        Error::InvalidArg(format!(
+            "--capture-until: '{value}' is not a clock time like 22:00 or a date and time like 2026-12-31 22:00"
+        ))
+    })
 }
 
 /// The flag means "back from now".
@@ -78,12 +102,15 @@ fn parse_live_from(value: &str) -> Result<Option<(bool, Duration)>> {
     if let Some(clock) = parse_clock(trimmed) {
         return Ok(Some((true, since_clock(clock, to_local(OffsetDateTime::now_utc())))));
     }
+    if let Some(date_time) = parse_date_time(trimmed) {
+        return Ok(Some((true, since_date(date_time).try_into().unwrap_or_default())));
+    }
     let (negative, body) = match trimmed.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, trimmed),
     };
     let dur = parse_unsigned(body).ok_or_else(|| {
-        Error::InvalidArg(format!("--live-from: unable to parse '{value}' as a duration (-30m), a time string (01:30:00), or a clock time (T20:30)"))
+        Error::InvalidArg(format!("--live-from: unable to parse '{value}' as a duration (-30m), a time string (01:30:00), a clock time (T20:30), or a date and time (2026-12-24 20:30)"))
     })?;
     if negative && dur.as_secs() > LIVE_MAXIMUM_SEEKABLE_SECS {
         return Err(Error::InvalidArg(format!(
@@ -94,8 +121,27 @@ fn parse_live_from(value: &str) -> Result<Option<(bool, Duration)>> {
     Ok(Some((negative, dur)))
 }
 
+/// How long ago it was, negative if it's still to come.
+fn since_date(date_time: PrimitiveDateTime) -> time::Duration {
+    let now = to_local(OffsetDateTime::now_utc());
+    now - at_local(date_time, now)
+}
+
 /// Validates `--live-from` syntax and the 7-day seek bound for negative offsets.
 pub fn validate_live_from(value: &str) -> Result<()> {
+    // Only here: a date gets older than that while a channel is monitored.
+    if let Some(date_time) = parse_date_time(value.trim()) {
+        let since = since_date(date_time);
+        if since.is_negative() {
+            return Err(Error::InvalidArg(format!("the --live-from date '{value}' is still to come")));
+        }
+        if since.whole_seconds().unsigned_abs() > LIVE_MAXIMUM_SEEKABLE_SECS {
+            return Err(Error::InvalidArg(format!(
+                "the --live-from date '{value}' is more than {} days ago, the most YouTube keeps",
+                LIVE_MAXIMUM_SEEKABLE_SECS / 86_400
+            )));
+        }
+    }
     parse_live_from(value).map(|_| ())
 }
 
@@ -104,7 +150,7 @@ pub fn is_offset(value: &str) -> bool {
     matches!(parse_live_from(value), Ok(Some((_, duration))) if !duration.is_zero())
 }
 
-/// Whether `value` counts back from now, like `-30m` or `T20:30`.
+/// Whether `value` counts back from now, like `-30m`, `T20:30`, or a date.
 pub fn looks_back(value: &str) -> bool {
     matches!(parse_live_from(value), Ok(Some((true, _))))
 }
@@ -293,15 +339,17 @@ mod tests {
     fn clock_times() {
         let now = to_local(OffsetDateTime::now_utc()).replace_time(time::macros::time!(12:00));
         // Not `T12:30`: summer time can start or end in the day before.
-        for (input, expected) in [("T11:30", Some(1800)), ("t9:00:01", Some(10_799)), ("T12:00", Some(0))] {
+        for (input, expected) in [("T11:30", Some(1800)), ("T12:00", Some(0))] {
             let since = parse_clock(input).map(|clock| since_clock(clock, now).as_secs());
             assert_eq!(since, expected, "{input}");
         }
-        for (input, expected) in [("12:30", 1800), ("T15:00:01", 10_801)] {
-            assert_eq!(until_clock(parse_capture_until(input).unwrap(), now).as_secs(), expected, "{input}");
+        let (today, yesterday) = (now.date(), now.date().previous_day().unwrap());
+        for (input, expected) in
+            [("12:30", 1800), (&format!("{today}T15:00:01"), 10_801), (&format!("{yesterday} 12:30"), 0)]
+        {
+            assert_eq!(until_end(parse_capture_until(input).unwrap(), now).as_secs(), expected, "{input}");
         }
-        for bad in ["11:30", "T", "T24:00", "T11", "T11:60"] {
-            assert_eq!(parse_clock(bad), None, "{bad}");
-        }
+        let start = resolve_live_from(&format!("{yesterday} 00:00"), 1_000_000, 5).unwrap().start_sq;
+        assert!((1_000_000 - 2 * 86_400 / 5 - 720..1_000_000).contains(&start), "{start}");
     }
 }

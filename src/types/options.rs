@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use time::Time;
+use time::{PrimitiveDateTime, Time};
 
 /// Tri-state for prompts (`--wait` / `--no-wait`, `--merge`, save-state on cancel).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -101,6 +101,14 @@ pub enum IpVersion {
     V6,
 }
 
+/// When `--capture-until` stops, by the local clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureEnd {
+    /// The next time it shows this.
+    Clock(Time),
+    Date(PrimitiveDateTime),
+}
+
 /// Ordered from least to most output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum LogLevel {
@@ -180,8 +188,7 @@ pub struct Options {
     pub live_from: Option<String>,
     pub start_delay: Option<Duration>,
     pub capture_duration: Option<Duration>,
-    /// Local clock time to stop at.
-    pub capture_until: Option<Time>,
+    pub capture_until: Option<CaptureEnd>,
 
     pub monitor_channel: bool,
     /// Most streams to record at once; `None` without `--simultaneous-streams`.
