@@ -85,9 +85,11 @@ fn meta_with(conn: &Connection, key: &str) -> Result<Option<String>> {
 }
 
 impl DbSink {
-    pub fn open(path: &Path, mode: u32) -> Result<Self> {
+    pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)?;
-        apply_mode(path, mode);
+        // Not --file-permissions: anyone who can read the download URLs can
+        // use them.
+        apply_mode(path, 0o600);
         conn.execute_batch(
             "PRAGMA busy_timeout = 5000;
              PRAGMA journal_mode = WAL;
@@ -118,8 +120,8 @@ impl DbSink {
         Ok(Self { conn: Arc::new(Mutex::new(conn)), path: path.to_path_buf() })
     }
 
-    pub async fn open_async(path: PathBuf, mode: u32) -> Result<Self> {
-        spawn_blocking(move || Self::open(&path, mode)).await.map_err(io::Error::other)?
+    pub async fn open_async(path: PathBuf) -> Result<Self> {
+        spawn_blocking(move || Self::open(&path)).await.map_err(io::Error::other)?
     }
 
     pub fn path(&self) -> &Path {
@@ -441,7 +443,7 @@ mod tests {
         let database_path = db_path(&dir.join("x.f140.ts"));
         assert!(database_path.ends_with("x.f140.sqlite"));
 
-        let mut sink = DbSink::open(&database_path, 0o644).unwrap();
+        let mut sink = DbSink::open(&database_path).unwrap();
         for seq in [3u64, 1, 2] {
             let events = sink.push(seq, Some(frag(seq, format!("<{seq}>").as_bytes()))).await.unwrap();
             assert!(matches!(events[..], [Event::Wrote(3)]));
@@ -449,7 +451,7 @@ mod tests {
         assert!(matches!(sink.push(4, None).await.unwrap()[..], [Event::Gap(4)]));
         drop(sink);
 
-        let mut sink = DbSink::open(&database_path, 0o644).unwrap();
+        let mut sink = DbSink::open(&database_path).unwrap();
         assert_eq!(sink.stored_async().await.unwrap(), HashSet::from([1, 2, 3]));
         sink.push(2, Some(frag(2, b"<2>"))).await.unwrap();
         assert_eq!(sink.stored_and_size_async().await.unwrap(), (HashSet::from([1, 2, 3]), 9));

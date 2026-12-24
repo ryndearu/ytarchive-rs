@@ -134,7 +134,7 @@ Flag names match Go ytarchive, and Go-style single-dash long flags (`-threads 4`
         --write-thumbnail               Write the thumbnail to a separate file
     -k, --keep-ts-files                 Keep the raw .ts files after muxing
         --disable-save-state            Disable resumable download state entirely
-        --file-permissions <MODE>       Permissions for created files (octal; also -fp) [default: 0644]
+        --file-permissions <MODE>       Permissions for created files (octal; also -fp; --sqlite databases always get 0600) [default: 0644]
         --directory-permissions <MODE>  Permissions for created directories (octal; also -dp) [default: 0755]
 
 ### Post-Processing Options:

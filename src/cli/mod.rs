@@ -159,7 +159,7 @@ pub struct Cli {
     /// Disable resumable download state entirely.
     #[arg(long, help_heading = FILESYSTEM)]
     pub disable_save_state: bool,
-    /// Permissions for created files (octal; also -fp).
+    /// Permissions for created files (octal; also -fp; --sqlite databases always get 0600).
     #[arg(long = "file-permissions", value_name = "MODE", default_value = "0644", value_parser = parse_octal, help_heading = FILESYSTEM)]
     pub file_permissions: u32,
     /// Permissions for created directories (octal; also -dp).

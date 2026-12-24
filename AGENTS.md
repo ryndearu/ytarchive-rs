@@ -74,6 +74,7 @@ cargo clippy -q --all-targets --profile fast -- -D warnings
 - Never delete `.ts` files on ffmpeg's exit code 0 alone: it stops at bad data without an error, so `finish/merge.rs` also compares sizes (`cut_short`).
 - No `sync_all` in `util::write_atomic`: saves get 20× slower and resume gets no safer (`.ts` data isn't synced either).
 - Measure on a slow disk before changing `wal_autocheckpoint` (`download/db_sink.rs`); larger values make single inserts pause longer.
+- No larger SQLite pages (16 and 64 KiB tried: no faster, and slower for 64 KB fragments).
 - Renaming the SQLite `urls`/`meta` tables or keys needs handling for old databases; `--recover-private` reads them later.
 - No index on `segments` (tried: resume no faster, inserts 7% slower).
 - A prompt where an empty answer means "go ahead" must tell closed stdin from an empty line (`console::get_user_input` returns `""` for both) and treat closed stdin as "no".

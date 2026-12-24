@@ -203,7 +203,7 @@ pub async fn open(
             // The .ts couldn't be resumed: the export would overwrite it.
             keep_existing_data(data_file, name).await?;
         }
-        let mut sink = DbSink::open_async(database_path.clone(), mode).await?;
+        let mut sink = DbSink::open_async(database_path.clone()).await?;
         let (mut skip, mut size) = sink.stored_and_size_async().await?;
         let mut fragments = skip.len() as u64;
         let cur = if fragments > 0 && state.fragments > 0 {
@@ -215,7 +215,7 @@ pub async fn open(
                 // fragments): set it aside rather than splicing two runs.
                 drop(sink);
                 keep_existing_db(&database_path, name).await?;
-                sink = DbSink::open_async(database_path, mode).await?;
+                sink = DbSink::open_async(database_path).await?;
                 skip.clear();
                 fragments = 0;
                 size = 0;
