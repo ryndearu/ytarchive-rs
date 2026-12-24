@@ -26,6 +26,9 @@ pub struct Session {
     video_itag: Option<u32>,
     live: AtomicBool,
     unavailable: AtomicBool,
+    /// The last scheduled refresh said that the stream is over: ended or
+    /// unavailable.
+    seems_over: AtomicBool,
     target_duration: AtomicU32,
     urls: PerType<Mutex<Option<FragmentUrl>>>,
     /// Every URL used so far, oldest first. Recovery tries them all, since
@@ -57,6 +60,7 @@ impl Session {
             video_itag: sel.video_itag,
             live: AtomicBool::new(live),
             unavailable: AtomicBool::new(false),
+            seems_over: AtomicBool::new(false),
             target_duration: AtomicU32::new(target_duration.max(1)),
             urls: PerType::default(),
             known: PerType::default(),
@@ -313,6 +317,20 @@ impl Session {
         applied
     }
 
+    /// A stream is believed to be over only the second time in a row: the URLs
+    /// in use still work, and one brief error ended the recording of a stream
+    /// that went on. Returns whether to believe it now.
+    fn is_over(&self, reason: &str) -> bool {
+        if !self.is_live() || self.seems_over.swap(true, Ordering::Relaxed) {
+            return true;
+        }
+        log_warn!(
+            "Scheduled URL refresh: the stream seems to be over ({reason}); checking once more in {} minutes",
+            FAILED_REFRESH_RETRY.as_secs() / 60
+        );
+        false
+    }
+
     pub(crate) fn apply_periodic_refresh(&self, info: Result<YtdlpExtraction>) -> bool {
         let (need_audio, need_video) = self.periodic_refresh_targets();
         if !need_audio && !need_video {
@@ -320,6 +338,12 @@ impl Session {
         }
         let info = match info {
             Ok(info) => info,
+            Err(error)
+                if (ytdlp::is_ended_error(&error) || ytdlp::is_permanent_error(&error))
+                    && !self.is_over(&error.to_string()) =>
+            {
+                return false;
+            }
             Err(error) if ytdlp::is_ended_error(&error) => {
                 log_debug!("Scheduled URL refresh: the stream ended: {error}");
                 self.live.store(false, Ordering::Relaxed);
@@ -352,17 +376,22 @@ impl Session {
             self.set_url(DataType::Video, Some(url));
         }
         if audio_ok && video_ok {
+            self.seems_over.store(false, Ordering::Relaxed);
             *lock(&self.last_url_refresh) = clock_now();
             return true;
         }
         if matches!(info.live_status, LiveStatus::WasLive | LiveStatus::PostLive | LiveStatus::NotLive)
             && info.urls.is_empty()
         {
+            if !self.is_over("no live URLs") {
+                return false;
+            }
             self.live.store(false, Ordering::Relaxed);
             *lock(&self.last_url_refresh) = clock_now();
             log_debug!("Scheduled URL refresh saw stream ended without live URLs; stopping periodic retries");
             return true;
         }
+        self.seems_over.store(false, Ordering::Relaxed);
         let detail = if applied_any {
             "Scheduled URL refresh only partially refreshed active URLs"
         } else {
@@ -415,6 +444,10 @@ mod tests {
                 urls.insert(299, FragmentUrl::with_sq_param("https://new/v?itag=299&noclen=1"));
             }
             let info = YtdlpExtraction { urls, live_status, ..Default::default() };
+            if case == "ended" {
+                assert!(!session.apply_periodic_refresh(Ok(info.clone())), "{case}: believed the second time");
+                assert!(session.is_live(), "{case}");
+            }
             assert_eq!(session.apply_periodic_refresh(Ok(info)), expect_stop, "{case}");
             assert_eq!(session.is_live(), expect_live, "{case}");
             assert_eq!(
@@ -429,5 +462,13 @@ mod tests {
             };
             assert_eq!(session.url(DataType::Video).unwrap().for_seq(1), expected_video, "{case}");
         }
+
+        // Only the second refusal in a row ends the recording.
+        let session = session_with_audio_and_video();
+        let refused = || Err(ytdlp::failure("ERROR: [youtube] x: Video unavailable"));
+        assert!(!session.apply_periodic_refresh(refused()));
+        assert!(session.is_live() && !session.is_unavailable());
+        assert!(session.apply_periodic_refresh(refused()));
+        assert!(!session.is_live() && session.is_unavailable());
     }
 }

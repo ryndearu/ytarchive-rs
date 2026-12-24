@@ -19,13 +19,18 @@ use crate::types::{
     Action, DEFAULT_POLL_SECS, DEFAULT_TARGET_DURATION_SECS, FormatInfo, FormatSelection, MetaInfo, Options,
     VideoCodec, new_format_info,
 };
-use crate::util::{Backoff, clock_now, elapsed_at_least};
-use crate::{log_error, log_general};
+use crate::util::{Backoff, clock_now, elapsed_at_least, sleep_or_cancel};
+use crate::{log_error, log_general, log_info, log_warn};
 
 /// Minimum time between two extractions; little changes faster than this.
 const MIN_UPDATE_INTERVAL: Duration = Duration::from_secs(DEFAULT_POLL_SECS);
 const MAX_RETRIES: u32 = 3;
 const RETRY_DELAY: Duration = Duration::from_secs(2);
+/// Before believing that a stream being recorded went away.
+#[cfg(not(test))]
+const SECOND_LOOK_DELAY: Duration = Duration::from_secs(20);
+#[cfg(test)]
+const SECOND_LOOK_DELAY: Duration = Duration::from_millis(20);
 
 const ENDED_MESSAGE: &str = "Livestream has already ended; its live download no longer exists. Use yt-dlp instead.";
 
@@ -210,21 +215,40 @@ impl Extractor {
         self.fetch_video_info(false).await
     }
 
-    async fn fetch_video_info(&mut self, probe_head: bool) -> Option<FormatSelection> {
-        self.transient_failure = false;
-        if !self.due() {
-            return None;
-        }
-        let selection = loop {
+    async fn look_up(&mut self, probe_head: bool) -> Option<FormatSelection> {
+        loop {
             let selection = if self.opts.ytdlp_info {
                 self.get_video_info_ytdlp(probe_head).await
             } else {
                 self.get_video_info_player_response(probe_head).await
             };
             if !std::mem::take(&mut self.recheck_channel) {
-                break selection;
+                return selection;
             }
-        };
+        }
+    }
+
+    async fn fetch_video_info(&mut self, probe_head: bool) -> Option<FormatSelection> {
+        self.transient_failure = false;
+        if !self.due() {
+            return None;
+        }
+        let (in_progress, live) = (self.in_progress, self.live);
+        let mut selection = self.look_up(probe_head).await;
+        // Go believed the first answer, so one brief error page or wrong
+        // status ended the recording of a stream that went on.
+        if in_progress && (self.unavailable || (live && !self.live)) && !self.cancel.is_cancelled() {
+            let seconds = SECOND_LOOK_DELAY.as_secs();
+            if self.unavailable {
+                log_warn!("The stream seems to be unavailable; checking once more in {seconds} seconds");
+            } else {
+                log_info!("The stream seems to have ended; checking once more in {seconds} seconds");
+            }
+            if sleep_or_cancel(&self.cancel, SECOND_LOOK_DELAY).await {
+                (self.unavailable, self.live) = (false, live);
+                selection = self.look_up(probe_head).await.or(selection);
+            }
+        }
         // A failed extraction can take minutes, and the workers queued on the
         // refresh lock would each run another one right away.
         self.last_updated = Some(clock_now());
