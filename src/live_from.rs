@@ -304,21 +304,4 @@ mod tests {
             assert_eq!(parse_clock(bad), None, "{bad}");
         }
     }
-
-    fn secs(text: &str) -> Option<(bool, u64)> {
-        parse_duration_units(text).map(|parsed| (parsed.negative, parsed.duration.as_secs()))
-    }
-
-    #[test]
-    fn units() {
-        assert_eq!(secs("1d8h10m"), Some((false, 86_400 + 8 * 3600 + 600)));
-        assert_eq!(secs("-30m"), Some((true, 1800)));
-        assert_eq!(secs("+1.5h"), Some((false, 5400)));
-        assert_eq!(secs("2w"), Some((false, 1_209_600)));
-        assert_eq!(secs("0"), Some((false, 0)));
-        assert_eq!(parse_duration_units("1s500ms").unwrap().duration, Duration::from_millis(1500));
-        for bad in ["", "-", "10", "h", "1x", "1h-2m", "12:30"] {
-            assert_eq!(secs(bad), None, "{bad}");
-        }
-    }
 }

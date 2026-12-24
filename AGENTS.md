@@ -51,9 +51,8 @@ cargo clippy -q --all-targets --profile fast -- -D warnings
 - While working: `cargo test -q --profile fast <name>` after each change, clippy after related changes, full suite only for broad changes. Reuse passing checks while inputs are unchanged. If a quiet command fails, rerun only that target once without `-q`.
 - Run a baseline only if a failure may predate your change; report it.
 - Local binary: `cargo build --profile fast` (`target/fast/`), unoptimized.
-- Test only essentials: every option in "Usage and options", downloads and storage, quality/codec selection, file names, ffmpeg arguments, parsing (URLs, yt-dlp output, watch pages, durations, cookies). Not logging, the progress line, help, versions, or small helpers.
+- Test only downloads, storage, muxing, and what fails silently or is hard to trigger: quality and start selection, Windows and long file names, yt-dlp output and errors, watch pages, cookies, invalid options. Check the rest (option values, URL forms, yt-dlp arguments, logging, help, small helpers) with a real run.
 - Bug fixes need no new test if types, existing tests, or a real run already cover them.
-- Minor-feature tests go only in `src/minor_tests.rs` (created with the first), so they can be deleted together.
 - Unit tests sit with their module. A module, in `src/` or inside a folder, may keep inline tests (`#[cfg(test)] mod tests { … }`) if the file fits in 800 lines. Otherwise it's a folder with its own `tests.rs` (`finish/tests.rs`).
 - For another input, add a case to a table-driven test (named in each assert), not a new test.
 - Helpers: `test_http.rs` (HTTP servers, temp dirs), `download/tests/` (fake googlevideo server).

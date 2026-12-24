@@ -206,16 +206,4 @@ mod tests {
         assert_eq!((format_info["upload_date"].as_str(), format_info["start_date"].as_str()), (&*published, ""));
         assert_eq!(format_info["year"], "2026");
     }
-
-    #[test]
-    fn metadata() {
-        let format_info = format_info_from_player_response(sample_response());
-        let meta = default_metadata(&[("artist".into(), "Someone".into()), ("bad".into(), "%(nope)s".into())]);
-        let metadata = apply_metadata(&meta, &format_info);
-        assert_eq!(metadata["title"], "T");
-        assert_eq!(metadata["creation_time"], "2026-11-07T01:02:03Z");
-        assert_eq!(metadata["artist"], "Someone");
-        assert_eq!(metadata["comment"], "https://www.youtube.com/watch?v=vid\n\nd");
-        assert_eq!(metadata["bad"], "%(nope)s");
-    }
 }

@@ -216,27 +216,7 @@ mod tests {
     }
 
     const WIN: NameStyle = NameStyle { lookalike: false, windows: true };
-    const WIN_LOOK: NameStyle = NameStyle { lookalike: true, windows: true };
     const MIN: NameStyle = NameStyle { lookalike: false, windows: false };
-    const MIN_LOOK: NameStyle = NameStyle { lookalike: true, windows: false };
-
-    #[test]
-    fn sterilize_windows() {
-        assert_eq!(sterilize_filename(r#"a<b>c:d"e/f\g|h?i*j"#, WIN), "a_b_c_d_e_f_g_h_i_j");
-        assert_eq!(sterilize_filename("a/b?", WIN_LOOK), "a⧸b？");
-        assert_eq!(sterilize_filename("日本語 ok", WIN), "日本語 ok");
-        assert_eq!(sterilize_filename("a\tb\nc", WIN_LOOK), "a_b_c");
-    }
-
-    #[test]
-    fn sterilize_minimal() {
-        // Only the path separator (and NUL) is replaced.
-        assert_eq!(sterilize_filename("a<b>:\"|?*\tc", MIN), "a<b>:\"|?*\tc");
-        assert_eq!(sterilize_filename("a/b\0c", MIN), "a_b_c");
-        assert_eq!(sterilize_filename("a/b", MIN_LOOK), "a⧸b");
-        let backslash = if cfg!(windows) { "a_b" } else { r"a\b" };
-        assert_eq!(sterilize_filename(r"a\b", MIN), backslash);
-    }
 
     #[test]
     fn portable_names() {

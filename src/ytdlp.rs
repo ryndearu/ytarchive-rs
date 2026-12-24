@@ -522,7 +522,6 @@ fn build_args(opts: &Options, url: &str, ignore_no_formats: bool) -> Vec<OsStrin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::IpVersion;
 
     const SAMPLE: &str = r#"WARNING: something
 {"id":"abc123","title":" My Stream ","channel_id":"UC1","channel":"Chan","description":"d","thumbnail":"https://i/t.jpg","upload_date":"20261107","release_timestamp":1762500000,"timestamp":null,"live_status":"is_live","is_live":null,"formats":[
@@ -532,53 +531,6 @@ mod tests {
  {"format_id":"303","url":"https://r1.googlevideo.com/videoplayback?itag=303&noclen=1","protocol":"http_dash_segments","manifest_url":"https://m/mpd","target_duration":null},
  {"format_id":"sb0","url":null,"protocol":"mhtml","manifest_url":null,"target_duration":null}
 ]}"#;
-
-    #[test]
-    fn args() {
-        let opts = Options {
-            cookies_file: Some("c.txt".into()),
-            proxy: Some(reqwest::Url::parse("socks5://127.0.0.1:1080").unwrap()),
-            ytdlp_opts: vec!["--extractor-args".into(), "youtube:x".into()],
-            ..Default::default()
-        };
-        let args = build_args(&opts, "https://youtu.be/x", true);
-        assert_eq!(
-            &args[..25],
-            [
-                "--encoding",
-                "utf-8",
-                "--color",
-                "no_color",
-                "--live-from-start",
-                "--no-download-archive",
-                "--no-match-filters",
-                "--no-break-match-filters",
-                "--no-flat-playlist",
-                "--no-wait-for-video",
-                "--no-exec",
-                "--no-write-comments",
-                "--no-sponsorblock",
-                "--no-mark-watched",
-                "--no-check-formats",
-                "--no-playlist",
-                "--no-cookies-from-browser",
-                "--cookies",
-                "c.txt",
-                "--proxy",
-                "socks5://127.0.0.1:1080",
-                "--ignore-no-formats-error",
-                "--extractor-args",
-                "youtube:x",
-                "--simulate"
-            ]
-        );
-        assert_eq!(&args[args.len() - 2..], ["--", "https://youtu.be/x"]);
-        assert!(!build_args(&Options::default(), "u", false).iter().any(|arg| arg == "--ignore-no-formats-error"));
-        let v4 = Options { ip_version: IpVersion::V4, ..Options::default() };
-        assert!(build_args(&v4, "u", false).iter().any(|arg| arg == "--force-ipv4"));
-        let v6 = Options { ip_version: IpVersion::V6, ..Options::default() };
-        assert!(build_args(&v6, "u", false).iter().any(|arg| arg == "--force-ipv6"));
-    }
 
     #[test]
     fn parses_sample() {
