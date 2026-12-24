@@ -84,7 +84,7 @@ pub const VIDEO_QUALITIES: &[(&str, VideoItag)] = &[
 ];
 
 pub fn itags_for_label(label: &str) -> Option<VideoItag> {
-    VIDEO_QUALITIES.iter().find(|(line, _)| *line == label).map(|(_, found)| *found)
+    VIDEO_QUALITIES.iter().find(|(known, _)| *known == label).map(|(_, itags)| *itags)
 }
 
 pub fn codec_of(itag: u32) -> Option<VideoCodec> {

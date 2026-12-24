@@ -13,7 +13,7 @@ use super::db_sink::{DbSink, MetaUpdate, db_path};
 use crate::error::Result;
 use crate::log::spawn_blocking;
 use crate::types::{DownloadState, Fragment};
-use crate::util::{remove_file_with_retry, rename_with_retry, rename_with_retry_async};
+use crate::util::{exists, remove_file_with_retry, rename_with_retry, rename_with_retry_async};
 use crate::{log_debug, log_info, log_warn};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,7 +175,7 @@ pub async fn open(
     name: &str,
 ) -> Result<Opened> {
     let database_path = db_path(data_file);
-    if state.fragments > 0 && adopt_renamed && !database_path.exists() && !data_file.exists() {
+    if state.fragments > 0 && adopt_renamed && !exists(&database_path).await && !exists(data_file).await {
         blocking({
             let (data_file, database_path, name) = (data_file.to_path_buf(), database_path.clone(), name.to_string());
             move || adopt_renamed_storage(&data_file, &database_path, &name)
@@ -186,9 +186,9 @@ pub async fn open(
     // the flags say now: a .ts download isn't replaced by an empty
     // database's export (e.g. when rerun with --recover-private), and a
     // database isn't ignored.
-    let database_exists = database_path.exists();
+    let database_exists = exists(&database_path).await;
     let resume_db = state.fragments > 0 && database_exists;
-    let resume_ts = state.fragments > 0 && !database_exists && data_file.exists();
+    let resume_ts = state.fragments > 0 && !database_exists && exists(data_file).await;
     if resume_ts && let Some((sink, cur)) = TsSink::resume(data_file, &state, name).await? {
         if sqlite {
             log_info!("{name}: Resuming {} without SQLite, as it was started", data_file.display());

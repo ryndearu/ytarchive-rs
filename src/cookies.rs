@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 use time::macros::format_description;
 use tokio_util::sync::CancellationToken;
 
-use crate::log::finish_inline;
+use crate::log::{finish_inline, run_blocking};
 use crate::types::{CookieSet, NetscapeCookie};
 use crate::util::sleep_or_cancel;
 use crate::{log_debug, log_general, log_warn};
@@ -142,18 +142,17 @@ pub fn to_set_cookie(cookie: &NetscapeCookie) -> String {
 /// `LOCK_WAIT`, or on cancel. The lock file stays, since deleting it could
 /// break another program's lock.
 pub async fn lock_for_ytdlp(cookies: &Path, cancel: &CancellationToken) -> Option<File> {
-    let mut hasher = DefaultHasher::new();
-    fs::canonicalize(cookies).unwrap_or_else(|_| cookies.to_path_buf()).hash(&mut hasher);
-    // Not next to the cookies, whose folder may be read-only.
-    let path = env::temp_dir().join(format!("ytarchive-cookies-{:016x}.lock", hasher.finish()));
-    let file = File::options()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(&path)
-        .inspect_err(|error| log_debug!("Could not open {}: {error}", path.display()))
-        .ok()?;
+    let cookies = cookies.to_path_buf();
+    let (path, opened) = run_blocking(move || {
+        let mut hasher = DefaultHasher::new();
+        fs::canonicalize(&cookies).unwrap_or(cookies).hash(&mut hasher);
+        // Not next to the cookies, whose folder may be read-only.
+        let path = env::temp_dir().join(format!("ytarchive-cookies-{:016x}.lock", hasher.finish()));
+        let opened = File::options().create(true).read(true).write(true).truncate(false).open(&path);
+        (path, opened)
+    })
+    .await;
+    let file = opened.inspect_err(|error| log_debug!("Could not open {}: {error}", path.display())).ok()?;
     let start = Instant::now();
     let mut said = false;
     loop {

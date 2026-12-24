@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::{Error, Result};
 use crate::log::spawn_blocking;
+use crate::{log_debug, log_error, log_info, log_warn};
 
 const COPY_CHUNK: u64 = 16 << 20;
 
@@ -38,7 +39,7 @@ fn apply_file_mode(file: &fs::File, path: &Path, mode: u32) {
         Ok(())
     };
     if let Err(error) = result {
-        crate::log_debug!("Could not set the permissions of {}: {error}", path.display());
+        log_debug!("Could not set the permissions of {}: {error}", path.display());
     }
 }
 
@@ -46,8 +47,18 @@ fn apply_file_mode(file: &fs::File, path: &Path, mode: u32) {
 /// (e.g. a filesystem without permissions) is only logged.
 pub fn apply_mode(path: &Path, mode: u32) {
     if let Err(error) = set_mode(path, mode) {
-        crate::log_debug!("Could not set the permissions of {}: {error}", path.display());
+        log_debug!("Could not set the permissions of {}: {error}", path.display());
     }
+}
+
+pub async fn apply_mode_async(path: &Path, mode: u32) {
+    let path = path.to_path_buf();
+    off_thread(move || apply_mode(&path, mode)).await;
+}
+
+/// `Path::exists` off the async thread.
+pub async fn exists(path: &Path) -> bool {
+    tokio::fs::try_exists(path).await.unwrap_or(false)
 }
 
 /// Writes `data` to `path` and sets its mode. Removes the file on failure so
@@ -71,7 +82,7 @@ pub async fn write_file_with_mode(path: &Path, data: impl AsRef<[u8]> + Send + '
         && let Err(error) = remove_file_with_retry_async(path.to_path_buf()).await
         && error.kind() != io::ErrorKind::NotFound
     {
-        crate::log_debug!("Could not delete the partial file {}: {error}", path.display());
+        log_debug!("Could not delete the partial file {}: {error}", path.display());
     }
     res
 }
@@ -158,7 +169,7 @@ pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
         && let Err(error) = remove_file_with_retry(&temp_path)
         && error.kind() != io::ErrorKind::NotFound
     {
-        crate::log_debug!("Could not delete the partial file {}: {error}", temp_path.display());
+        log_debug!("Could not delete the partial file {}: {error}", temp_path.display());
     }
     res
 }
@@ -203,7 +214,7 @@ fn place(src: &Path, dst: &Path, mode: u32, cancel: &CancellationToken) -> io::R
     }
     match rename_retrying(LockRetries::Many, src, dst) {
         Ok(()) => {
-            crate::log_info!("Moving file {} to {}", src.display(), dst.display());
+            log_info!("Moving file {} to {}", src.display(), dst.display());
             return Ok(Placed::Renamed);
         }
         // Checked only now, to save a lookup per file. A missing destination
@@ -212,8 +223,8 @@ fn place(src: &Path, dst: &Path, mode: u32, cancel: &CancellationToken) -> io::R
         // Any other failure would copy a file that stays where it is (e.g.
         // one held by antivirus), leaving two of a multi-GB file.
         Err(error) if matches!(error.kind(), io::ErrorKind::CrossesDevices | io::ErrorKind::Unsupported) => {
-            crate::log_debug!("Rename failed ({error}); copying {} instead", src.display());
-            crate::log_info!("Moving file {} to {}", src.display(), dst.display());
+            log_debug!("Rename failed ({error}); copying {} instead", src.display());
+            log_info!("Moving file {} to {}", src.display(), dst.display());
         }
         Err(error) => return Err(error),
     }
@@ -223,7 +234,7 @@ fn place(src: &Path, dst: &Path, mode: u32, cancel: &CancellationToken) -> io::R
             if let Err(remove_err) = remove_file_with_retry(dst)
                 && remove_err.kind() != io::ErrorKind::NotFound
             {
-                crate::log_debug!("Could not delete the partial file {}: {remove_err}", dst.display());
+                log_debug!("Could not delete the partial file {}: {remove_err}", dst.display());
             }
             Err(error)
         }
@@ -245,7 +256,7 @@ pub fn move_together(files: &[(PathBuf, PathBuf)], mode: u32, cancel: &Cancellat
         match result {
             Ok(how) => placed.push((src, dst, how)),
             Err(error) => {
-                crate::log_warn!("Error moving file {}: {error}", src.display());
+                log_warn!("Error moving file {}: {error}", src.display());
                 move_back(&placed);
                 return Err(error);
             }
@@ -253,7 +264,7 @@ pub fn move_together(files: &[(PathBuf, PathBuf)], mode: u32, cancel: &Cancellat
     }
     for (src, _, _) in placed.iter().filter(|(_, _, how)| *how == Placed::Copied) {
         if let Err(error) = remove_retrying(LockRetries::Many, src) {
-            crate::log_warn!("{} was copied but couldn't be deleted: {error}", src.display());
+            log_warn!("{} was copied but couldn't be deleted: {error}", src.display());
         }
     }
     Ok(())
@@ -267,8 +278,8 @@ fn move_back(placed: &[(&PathBuf, &PathBuf, Placed)]) {
             Placed::Copied => remove_retrying(LockRetries::Many, dst),
         };
         match undone {
-            Ok(()) => crate::log_info!("Moved {} back to {}", dst.display(), src.display()),
-            Err(error) => crate::log_warn!("Could not move {} back to {}: {error}", dst.display(), src.display()),
+            Ok(()) => log_info!("Moved {} back to {}", dst.display(), src.display()),
+            Err(error) => log_warn!("Could not move {} back to {}: {error}", dst.display(), src.display()),
         }
     }
 }
@@ -276,9 +287,9 @@ fn move_back(placed: &[(&PathBuf, &PathBuf, Placed)]) {
 /// Deletes `path` if it exists, logging (not returning) errors.
 pub fn try_delete(path: &Path) {
     match remove_retrying(LockRetries::Many, path) {
-        Ok(()) => crate::log_info!("Deleting file {}", path.display()),
+        Ok(()) => log_info!("Deleting file {}", path.display()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => crate::log_warn!("Error deleting file {}: {error}", path.display()),
+        Err(error) => log_warn!("Error deleting file {}: {error}", path.display()),
     }
 }
 
@@ -286,7 +297,7 @@ pub fn try_delete(path: &Path) {
 /// and deleting a file of many GB takes a while.
 pub async fn off_thread(work: impl FnOnce() + Send + 'static) {
     if let Err(error) = spawn_blocking(work).await {
-        crate::log_error!("Cleaning up files stopped unexpectedly: {error}");
+        log_error!("Cleaning up files stopped unexpectedly: {error}");
     }
 }
 

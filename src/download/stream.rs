@@ -84,6 +84,15 @@ fn still_live(session: &Session) -> bool {
     session.is_live() && !session.is_unavailable()
 }
 
+/// `error` as `OpenStorage` if the stream has stored nothing, which says so.
+fn storage_error(error: Error, fragments: u64) -> Error {
+    match error {
+        Error::OpenStorage(_) => error,
+        _ if fragments == 0 => Error::OpenStorage(Box::new(error)),
+        _ => error,
+    }
+}
+
 pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) -> Result<StreamOutcome> {
     let _stop_on_panic = StopOnPanic(session.clone());
     let data_type = params.data_type;
@@ -387,20 +396,14 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
     }
     if let Some(error) = store_err {
         sink.abort().await;
-        if params.state.fragments == 0 && !matches!(error, Error::OpenStorage(_)) {
-            return Err(Error::OpenStorage(Box::new(error)));
-        }
-        return Err(error);
+        return Err(storage_error(error, params.state.fragments));
     }
     let pending_export = match sink.finish(&name, mode).await {
         Ok(pending_export) => pending_export,
         Err(error) => {
             // The run won't merge, so the other stream can stop too.
             session.stop();
-            if params.state.fragments == 0 && !matches!(error, Error::OpenStorage(_)) {
-                return Err(Error::OpenStorage(Box::new(error)));
-            }
-            return Err(error);
+            return Err(storage_error(error, params.state.fragments));
         }
     };
     skipped.sort_unstable();

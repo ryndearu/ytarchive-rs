@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::{Error, Result};
 use crate::types::{ImageKind, LogLevel, MetaInfo};
-use crate::util::{apply_mode, cancelled_soon, rename_with_retry_async, resolve_program, try_delete_all};
+use crate::util::{apply_mode_async, cancelled_soon, rename_with_retry_async, resolve_program, try_delete_all};
 use crate::{log, log_debug, log_error, log_warn, printer};
 
 pub struct MuxInput<'a> {
@@ -100,12 +100,6 @@ pub fn ffmpeg_args(mux_input: &MuxInput<'_>) -> MuxCommand {
     MuxCommand { args, output }
 }
 
-/// Whether `program` can be run: a path that exists, a file next to the
-/// ytarchive executable, or a name on PATH.
-pub fn program_exists(program: &str) -> bool {
-    resolve_program(program).is_some()
-}
-
 /// Killed by a signal (e.g. out of memory): 128 + its number, like a shell,
 /// so it isn't mistaken for -1 (ffmpeg couldn't start).
 fn exit_code(status: ExitStatus) -> i32 {
@@ -131,7 +125,7 @@ pub async fn execute(program: &str, args: &[OsString], cancel: &CancellationToke
         return MuxExit::Cancelled;
     }
     log_debug!("Executing command: {program} {args:?}");
-    let executable = resolve_program(program).unwrap_or_else(|| PathBuf::from(program));
+    let executable = resolve_program(program).await.unwrap_or_else(|| PathBuf::from(program));
     let quiet = log::level() <= LogLevel::Quiet;
     let stdout = if quiet { Stdio::null() } else { Stdio::inherit() };
     let stderr = if quiet { Stdio::null() } else { Stdio::inherit() };
@@ -189,13 +183,11 @@ pub async fn make_jpeg(program: &str, path: &Path, mode: u32, cancel: &Cancellat
     args.push(converted.clone().into());
     let exit = execute(program, &args, cancel).await;
     if exit == MuxExit::Code(0) {
-        apply_mode(&converted, mode);
+        apply_mode_async(&converted, mode).await;
         rename_with_retry_async(converted, path.to_path_buf()).await?;
         return Ok(true);
     }
-    if converted.exists() {
-        try_delete_all(vec![converted]).await;
-    }
+    try_delete_all(vec![converted]).await;
     if exit == MuxExit::Cancelled {
         return Err(Error::Cancelled);
     }

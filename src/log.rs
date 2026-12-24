@@ -135,6 +135,7 @@ where
 }
 
 /// The same for a task of a `JoinSet`.
+#[expect(clippy::disallowed_methods, reason = "this is what to use instead")]
 pub fn spawn_in_set<F>(tasks: &mut JoinSet<F::Output>, task: F)
 where
     F: Future + Send + 'static,

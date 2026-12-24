@@ -8,10 +8,11 @@ use super::Finish;
 use crate::download::{EarlierMerge, db_path, mark_merged};
 use crate::interrupt::Interrupt;
 use crate::log::spawn_blocking;
-use crate::mux::{self, MuxExit};
+use crate::mux::MuxExit;
 use crate::output::remove_stream_files;
 use crate::util::{
-    apply_mode, format_size, off_thread, seconds_to_duration_and_time_str, try_delete_all, write_atomic,
+    apply_mode_async, exists, format_size, off_thread, resolve_program, seconds_to_duration_and_time_str,
+    try_delete_all, write_atomic,
 };
 use crate::{log_debug, log_error, log_general, log_warn};
 
@@ -69,7 +70,7 @@ impl Finish<'_> {
             self.discard_empty().await;
             return 1;
         }
-        if self.recovered_nothing && self.earlier_output_exists() {
+        if self.recovered_nothing && self.earlier_output_exists().await {
             log_error!("No missing fragment was recovered; the earlier output is unchanged.");
             self.pending_exports.clear();
             if self.keep_for_retry.is_some() {
@@ -116,7 +117,7 @@ impl Finish<'_> {
         // failed move it's still in place.
         if (self.keep_for_retry.is_some() || self.keep_other_streams)
             && let Some(thumbnail) = &self.thumbnail
-            && !thumbnail.temp.exists()
+            && !exists(&thumbnail.temp).await
             && let Err(error) = keep_copy(&thumbnail.dest, &thumbnail.temp, options.file_mode).await
         {
             log_debug!("Could not keep the thumbnail for a retry: {error}");
@@ -146,7 +147,7 @@ impl Finish<'_> {
             return 1;
         }
 
-        if !mux::program_exists(&options.ffmpeg_path) {
+        if resolve_program(&options.ffmpeg_path).await.is_none() {
             log_error!(
                 "{} not found. Please install ffmpeg or provide a location using --ffmpeg-path",
                 options.ffmpeg_path
@@ -175,7 +176,7 @@ impl Finish<'_> {
         } else if code == 0 {
             // ffmpeg creates the final files with the default mode, so apply
             // --file-permissions afterwards. Go never did.
-            apply_mode(&mux.output, options.file_mode);
+            apply_mode_async(&mux.output, options.file_mode).await;
             log_general!("Final file: {}", mux.output.display());
             let inputs = self.audio_ts.iter().chain(&self.video_ts).map(|moved| moved.dest.clone()).collect();
             if cut_short(&mux.output, inputs, self.total_frags()).await {
@@ -203,7 +204,7 @@ impl Finish<'_> {
             if audio_code == 0 && !self.name_output(part, &audio_mux.output).await {
                 audio_code = 1;
             } else if audio_code == 0 {
-                apply_mode(&audio_mux.output, options.file_mode);
+                apply_mode_async(&audio_mux.output, options.file_mode).await;
                 log_general!("Final audio file: {}", audio_mux.output.display());
                 let inputs = self.audio_ts.iter().map(|moved| moved.dest.clone()).collect();
                 if cut_short(&audio_mux.output, inputs, self.audio_frags.unwrap_or(0)).await {
@@ -238,7 +239,7 @@ impl Finish<'_> {
     async fn name_output(&self, part: PathBuf, output: &Path) -> bool {
         // ffmpeg, which wrote to this name directly in Go, doesn't replace a
         // file, but a move does.
-        let free = !output.exists();
+        let free = !exists(output).await;
         if free && self.move_files(vec![(part.clone(), output.to_path_buf())]).await {
             return true;
         }
@@ -263,14 +264,18 @@ impl Finish<'_> {
     /// Whether what an earlier merge made is still there. If it was moved or
     /// deleted, or this run's options name other files, merging again
     /// recreates it.
-    fn earlier_output_exists(&self) -> bool {
+    async fn earlier_output_exists(&self) -> bool {
         let number = match &self.earlier_name {
             Some(name) => self.plan.number_of(name),
             None => Some(0),
         };
         let Some(number) = number else { return false };
-        let exists = |path: &Path| self.plan.numbered(path, number).exists();
-        exists(&self.mux.output) && self.audio_mux.as_ref().is_none_or(|audio_mux| exists(&audio_mux.output))
+        for command in [Some(&self.mux), self.audio_mux.as_ref()].into_iter().flatten() {
+            if !exists(&self.plan.numbered(&command.output, number)).await {
+                return false;
+            }
+        }
+        true
     }
 
     /// A Ctrl-C or termination signal that came after the download ended,

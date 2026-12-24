@@ -20,8 +20,8 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (fork of 
 - `.cargo/config.toml` builds SQLite without the parts `download/db_sink.rs` doesn't use (JSON, full-text search, R-tree); remove the flag there before using one.
 - Fragment servers speak only HTTP/1.1 and send no `Content-Length`, so HTTP/2 settings don't affect downloads; benchmark with chunked bodies.
 - Measured, keep as is: Tokio `current_thread` (less CPU and memory, same speed), the default allocator (mimalloc used 2–4× the memory), unboxed rarely awaited futures, `opt-level = "s"` (SQLite too), `bytes()` for bodies without a size.
-- Blocking work (files, SQLite) goes in `spawn_blocking`, or it stalls every download.
-- Several recordings can run at once (`run/mod`, `run/monitor`): spawn their tasks with `log::spawn_for_stream`, `log::spawn_in_set`, and `log::spawn_blocking`, or log lines lose the stream's ID (clippy checks all but `JoinSet`).
+- Blocking work (files, SQLite) goes in `spawn_blocking`, or it stalls every download. Single lookups have helpers: `util::exists`, `util::resolve_program`, `util::apply_mode_async`.
+- Several recordings can run at once (`run/mod`, `run/monitor`): spawn their tasks with `log::spawn_for_stream`, `log::spawn_in_set`, and `log::spawn_blocking`, or log lines lose the stream's ID (clippy checks all but `JoinSet::spawn_local`, which needs `log::for_stream`).
 - Print only through `log` and `printer`: `println!` panics once `| head` has ended, and waits for a frozen terminal. Call `printer::flush_async` before a prompt or a program that prints.
 - Keep panic unwinding: download code catches panicked workers, and `ConsoleGuard` restores the Windows console.
 
@@ -32,7 +32,7 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (fork of 
 - No clippy warnings and no crate-wide `allow(...)`; silence false positives narrowly with `#[expect(..., reason = "...")]`. Delete unused code, deps, and obsolete tests.
 - Dependencies: `cargo add`/`cargo remove`, never edit `Cargo.lock`. Keep each at its newest release within its major (`0.x` counts as major); new majors only when asked.
 - No `unsafe` unless truly necessary (prefer a safe crate). Lifting `#![forbid(unsafe_code)]` needs a good reason and a `// SAFETY:` comment per block.
-- Outside tests: no `unwrap()`/`expect()` (use `?`), unchecked indexing or slicing, or `let _ =` on a `Result` (handle or log it). Enforced by `[lints.clippy]` in `Cargo.toml`; `clippy.toml` exempts tests and lists functions that have a replacement here (`fs::rename`, `tokio::spawn`, …). Use `util::lock` for mutexes and `util::apply_mode` for permissions that may fail.
+- Outside tests: no `unwrap()`/`expect()` (use `?`), `panic!`, `unreachable!`, `todo!`, or `dbg!`, unchecked indexing or slicing, or `let _ =` on a `Result` (handle or log it). Enforced by `[lints.clippy]` in `Cargo.toml`; `clippy.toml` exempts tests and lists functions that have a replacement here (`fs::rename`, `tokio::spawn`, …). Use `util::lock` for mutexes and `util::apply_mode` for permissions that may fail.
 - Clear names. Imports at file top, grouped `std`, external, `crate::`; short one-off paths may stay inline (`std::env::temp_dir()`). Clone/shadow before `async move`.
 - Comments only for a non-obvious why (especially Go differences) or a hidden contract (data copied, what `None` means, why a value is clamped). No summaries or section headers.
 - Times stay in UTC (Unix seconds) until shown to a person: logs, file names, and metadata are local (`util::to_local`).
@@ -97,7 +97,7 @@ cargo clippy -q --all-targets --profile fast -- -D warnings
 
 ## Releases and CI
 
-- Release: push a `v*` tag (suffixed = prerelease). The tag sets `YTARCHIVE_VERSION`, so `build.rs` omits the commit.
+- Release: push a `v*` tag (suffixed = prerelease). The tag sets `YTARCHIVE_VERSION`, so `build.rs` omits the commit. Before it, update the Firefox version in `http.rs` (`USER_AGENT`) and `docs/CHANGES_FROM_GO.md`.
 - Workflows default to `contents: read`; only `publish` jobs get `contents: write`.
 - `nightly.yml`: manual, Windows x64 and Linux x64. It deletes the old nightly before publishing, so a failed publish leaves none until the next run. Pick targets in `build.yml`'s list, not a matrix `exclude` (an `include` brings excluded ones back).
 - `ci.yml`: add new build or check files to its `paths`.

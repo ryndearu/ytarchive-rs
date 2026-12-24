@@ -117,13 +117,13 @@ async fn main() -> ExitCode {
     }
     // Otherwise a missing yt-dlp shows only once the stream is live, maybe
     // hours into a wait, and the channel monitor gives up on every stream.
-    if util::resolve_program(&options.ytdlp_path).is_none() {
+    if util::resolve_program(&options.ytdlp_path).await.is_none() {
         log_error!("{} not found. Install yt-dlp or give its location with --ytdlp-path", options.ytdlp_path);
         return ExitCode::FAILURE;
     }
     // Only a warning: a live stream can't wait, and ffmpeg may be there by
     // the time it's needed.
-    if !mux::program_exists(&options.ffmpeg_path) {
+    if util::resolve_program(&options.ffmpeg_path).await.is_none() {
         log_warn!(
             "{} not found, so the recording would be left as unmuxed .ts files. Install ffmpeg before it ends, or stop and give its location with --ffmpeg-path",
             options.ffmpeg_path

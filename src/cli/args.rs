@@ -126,8 +126,8 @@ where
     let mut short_takes_value = HashSet::new();
     for arg in cmd.get_arguments() {
         let takes = arg.get_action().takes_values();
-        if let Some(line) = arg.get_long() {
-            long_takes_value.insert(line, takes);
+        if let Some(long) = arg.get_long() {
+            long_takes_value.insert(long, takes);
         }
         if let Some(character) = arg.get_short()
             && takes
@@ -166,8 +166,8 @@ where
             let name = rest.split('=').next().unwrap_or(rest);
             let mapped = GO_SHORT_ALIASES
                 .iter()
-                .find(|(arg, _)| *arg == name)
-                .map(|(_, line)| *line)
+                .find(|(alias, _)| *alias == name)
+                .map(|(_, long)| *long)
                 .or_else(|| long_takes_value.contains_key(name).then_some(name));
             match mapped {
                 Some(long) => {

@@ -381,8 +381,6 @@ impl Extractor {
             let thumbnail = mem::take(&mut info.thumbnail);
             let format_info = format_info_from_ytdlp(info, watch_url(&self.video_id));
             self.finish_selection(&sel, format_info, thumbnail, is_live);
-        } else {
-            self.live = is_live;
         }
         Some(sel)
     }

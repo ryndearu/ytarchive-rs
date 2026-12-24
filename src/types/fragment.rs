@@ -244,8 +244,8 @@ impl FragmentUrl {
         format!("{}{seq}", self.prefix)
     }
 
-    /// The URL without any sequence number (useful for HEAD probes).
-    pub fn base(&self) -> &str {
+    /// The URL without any sequence number.
+    fn base(&self) -> &str {
         let part = &self.prefix;
         part.strip_suffix("&sq=").or_else(|| part.strip_suffix("?sq=")).unwrap_or(part)
     }

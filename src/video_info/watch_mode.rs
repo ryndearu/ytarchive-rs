@@ -143,8 +143,6 @@ impl Extractor {
             player_response.microformat.player_microformat_renderer.thumbnail.thumbnails = Default::default();
             let format_info = format_info_from_player_response(player_response);
             self.finish_selection(&sel, format_info, thumbnail, live_now);
-        } else {
-            self.live = live_now;
         }
         Some(sel)
     }

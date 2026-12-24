@@ -56,8 +56,9 @@ impl Span {
     }
 
     /// Not stored and really missing: the last two before the head of an
-    /// ended stream were often never created (see `well_behind`), so they're tried but not required. While the stream is `live`, every
-    /// one before the head exists.
+    /// ended stream were often never created (see `well_behind`), so they're
+    /// tried but not required. While the stream is `live`, every one before
+    /// the head exists.
     pub fn missing(&self, stored: &HashSet<u64>, live: bool) -> Vec<u64> {
         (self.start..self.limit())
             .filter(|sequence| !stored.contains(sequence) && (live || well_behind(*sequence, self.head)))

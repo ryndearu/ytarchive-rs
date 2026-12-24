@@ -14,7 +14,7 @@ pub type UrlMap = HashMap<u32, FragmentUrl>;
 /// All labels from the itag table, lowest first (used while waiting, when
 /// nothing is known about the stream yet).
 pub fn all_qualities() -> Vec<&'static str> {
-    VIDEO_QUALITIES.iter().map(|(line, _)| *line).collect()
+    VIDEO_QUALITIES.iter().map(|(label, _)| *label).collect()
 }
 
 /// All quality labels selectable by the user, omitting `audio_only` when

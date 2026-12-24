@@ -4,7 +4,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use reqwest::Url;
-use reqwest::header::{HeaderName, ORIGIN, REFERER};
+use reqwest::header::{ORIGIN, REFERER};
 use serde::Deserialize;
 use tokio::process::Command;
 use tokio::sync::Mutex;
@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::cookies::lock_for_ytdlp;
 use crate::error::{Error, Result, YtdlpFailure};
-use crate::http::Http;
+use crate::http::{Http, header_u64};
 use crate::log;
 use crate::types::{
     FragmentUrl, IpVersion, LiveStatus, LogLevel, Options, YTDLP_INFO_PRINT_TEMPLATE, YtdlpExtraction, YtdlpFormat,
@@ -24,7 +24,6 @@ use crate::{log_debug, log_trace, log_warn};
 const PROBE_ATTEMPTS: u32 = 3;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const PROBE_RETRY_DELAY: Duration = Duration::from_secs(1);
-const X_HEAD_SEQNUM: HeaderName = HeaderName::from_static("x-head-seqnum");
 
 /// Parses the first JSON object in yt-dlp's output, skipping any leading
 /// non-JSON lines. Anything after the object (e.g. further playlist entries)
@@ -130,6 +129,9 @@ fn to_extraction_with_probes(raw: YtdlpRawInfo, max_probes: usize) -> (YtdlpExtr
     if info.target_duration == 0 {
         info.target_duration = fallback_target;
     }
+    if !info.urls.is_empty() {
+        log_debug!("Loaded {} adaptive format URLs from yt-dlp", info.urls.len());
+    }
     (info, probe_urls)
 }
 
@@ -137,9 +139,6 @@ async fn finish_extraction(http: &Http, raw: YtdlpRawInfo, cancel: &Cancellation
     let (mut info, probe_urls) = to_extraction_with_probes(raw, PROBE_ATTEMPTS as usize);
     if !probe_urls.is_empty() {
         info.last_sq = probe_x_head_seqnum_candidates(http, &probe_urls, cancel).await;
-    }
-    if !info.urls.is_empty() {
-        log_debug!("Loaded {} adaptive format URLs from yt-dlp", info.urls.len());
     }
     Ok(info)
 }
@@ -151,7 +150,7 @@ pub async fn extract(
     ignore_no_formats: bool,
     cancel: &CancellationToken,
 ) -> Result<YtdlpExtraction> {
-    let raw = run_with_retry(opts, url, ignore_no_formats, DEFAULT_ATTEMPTS, cancel).await?;
+    let raw = run_with_retry(opts, url, ignore_no_formats, cancel).await?;
     finish_extraction(http, raw, cancel).await
 }
 
@@ -163,12 +162,8 @@ pub async fn extract_urls(
     ignore_no_formats: bool,
     cancel: &CancellationToken,
 ) -> Result<YtdlpExtraction> {
-    let raw = run_with_retry(opts, url, ignore_no_formats, DEFAULT_ATTEMPTS, cancel).await?;
-    let (info, _) = to_extraction_with_probes(raw, 0);
-    if !info.urls.is_empty() {
-        log_debug!("Loaded {} adaptive format URLs from yt-dlp", info.urls.len());
-    }
-    Ok(info)
+    let raw = run_with_retry(opts, url, ignore_no_formats, cancel).await?;
+    Ok(to_extraction_with_probes(raw, 0).0)
 }
 
 /// Single-attempt extraction without retry warnings, used while polling a
@@ -204,12 +199,7 @@ async fn probe_x_head_seqnum_candidates(http: &Http, urls: &[String], cancel: &C
         };
         match resp {
             Ok(response) => {
-                if let Some(head) = response
-                    .headers()
-                    .get(&X_HEAD_SEQNUM)
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|text| text.trim().parse().ok())
-                {
+                if let Some(head) = header_u64(response.headers(), "x-head-seqnum") {
                     return Some(head);
                 }
                 log_debug!(
@@ -233,7 +223,7 @@ async fn probe_x_head_seqnum_candidates(http: &Http, urls: &[String], cancel: &C
 // the same way.
 const RUN_TIMEOUT: Duration = Duration::from_secs(60);
 const RETRY_DELAY: Duration = Duration::from_secs(2);
-const DEFAULT_ATTEMPTS: u32 = 3;
+const ATTEMPTS: u32 = 3;
 
 fn stderr_error_line(stderr: &str) -> &str {
     stderr
@@ -266,7 +256,7 @@ async fn run(opts: &Options, url: &str, ignore_no_formats: bool, cancel: &Cancel
         return Err(Error::Cancelled);
     }
     let args = build_args(opts, url, ignore_no_formats);
-    let executable = resolve_program(&opts.ytdlp_path).unwrap_or_else(|| PathBuf::from(&opts.ytdlp_path));
+    let executable = resolve_program(&opts.ytdlp_path).await.unwrap_or_else(|| PathBuf::from(&opts.ytdlp_path));
     log_trace!("Running {}", executable.display());
 
     let child = Command::new(&executable)
@@ -426,17 +416,16 @@ pub fn is_ended_error(error: &Error) -> bool {
     matches!(error, Error::Ytdlp { kind: YtdlpFailure::Ended, .. })
 }
 
-/// Runs yt-dlp up to `attempts` times, 2s apart, until its output parses.
+/// Runs yt-dlp up to `ATTEMPTS` times, 2s apart, until its output parses.
 /// Stops early on cancel, spawn errors, or errors a retry can't fix.
 async fn run_with_retry(
     opts: &Options,
     url: &str,
     ignore_no_formats: bool,
-    attempts: u32,
     cancel: &CancellationToken,
 ) -> Result<YtdlpRawInfo> {
     let mut last_err = failure("not run");
-    for attempt in 1..=attempts {
+    for attempt in 1..=ATTEMPTS {
         // Empty or cut-off output on exit 0 happens too.
         let parsed = run(opts, url, ignore_no_formats, cancel).await.and_then(|out| parse_output(&out));
         match parsed {
@@ -445,19 +434,15 @@ async fn run_with_retry(
             Err(error @ Error::Ytdlp { kind: YtdlpFailure::Start, .. }) => return Err(error),
             Err(error) if is_permanent_error(&error) => return Err(error),
             Err(error) => {
-                log_warn!("yt-dlp attempt {attempt}/{attempts} failed: {error}");
+                log_warn!("yt-dlp attempt {attempt}/{ATTEMPTS} failed: {error}");
                 last_err = error;
             }
         }
-        if attempt < attempts {
-            tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err(Error::Cancelled),
-                _ = tokio::time::sleep(RETRY_DELAY) => {}
-            }
+        if attempt < ATTEMPTS && !sleep_or_cancel(cancel, RETRY_DELAY).await {
+            return Err(Error::Cancelled);
         }
     }
-    log_warn!("Failed to get stream info from yt-dlp after {attempts} attempts");
+    log_warn!("Failed to get stream info from yt-dlp after {ATTEMPTS} attempts");
     Err(last_err)
 }
 

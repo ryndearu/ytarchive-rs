@@ -139,7 +139,7 @@ pub struct Options {
 
     pub cookies_file: Option<PathBuf>,
     pub ytdlp_path: String,
-    /// Extra yt-dlp args, already whitespace-split.
+    /// Extra yt-dlp args, already split (with quotes handled).
     pub ytdlp_opts: Vec<String>,
     pub ytdlp_info: bool,
 

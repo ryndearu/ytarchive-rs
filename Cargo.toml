@@ -50,6 +50,10 @@ string_slice = "deny"
 let_underscore_must_use = "deny"
 print_stdout = "deny"
 print_stderr = "deny"
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+dbg_macro = "deny"
 
 [profile.release]
 opt-level = "s"

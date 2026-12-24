@@ -13,13 +13,16 @@ use std::time::{Duration, Instant, SystemTime};
 use time::{OffsetDateTime, UtcOffset};
 use tokio_util::sync::CancellationToken;
 
+use crate::log::run_blocking;
+
 pub use backoff::Backoff;
 pub use filename::{
     NameStyle, format_filename, format_python_map, portable_file_name, sterilize_filename, unsupported_fields,
 };
 pub use files::{
-    LockRetries, apply_mode, create_temp_dir, move_together, off_thread, remove_file_with_retry, rename_with_retry,
-    rename_with_retry_async, try_delete, try_delete_all, with_lock_retry, write_atomic, write_file_with_mode,
+    LockRetries, apply_mode, apply_mode_async, create_temp_dir, exists, move_together, off_thread,
+    remove_file_with_retry, rename_with_retry, rename_with_retry_async, try_delete, try_delete_all, with_lock_retry,
+    write_atomic, write_file_with_mode,
 };
 
 pub fn clock_now() -> (SystemTime, Instant) {
@@ -158,6 +161,12 @@ pub fn seconds_to_duration_and_time_str(seconds: u64) -> String {
     format!("{} ({})", seconds_to_duration_str(seconds), seconds_to_time_str(seconds))
 }
 
+/// Off the async thread: a folder in `PATH` can be on a slow network drive.
+pub async fn resolve_program(program: &str) -> Option<PathBuf> {
+    let program = program.to_string();
+    run_blocking(move || resolve_program_blocking(&program)).await
+}
+
 fn is_executable_file(path: &Path) -> bool {
     let Ok(metadata) = fs::metadata(path) else {
         return false;
@@ -199,7 +208,7 @@ fn find_executable(candidate: PathBuf) -> Option<PathBuf> {
 /// Resolves `program` as a path (if it contains a separator), else next to the
 /// current executable, else on `PATH`. Never in the working directory, which
 /// is what an empty or relative entry of `PATH` (a trailing `;`) means.
-pub fn resolve_program(program: &str) -> Option<PathBuf> {
+fn resolve_program_blocking(program: &str) -> Option<PathBuf> {
     if program.is_empty() {
         return None;
     }
