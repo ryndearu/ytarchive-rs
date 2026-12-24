@@ -134,6 +134,11 @@ impl Cli {
         // monitoring defaults.
         let monitors = self.monitor_channel
             && url.as_deref().is_some_and(|raw| matches!(parse_input_url(raw), Ok(InputUrl::Channel { .. })));
+        // Every scheduled stream would count as a failed one, and its pause
+        // could last past its start.
+        if monitors && self.no_wait {
+            return Err(Error::InvalidArg("--no-wait and --monitor-channel cannot be combined".into()));
+        }
         let mut retry_stream =
             self.retry_stream.filter(|seconds| *seconds > 0).map(|seconds| seconds.max(DEFAULT_POLL_SECS));
         if monitors && retry_stream.is_none_or(|seconds| seconds < MINIMUM_MONITOR_SECS) {

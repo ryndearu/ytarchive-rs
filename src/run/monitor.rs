@@ -4,10 +4,11 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::{Id, JoinError, JoinSet, LocalSet};
 use tokio_util::sync::CancellationToken;
 
-use super::download::download;
+use super::download::{Report, download};
 use crate::http::Http;
 use crate::input_url::InputUrl;
 use crate::interrupt::Interrupt;
@@ -34,8 +35,6 @@ enum Found<Stream> {
 
 struct Recorded {
     code: i32,
-    /// The data reached the final folder (see `Finish::saved`), even if
-    /// muxing failed.
     saved: bool,
 }
 
@@ -138,13 +137,14 @@ impl<'a> Monitor<'a> {
     }
 
     /// Looks for streams with `search` and records each with `record` until
-    /// interrupted. While `limit` streams record, one that starts and ends
-    /// is missed. Returns the exit code. Needs a `LocalSet`.
+    /// interrupted; `record` also gets a permit to drop once it only muxes.
+    /// While `limit` streams record, one that starts and ends is missed.
+    /// Returns the exit code. Needs a `LocalSet`.
     async fn watch<Stream, Searching, Recording>(
         mut self,
         interval: Duration,
         search: impl Fn(HashSet<String>, CancellationToken) -> Searching,
-        record: impl Fn(Stream, CancellationToken) -> Recording,
+        record: impl Fn(Stream, CancellationToken, Option<OwnedSemaphorePermit>) -> Recording,
     ) -> i32
     where
         Searching: Future<Output = Found<Stream>>,
@@ -152,6 +152,7 @@ impl<'a> Monitor<'a> {
     {
         let interrupt = self.interrupt;
         let mut downloads = JoinSet::new();
+        let slots = Arc::new(Semaphore::new(self.limit));
         let mut backoff = Backoff::default();
         while !interrupt.is_set() {
             let (started_wall, started_mono) = clock_now();
@@ -191,7 +192,10 @@ impl<'a> Monitor<'a> {
                     log_info!("{id} was already downloaded or failed before; not downloading it now");
                 }
                 Found::Stream(id, stream) => {
-                    let task = downloads.spawn_local(for_stream(&id, record(stream, cancel)));
+                    // Only this loop takes slots, and it searches only with
+                    // one free.
+                    let slot = slots.clone().try_acquire_owned().ok();
+                    let task = downloads.spawn_local(for_stream(&id, record(stream, cancel, slot)));
                     self.recording.insert(task.id(), id);
                 }
                 Found::Unusable(id) => {
@@ -200,16 +204,20 @@ impl<'a> Monitor<'a> {
                 Found::Nothing => {}
                 Found::Failed => backoff.failed(None),
             }
-            if self.limit > 1 && self.recording.len() >= self.limit {
+            if self.limit > 1 && slots.available_permits() == 0 {
                 log_general!(
                     "Recording {} streams, the most allowed (--simultaneous-streams N raises it); looking for more once one ends.",
                     self.limit
                 );
             }
-            while self.recording.len() >= self.limit
-                && let Some(ended) = downloads.join_next_with_id().await
-            {
-                self.ended(ended);
+            loop {
+                tokio::select! {
+                    biased;
+                    Some(ended) = downloads.join_next_with_id() => {
+                        self.ended(ended);
+                    }
+                    _ = slots.acquire() => break,
+                }
             }
 
             let elapsed = started_wall.elapsed().unwrap_or(Duration::ZERO).max(started_mono.elapsed());
@@ -249,12 +257,12 @@ pub(super) async fn monitor(opts: Arc<Options>, http: Http, input: InputUrl, int
         PrepareOutcome::Skipped => Found::Nothing,
         PrepareOutcome::Failed { id, .. } => id.map_or(Found::Failed, Found::Unusable),
     };
-    let record = |prepared: Box<Prepared>, cancel: CancellationToken| {
+    let record = |prepared: Box<Prepared>, cancel: CancellationToken, slot| {
         let (opts, http, interrupt) = (opts.clone(), http.clone(), interrupt.clone());
         async move {
-            let mut saved = false;
-            let code = download(opts, http, cancel, *prepared, interrupt, &mut saved).await;
-            Recorded { code, saved }
+            let mut report = Report { slot, ..Default::default() };
+            let code = download(opts, http, cancel, *prepared, interrupt, &mut report).await;
+            Recorded { code, saved: report.saved }
         }
     };
     let monitor = Monitor::new(&interrupt, opts.simultaneous_streams.unwrap_or(1));
@@ -270,17 +278,21 @@ mod tests {
 
     #[tokio::test]
     async fn records_no_more_streams_at_once_than_the_limit() {
-        for limit in [1, 2, 3] {
+        for (limit, muxing) in [(1, false), (2, false), (3, false), (1, true)] {
             let interrupt = Interrupt::for_test(0);
             let (started, running, most) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
             let search = async |_, _| Found::Stream(format!("stream{}", started.get()), ());
-            let record = |(), _| {
+            let record = |(), _, slot| {
                 started.set(started.get() + 1);
                 running.set(running.get() + 1);
                 most.set(most.get().max(running.get()));
                 let running = running.clone();
                 async move {
+                    let slot: Option<OwnedSemaphorePermit> = slot;
+                    // Dropped here when it only muxes.
+                    let slot = slot.filter(|_| !muxing);
                     tokio::time::sleep(Duration::from_millis(20)).await;
+                    drop(slot);
                     running.set(running.get() - 1);
                     Recorded { code: 0, saved: true }
                 }
@@ -288,7 +300,11 @@ mod tests {
             let watching = Monitor::new(&interrupt, limit).watch(Duration::from_millis(1), search, record);
             let stopped = tokio::time::timeout(Duration::from_millis(300), LocalSet::new().run_until(watching)).await;
             assert!(stopped.is_err(), "limit {limit}: monitoring goes on");
-            assert_eq!(most.get(), limit, "limit {limit}");
+            if muxing {
+                assert!(most.get() > limit, "one that only muxes doesn't count");
+            } else {
+                assert_eq!(most.get(), limit, "limit {limit}");
+            }
             assert!(started.get() > limit, "limit {limit}: another one starts once one ends");
         }
     }

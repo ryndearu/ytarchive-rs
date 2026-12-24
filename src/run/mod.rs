@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use download::download;
+use download::{Report, download};
 use time::OffsetDateTime;
 use tokio::task::{JoinSet, LocalSet};
 
@@ -15,7 +15,7 @@ use crate::http::Http;
 use crate::input_url::{InputUrl, parse_input_url};
 use crate::interrupt::Interrupt;
 use crate::live_from::{resolve_live_from, until_clock};
-use crate::log::for_stream;
+use crate::log::{for_stream, run_blocking};
 use crate::prepare::{PrepareOutcome, Prepared, prepare, prepared_from_kept};
 use crate::types::{AUDIO_ITAG, Action, DataType, FormatSelection, Options};
 use crate::util::{seconds_to_duration_and_time_str, to_local};
@@ -45,14 +45,18 @@ async fn run(opts: Arc<Options>, http: Http, input: &InputUrl, interrupt: Arc<In
             if !interrupt.is_set()
                 && !transient
                 && let InputUrl::Video { id } = input
-                && let Some(prepared) = prepared_from_kept(&opts, id)
+                && let Some(prepared) = run_blocking({
+                    let (opts, id) = (opts.clone(), id.clone());
+                    move || prepared_from_kept(&opts, &id)
+                })
+                .await
             {
-                return download(opts.clone(), http, cancel, prepared, interrupt, &mut false).await;
+                return download(opts.clone(), http, cancel, prepared, interrupt, &mut Report::default()).await;
             }
             return if interrupt.is_set() { interrupt.cancel_code() } else { 1 };
         }
     };
-    download(opts, http, cancel, prepared, interrupt, &mut false).await
+    download(opts, http, cancel, prepared, interrupt, &mut Report::default()).await
 }
 
 /// `--simultaneous-streams` without `--monitor-channel`: records the streams
@@ -81,7 +85,7 @@ async fn run_all(opts: Arc<Options>, http: Http, input: &InputUrl, interrupt: Ar
                 let video_id = prepared.video_id.clone();
                 let (opts, http, interrupt) = (opts.clone(), http.clone(), interrupt.clone());
                 downloads.spawn_local(for_stream(&video_id, async move {
-                    download(opts, http, cancel, *prepared, interrupt, &mut false).await
+                    download(opts, http, cancel, *prepared, interrupt, &mut Report::default()).await
                 }));
             }
             PrepareOutcome::Failed { id: Some(id), .. } if found.insert(id.clone()) => code = 1,

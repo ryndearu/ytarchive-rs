@@ -1,10 +1,9 @@
-use std::fs;
 use std::mem;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use super::{capture_end, live_from_start, select_streams};
@@ -14,7 +13,7 @@ use crate::finish::{Finish, Moved};
 use crate::http::Http;
 use crate::interrupt::Interrupt;
 use crate::live_from::{seekable_start_sq, start_delay};
-use crate::log::{finish_inline, report_progress, spawn_for_stream};
+use crate::log::{finish_inline, report_progress, run_blocking, spawn_for_stream};
 use crate::mux::{MuxInput, ffmpeg_args, make_jpeg, mux_file_contents};
 use crate::output::{
     OutputPlan, StateLock, ensure_dir, fallback_dir, final_location, load_states, lock_states, state_file, temp_dir,
@@ -32,6 +31,17 @@ static FINISHING: Mutex<()> = Mutex::const_new(());
 
 const ALREADY_RECORDING: &str = "Another ytarchive is already recording this stream here. To record it twice, use another folder or --temporary-dir.";
 
+/// What came of a download, besides its exit code.
+#[derive(Default)]
+pub(super) struct Report {
+    /// Given by the channel monitor and dropped once only muxing is left, so
+    /// it can look for the next stream.
+    pub slot: Option<OwnedSemaphorePermit>,
+    /// The data reached the final folder (see `Finish::saved`), even if
+    /// muxing failed.
+    pub saved: bool,
+}
+
 /// What earlier runs left of a download.
 struct Earlier {
     /// One per stream, in the order given to `load`.
@@ -43,12 +53,16 @@ struct Earlier {
 
 impl Earlier {
     /// `None` if another run is recording one of the streams.
-    fn load(opts: &Options, video_id: &str, streams: &[(DataType, u32)]) -> Option<Self> {
+    async fn load(opts: &Arc<Options>, video_id: &str, streams: &[(DataType, u32)]) -> Option<Self> {
         let itags: Vec<u32> = streams.iter().map(|stream| stream.1).collect();
-        // Locked before reading, so the state can't change in between.
-        let locks = lock_states(opts, video_id, &itags)?;
-        let (states, temp_dir) = load_states(opts, video_id, &itags);
-        Some(Self { states, temp_dir, locks })
+        let (opts, video_id) = (opts.clone(), video_id.to_string());
+        run_blocking(move || {
+            // Locked before reading, so the state can't change in between.
+            let locks = lock_states(&opts, &video_id, &itags)?;
+            let (states, temp_dir) = load_states(&opts, &video_id, &itags);
+            Some(Self { states, temp_dir, locks })
+        })
+        .await
     }
 
     fn resuming(&self) -> bool {
@@ -71,7 +85,7 @@ async fn fetch_thumbnail(
     }
     let temp = plan.temp(".jpg");
     // Kept by a run that left fragments to retry.
-    let kept = resuming && fs::metadata(&temp).is_ok_and(|metadata| metadata.len() > 0);
+    let kept = resuming && tokio::fs::metadata(&temp).await.is_ok_and(|metadata| metadata.len() > 0);
     let fetched = if kept {
         log_debug!("Reusing the thumbnail kept in {}", plan.temp_dir.display());
         Ok(())
@@ -98,7 +112,7 @@ pub(super) async fn download(
     cancel: CancellationToken,
     mut prepared: Prepared,
     interrupt: Arc<Interrupt>,
-    data_saved: &mut bool,
+    report: &mut Report,
 ) -> i32 {
     let (dir, file_name) = match final_location(&opts, &prepared.format_info) {
         Ok(location) => location,
@@ -112,21 +126,24 @@ pub(super) async fn download(
         log_error!("Neither audio nor video downloads were started.");
         return 1;
     }
-    let Some(mut earlier) = Earlier::load(&opts, &prepared.video_id, &streams) else {
+    let Some(mut earlier) = Earlier::load(&opts, &prepared.video_id, &streams).await else {
         log_error!("{ALREADY_RECORDING}");
         return 1;
     };
     // An earlier run that couldn't create --temporary-dir left its state in
     // the current directory; found now, so --live-from and --start-delay
     // know it's a resume.
-    if !earlier.resuming() && opts.temp_dir.as_ref().is_some_and(|dir| !dir.is_dir()) {
-        let fallback = Options { temp_dir: Some(fallback_dir()), ..(*opts).clone() };
+    if !earlier.resuming()
+        && let Some(dir) = opts.temp_dir.clone()
+        && run_blocking(move || !dir.is_dir()).await
+    {
+        let fallback = Arc::new(Options { temp_dir: Some(fallback_dir()), ..(*opts).clone() });
         // `None`: a run without --temporary-dir is recording there.
-        if let Some(in_fallback) = Earlier::load(&fallback, &prepared.video_id, &streams)
+        if let Some(in_fallback) = Earlier::load(&fallback, &prepared.video_id, &streams).await
             && in_fallback.resuming()
         {
             log_info!("Resuming from the state files in {}", fallback_dir().display());
-            opts = Arc::new(fallback);
+            opts = fallback;
             earlier = in_fallback;
         }
     }
@@ -186,7 +203,7 @@ pub(super) async fn download(
                             streams = updated;
                             // This run's own locks would be in the way.
                             earlier.locks.clear();
-                            let Some(reloaded) = Earlier::load(&opts, &prepared.video_id, &streams) else {
+                            let Some(reloaded) = Earlier::load(&opts, &prepared.video_id, &streams).await else {
                                 log_error!("{ALREADY_RECORDING}");
                                 return 1;
                             };
@@ -221,10 +238,12 @@ pub(super) async fn download(
     }
     // Created only now, so a failed --live-from or a cancelled --start-delay
     // leaves no empty folders behind.
-    let final_dir = ensure_dir(dir, opts.dir_mode, "final file");
-    if let Some(temp_dir) = &opts.temp_dir {
-        let resolved = ensure_dir(temp_dir.clone(), opts.dir_mode, "temporary");
-        let fell_back = resolved != *temp_dir;
+    let dir_mode = opts.dir_mode;
+    let final_dir = run_blocking(move || ensure_dir(dir, dir_mode, "final file")).await;
+    if let Some(temp_dir) = opts.temp_dir.clone() {
+        let wanted = temp_dir.clone();
+        let resolved = run_blocking(move || ensure_dir(wanted, dir_mode, "temporary")).await;
+        let fell_back = resolved != temp_dir;
         if fell_back {
             opts = Arc::new(Options { temp_dir: Some(resolved), ..(*opts).clone() });
         }
@@ -232,7 +251,7 @@ pub(super) async fn download(
         // an earlier run that fell back too left its state.
         if fell_back || earlier.locks.is_empty() {
             earlier.locks.clear();
-            let Some(reloaded) = Earlier::load(&opts, &prepared.video_id, &streams) else {
+            let Some(reloaded) = Earlier::load(&opts, &prepared.video_id, &streams).await else {
                 log_error!("{ALREADY_RECORDING}");
                 return 1;
             };
@@ -242,8 +261,11 @@ pub(super) async fn download(
     let resuming = earlier.resuming();
     let Earlier { mut states, temp_dir: prev_temp, locks: _locks } = earlier;
     let itags: Vec<u32> = streams.iter().map(|stream| stream.1).collect();
-    let mut earlier_merge =
-        (opts.recover_private && resuming).then(|| merged_before(&states, &itags, &prepared.video_id)).flatten();
+    let mut earlier_merge = None;
+    if opts.recover_private && resuming {
+        let (states, itags, video_id) = (states.clone(), itags.clone(), prepared.video_id.clone());
+        earlier_merge = run_blocking(move || merged_before(&states, &itags, &video_id)).await;
+    }
 
     // A stream with nothing stored yet starts where the resumed one did;
     // from the stream's beginning the two would cover different parts.
@@ -251,8 +273,11 @@ pub(super) async fn download(
         start_sq = states.iter().filter(|state| state.fragments > 0).map(|state| state.start_frag).min();
     }
 
-    let plan =
-        OutputPlan { temp_dir: temp_dir(&opts, prev_temp, &final_dir, &prepared.video_id), final_dir, file_name };
+    let plan = run_blocking({
+        let (opts, video_id) = (opts.clone(), prepared.video_id.clone());
+        move || OutputPlan { temp_dir: temp_dir(&opts, prev_temp, &final_dir, &video_id), final_dir, file_name }
+    })
+    .await;
     for state in &mut states {
         state.temp_dir = plan.temp_dir.clone();
     }
@@ -274,8 +299,10 @@ pub(super) async fn download(
     // The merged database must be the one this run opens. Our own temp dir
     // adopts it under a new title; in another folder a new title opens a
     // new database.
-    if !plan.owns_temp_dir(&prepared.video_id) && !itags.iter().all(|itag| db_path(&moved_ts(*itag).temp).is_file()) {
-        earlier_merge = None;
+    if earlier_merge.is_some() && !plan.owns_temp_dir(&prepared.video_id) {
+        let databases: Vec<PathBuf> = itags.iter().map(|itag| db_path(&moved_ts(*itag).temp)).collect();
+        let found = run_blocking(move || databases.iter().all(|database| database.is_file())).await;
+        earlier_merge = earlier_merge.filter(|_| found);
     }
     let audio_ts = streams.iter().find(|stream| stream.0 == DataType::Audio).map(|stream| moved_ts(stream.1));
     let video_ts = streams.iter().find(|stream| stream.0 == DataType::Video).map(|stream| moved_ts(stream.1));
@@ -429,6 +456,7 @@ pub(super) async fn download(
         handle.abort();
     }
     finish_inline();
+    report.slot = None;
 
     let _finishing = FINISHING.lock().await;
     let fragments = frags.audio.into_iter().chain(frags.video).sum::<u64>();
@@ -474,6 +502,6 @@ pub(super) async fn download(
     fin.merge_confirmed = interrupt.is_set();
     fin.recovered_nothing &= !fin.merge_confirmed;
     let code = fin.finish().await;
-    *data_saved = fin.saved;
+    report.saved = fin.saved;
     code
 }

@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Arguments;
+use std::future;
 use std::io::{self, IsTerminal};
+use std::panic;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -160,6 +162,23 @@ where
     match STREAM.try_with(Arc::clone) {
         Ok(video_id) => task::spawn_blocking(move || STREAM.sync_scope(video_id, work)),
         Err(_) => task::spawn_blocking(work),
+    }
+}
+
+/// Runs `work` on a blocking thread and waits for it. A panic there goes on
+/// here.
+pub async fn run_blocking<F, R>(work: F) -> R
+where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+{
+    match spawn_blocking(work).await {
+        Ok(result) => result,
+        Err(error) => match error.try_into_panic() {
+            Ok(panic) => panic::resume_unwind(panic),
+            // Only while the program exits.
+            Err(_) => future::pending().await,
+        },
     }
 }
 

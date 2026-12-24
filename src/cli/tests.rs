@@ -108,6 +108,7 @@ fn validation_errors() {
     assert!(Cli::try_parse_from(["y", "--simultaneous-streams=0", "u", "best"]).is_err());
     assert!(opts(&["y", "--simultaneous-streams", "u", "best"]).is_ok());
     assert!(opts(&["y", "-n", "-r", "60", "u"]).is_err());
+    assert!(opts(&["y", "-n", "--monitor-channel", "@chan", "best"]).is_err());
     assert!(opts(&["y", "--start-delay", "1m", "--live-from", "now", "u"]).is_err());
     assert!(opts(&["y", "--metadata", "novalue", "u"]).is_err());
     assert!(opts(&["y", "--ytdlp-info", "--members-only", "u"]).is_err());

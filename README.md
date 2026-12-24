@@ -8,7 +8,7 @@ For finished videos (VODs), use [yt-dlp](https://github.com/yt-dlp/yt-dlp) inste
 
 - `--sqlite` stores fragments in a database, so a resumed download fetches only the fragments that are missing.
 - `--recover-private` keeps retrying missing fragments after a stream goes private mid-recording, in the same run or a later one (see [Private streams and missing fragments](#private-streams-and-missing-fragments)).
-- The channel monitor doesn't record the same stream twice, and keeps checking `/live` so it doesn't miss a stream that starts before the scheduled one.
+- The channel monitor doesn't record the same stream twice. It keeps checking `/live` so it doesn't miss a stream that starts before the scheduled one, and looks for the next stream while the last one is muxed.
 - `--simultaneous-streams` records several of a channel's live streams at once, 3 by default (see [Recording a channel](#recording-a-channel)).
 - If YouTube changes its page, yt-dlp is asked for the stream info instead.
 
@@ -265,7 +265,7 @@ A video URL records only that stream; run ytarchive once per video to record sev
 With `--monitor-channel`:
 
 - Ctrl-C stops every recording and merges it (unless `--no-merge` is given).
-- One stream at a time means that a stream that ends before the recorded one is missed, and a 24/7 stream keeps it from recording any other. With `--simultaneous-streams`, it keeps checking while it records and starts one new stream per check (`-r`, every 60 seconds by default). While the most allowed (3, or N) are recording, it looks for more only once one ends.
+- One stream at a time means that a stream that ends before the recorded one is missed, and a 24/7 stream keeps it from recording any other. With `--simultaneous-streams`, it keeps checking while it records and starts one new stream per check (`-r`, every 60 seconds by default). While the most allowed (3, or N) are recording, it looks for more only once one ends. It doesn't wait for that one to be muxed.
 - A stream that fails is tried once more, then every 30 minutes while it's live.
 - If the channel can't be checked several times in a row (YouTube asks for a sign-in, the network is down), the checks slow down to one every 10 minutes until one works.
 - Recorded streams are remembered until it exits. After a restart, one that's still live is recorded again.
