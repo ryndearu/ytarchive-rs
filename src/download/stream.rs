@@ -145,7 +145,8 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
 
     let end_seq = params
         .capture_duration
-        .map(|duration| params.state.start_frag.saturating_add(duration.as_secs().div_ceil(u64::from(target))));
+        .map(|duration| params.state.start_frag.saturating_add(duration.as_secs().div_ceil(u64::from(target))))
+        .or(params.capture_end);
     let dispatch = Arc::new(Mutex::new(Dispatch {
         next: cur,
         // A resumed recovery knows the head an earlier run saw, even when

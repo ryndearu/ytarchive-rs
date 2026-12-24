@@ -2,9 +2,12 @@
 
 use std::time::Duration;
 
+use time::macros::format_description;
+use time::{OffsetDateTime, Time};
+
 use crate::error::{Error, Result};
 use crate::types::LIVE_MAXIMUM_SEEKABLE_SECS;
-use crate::util::seconds_to_duration_and_time_str;
+use crate::util::{seconds_to_duration_and_time_str, to_local};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveFrom {
@@ -31,17 +34,56 @@ fn parse_unsigned(value: &str) -> Option<Duration> {
         .or_else(|| parse_time_string(value))
 }
 
+/// `T20:30` or `T20:30:15`. The `T` (from ISO 8601) is needed because `20:30`
+/// is 20 minutes and 30 seconds, as in Go.
+fn parse_clock(value: &str) -> Option<Time> {
+    let clock = value.strip_prefix(['T', 't'])?;
+    Time::parse(clock, format_description!("[hour padding:none]:[minute]:[second]"))
+        .or_else(|_| Time::parse(clock, format_description!("[hour padding:none]:[minute]")))
+        .ok()
+}
+
+/// How long ago it last was `clock`. `now` is local.
+fn since_clock(clock: Time, now: OffsetDateTime) -> Duration {
+    let today = now.replace_time(clock);
+    let last = if today > now { today - time::Duration::DAY } else { today };
+    // Summer time may have started or ended since.
+    let last = last.replace_offset(to_local(last).offset());
+    (now - last).try_into().unwrap_or_default()
+}
+
+/// How long until it's next `clock`. `now` is local.
+pub fn until_clock(clock: Time, now: OffsetDateTime) -> Duration {
+    let today = now.replace_time(clock);
+    let next = if today <= now { today + time::Duration::DAY } else { today };
+    // Summer time may start or end before.
+    let next = next.replace_offset(to_local(next).offset());
+    (next - now).try_into().unwrap_or_default()
+}
+
+/// A clock time; the `T` isn't needed, as durations aren't accepted.
+pub fn parse_capture_until(value: &str) -> Result<Time> {
+    let trimmed = value.trim();
+    parse_clock(trimmed)
+        .or_else(|| parse_clock(&format!("T{trimmed}")))
+        .ok_or_else(|| Error::InvalidArg(format!("--capture-until: '{value}' is not a clock time like 22:00")))
+}
+
+/// The flag means "back from now".
 fn parse_live_from(value: &str) -> Result<Option<(bool, Duration)>> {
     let trimmed = value.trim();
     if trimmed.eq_ignore_ascii_case("now") {
         return Ok(None);
+    }
+    if let Some(clock) = parse_clock(trimmed) {
+        return Ok(Some((true, since_clock(clock, to_local(OffsetDateTime::now_utc())))));
     }
     let (negative, body) = match trimmed.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, trimmed),
     };
     let dur = parse_unsigned(body).ok_or_else(|| {
-        Error::InvalidArg(format!("--live-from: unable to parse '{value}' as either a duration or a time string"))
+        Error::InvalidArg(format!("--live-from: unable to parse '{value}' as a duration (-30m), a time string (01:30:00), or a clock time (T20:30)"))
     })?;
     if negative && dur.as_secs() > LIVE_MAXIMUM_SEEKABLE_SECS {
         return Err(Error::InvalidArg(format!(
@@ -62,7 +104,7 @@ pub fn is_offset(value: &str) -> bool {
     matches!(parse_live_from(value), Ok(Some((_, duration))) if !duration.is_zero())
 }
 
-/// Whether `value` counts back from now, like `-30m`.
+/// Whether `value` counts back from now, like `-30m` or `T20:30`.
 pub fn looks_back(value: &str) -> bool {
     matches!(parse_live_from(value), Ok(Some((true, _))))
 }
@@ -245,6 +287,22 @@ mod tests {
             assert_eq!(start, expected, "{input} at {last}");
         }
         assert!(resolve_live_from("-61s", 500, 5).unwrap().message.contains("65 seconds"));
+    }
+
+    #[test]
+    fn clock_times() {
+        let now = to_local(OffsetDateTime::now_utc()).replace_time(time::macros::time!(12:00));
+        // Not `T12:30`: summer time can start or end in the day before.
+        for (input, expected) in [("T11:30", Some(1800)), ("t9:00:01", Some(10_799)), ("T12:00", Some(0))] {
+            let since = parse_clock(input).map(|clock| since_clock(clock, now).as_secs());
+            assert_eq!(since, expected, "{input}");
+        }
+        for (input, expected) in [("12:30", 1800), ("T15:00:01", 10_801)] {
+            assert_eq!(until_clock(parse_capture_until(input).unwrap(), now).as_secs(), expected, "{input}");
+        }
+        for bad in ["11:30", "T", "T24:00", "T11", "T11:60"] {
+            assert_eq!(parse_clock(bad), None, "{bad}");
+        }
     }
 
     fn secs(text: &str) -> Option<(bool, u64)> {

@@ -77,7 +77,7 @@ impl Dispatch {
             let take = ended(self);
             // Idle workers ask again each time another one finishes.
             if matches!(take, Take::Done) {
-                log_debug!("Reached the maximum duration specified by --capture-duration.");
+                log_debug!("Reached the end set with --capture-duration or --capture-until.");
             }
             return take;
         }

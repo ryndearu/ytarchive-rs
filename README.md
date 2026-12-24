@@ -17,6 +17,7 @@ The full list is in [docs/CHANGES_FROM_GO.md](docs/CHANGES_FROM_GO.md); what has
 ## Features
 
 - Downloads live streams from the beginning (up to YouTube's 7-day seek window), or from a chosen point with `--live-from`.
+- Stops after a chosen length (`--capture-duration`) or at a clock time (`--capture-until`).
 - Downloads a stream that just ended as long as its live download still exists.
 - Waits for scheduled streams: until the scheduled time (checking every hour whether it changed), or by polling.
 - Watches a channel and records each new stream (`--monitor-channel`), including members-only streams with cookies.
@@ -107,8 +108,9 @@ Flag names match Go ytarchive, and Go-style single-dash long flags (`-threads 4`
         --start-delay <DURATION>  Wait this long after the stream starts before capturing (min 1s) [default: none]
 
 ### Download Options:
-        --live-from <WHEN>             Start from a point in the stream: duration (-30m), time string, or 'now' [default: the start of the stream]
+        --live-from <WHEN>             Start from a point in the stream: duration (-30m), time string, clock time (T20:30), or 'now' [default: the start of the stream]
         --capture-duration <DURATION>  Capture this much of the stream, then finish (min 1s) [default: until the stream ends]
+        --capture-until <TIME>         Record until your clock next shows this time (22:00), then finish
         --threads <N>                  Download threads per stream type [default: 1]
         --retry-frags <ATTEMPTS>       Attempts per fragment before refreshing URLs / giving up (0 = unlimited) [default: 10]
         --no-frag-files                Keep out-of-order fragments in memory instead of temp files
@@ -176,7 +178,7 @@ Flag names match Go ytarchive, and Go-style single-dash long flags (`-threads 4`
         --trace    Trace output
         --newline  Print progress on new lines instead of updating one line
 
-Durations accept units (`1d8h10m`, `90s`) or time strings (`01:30:00`). `--live-from` also accepts negative durations (`-30m`) and `now`. On a stream that hasn't started, only `now` works; use `--start-delay` to start later. With `--monitor-channel` or `--simultaneous-streams`, `-30m` records a stream that hasn't been live that long from its beginning.
+Durations accept units (`1d8h10m`, `90s`) or time strings (`01:30:00`). `--live-from` also accepts negative durations (`-30m`), `now`, and the last time your clock showed a time (`T20:30`; without the `T` it means 20 minutes and 30 seconds). On a stream that hasn't started, only `now` works; use `--start-delay` to start later. `--capture-until` takes a clock time (`22:00`, `22:00:30`), which is tomorrow's if it has passed today; it's ignored for a stream that has ended, and can't be combined with `--capture-duration`. With `--monitor-channel` or `--simultaneous-streams`, `-30m` records a stream that hasn't been live that long from its beginning.
 
 Without `--proxy`, the proxy environment variables (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`) are used. The proxy configured in the Windows or macOS system settings is not.
 
@@ -210,6 +212,12 @@ ytarchive --codec h264 URL best
 
 # Only the last 30 minutes, then 10 more minutes of the stream
 ytarchive --live-from -30m --capture-duration 40m URL best
+
+# From when your clock last showed 20:30
+ytarchive --live-from T20:30 URL best
+
+# The rest of the stream until 22:00
+ytarchive --live-from now --capture-until 22:00 URL best
 
 # Keep recording a channel's streams, checking every 2 minutes
 ytarchive --monitor-channel -r 120 -o '%(channel)s/%(upload_date)s %(title)s' https://www.youtube.com/@channel 1080p/best

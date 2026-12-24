@@ -120,7 +120,7 @@ Flow: `main` → `cli` → `run` → `prepare` → `download` → `finish`.
 | `watch_page` | Embedded JSON from watch and `/streams` pages |
 | `ytdlp` | Runs yt-dlp (arguments, timeout, retries, errors), parses its JSON, probes `X-Head-Seqnum` |
 | `formats` | Quality and codec selection |
-| `live_from` | `--live-from`/`--start-delay` sequence math, duration parsing |
+| `live_from` | `--live-from`/`--start-delay` sequence math, duration and clock time parsing |
 | `session` | Per-stream shared state: URLs, live/unavailable flags, refreshes (every 5 hours) |
 | `stream_meta` | Filename-template values and file metadata |
 | `download/` | `mod` (`StreamParams`, `MEMORY_LIMIT`, `StateSaver`), `stream` (workers → sink), `worker` (dispatch), `fragment` (one request and its retries), `oldest` (which fragments are still served), `recovery` (`--recover-private`), `sink/` (`ts` writer, strips `sidx`/`ftyp` so fragments concatenate), `db_sink` (SQLite) |

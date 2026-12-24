@@ -7,16 +7,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use download::download;
+use time::OffsetDateTime;
 use tokio::task::{JoinSet, LocalSet};
 
 use crate::console::read_answer;
 use crate::http::Http;
 use crate::input_url::{InputUrl, parse_input_url};
 use crate::interrupt::Interrupt;
-use crate::live_from::resolve_live_from;
+use crate::live_from::{resolve_live_from, until_clock};
 use crate::log::for_stream;
 use crate::prepare::{PrepareOutcome, Prepared, prepare, prepared_from_kept};
 use crate::types::{AUDIO_ITAG, Action, DataType, FormatSelection, Options};
+use crate::util::{seconds_to_duration_and_time_str, to_local};
 use crate::video_info::Extractor;
 use crate::{log_error, log_general, log_warn};
 
@@ -137,6 +139,27 @@ fn live_from_start(opts: &Options, prepared: &Prepared) -> Result<Option<u64>, (
             Err(())
         }
     }
+}
+
+/// The first fragment after `--capture-until`.
+fn capture_end(opts: &Options, prepared: &Prepared) -> Option<u64> {
+    let clock = opts.capture_until?;
+    if !prepared.live {
+        log_warn!("Option --capture-until is being ignored as the stream isn't live.");
+        return None;
+    }
+    let left = until_clock(clock, to_local(OffsetDateTime::now_utc())).as_secs();
+    log_general!(
+        "Recording until {:02}:{:02}:{:02} ({} from now).",
+        clock.hour(),
+        clock.minute(),
+        clock.second(),
+        seconds_to_duration_and_time_str(left)
+    );
+    // The newest fragment ends about now. An unknown position is that of a
+    // stream that has just started.
+    let next = prepared.last_sq.map_or(0, |last| last.saturating_add(1));
+    Some(next.saturating_add(left.div_ceil(prepared.target_duration.max(1).into())))
 }
 
 fn select_streams(sel: &FormatSelection) -> Vec<(DataType, u32)> {

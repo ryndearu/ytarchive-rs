@@ -23,7 +23,7 @@ Valid values: av1, vp9, h264, best (= av1/vp9/h264). Codecs not listed are used 
 Without --codec (or --av1/--vp9/--h264), av1/vp9/h264 is used.
 
 Durations accept units (1d8h10m, 90s) or time strings (01:30:00).
---live-from also accepts negative durations (-30m) and 'now'.";
+--live-from also accepts negative durations (-30m), 'now', and the last time your clock showed a time (T20:30).";
 
 const GENERAL: &str = "General Options";
 const WAITING: &str = "Waiting Options";
@@ -88,12 +88,15 @@ pub struct Cli {
     #[arg(long, value_name = "DURATION", help_heading = WAITING)]
     pub start_delay: Option<String>,
 
-    /// Start from a point in the stream: duration (-30m), time string, or 'now' [default: the start of the stream].
+    /// Start from a point in the stream: duration (-30m), time string, clock time (T20:30), or 'now' [default: the start of the stream].
     #[arg(long, value_name = "WHEN", allow_hyphen_values = true, help_heading = DOWNLOAD)]
     pub live_from: Option<String>,
     /// Capture this much of the stream, then finish (min 1s) [default: until the stream ends].
     #[arg(long, value_name = "DURATION", help_heading = DOWNLOAD)]
     pub capture_duration: Option<String>,
+    /// Record until your clock next shows this time (22:00), then finish.
+    #[arg(long, value_name = "TIME", conflicts_with = "capture_duration", help_heading = DOWNLOAD)]
+    pub capture_until: Option<String>,
     /// Download threads per stream type.
     #[arg(long, value_name = "N", default_value_t = 1, help_heading = DOWNLOAD)]
     pub threads: usize,

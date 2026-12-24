@@ -46,6 +46,8 @@ pub struct StreamParams {
     /// The same for audio and video, so they start together.
     pub oldest_sq: Option<u64>,
     pub capture_duration: Option<Duration>,
+    /// The first fragment after `--capture-until`.
+    pub capture_end: Option<u64>,
     pub retry_sleep: Duration,
     pub progress: mpsc::UnboundedSender<ProgressInfo>,
     /// Stored in the SQLite database for retrying in a later run.

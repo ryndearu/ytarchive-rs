@@ -4,6 +4,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use time::Time;
+
 /// Tri-state for prompts (`--wait` / `--no-wait`, `--merge`, save-state on cancel).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Action {
@@ -184,6 +186,8 @@ pub struct Options {
     pub live_from: Option<String>,
     pub start_delay: Option<Duration>,
     pub capture_duration: Option<Duration>,
+    /// Local clock time to stop at.
+    pub capture_until: Option<Time>,
 
     pub monitor_channel: bool,
     /// Most streams to record at once; `None` without `--simultaneous-streams`.
