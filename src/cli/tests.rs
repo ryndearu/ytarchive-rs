@@ -120,17 +120,11 @@ fn validation_errors() {
     assert!(opts(&["y", "--start-delay", "0s", "u"]).is_err());
     assert!(opts(&["y", "--live-from", "-8d", "u"]).is_err());
     assert!(opts(&["y", "--ytdlp-opts", "--cookies \"unclosed", "u"]).is_err());
-    assert!(opts(&["y", "--video-url", "https://r.googlevideo.com/videoplayback?itag=140&noclen=1"]).is_err());
-    assert!(opts(&["y", "--audio-url", "https://r.googlevideo.com/videoplayback?itag=299&noclen=1"]).is_err());
     assert!(opts(&["y", "--recover-private", "--disable-save-state", "u"]).is_err());
     assert!(opts(&["y", "u", "4k/1080"]).is_err());
     assert!(opts(&["y", "u", "4k/720p"]).is_ok(), "one known label is enough");
     assert!(opts(&["y", "--no-audio", "u", "audio_only"]).is_err());
     assert!(opts(&["y", "--no-audio", "u", "audio/720p"]).is_ok(), "a video label is enough");
-    let video_url = "https://r.googlevideo.com/videoplayback?itag=299&noclen=1";
-    assert!(opts(&["y", "--video-url", video_url, "--no-video"]).is_err());
-    let audio_url = "https://r.googlevideo.com/videoplayback?itag=140&noclen=1";
-    assert!(opts(&["y", "--audio-url", audio_url, "--no-audio"]).is_err());
     assert!(Cli::try_parse_from(os_args(&["y", "--proxy", "ftp://x"])).is_err());
     assert!(Cli::try_parse_from(os_args(&["y", "-fp", "999"])).is_err());
 }
@@ -169,11 +163,6 @@ fn option_resolution() {
     assert!(!options.windows_filenames);
     assert_eq!(options.save_state_on_cancel, Action::Do);
     assert!(Cli::try_parse_from(os_args(&["y", "--windows-filenames", "--no-windows-filenames"])).is_err());
-
-    let video_url = "https://rr1---sn-x.googlevideo.com/videoplayback?itag=299&noclen=1";
-    let options = opts(&["y", "--video-url", video_url, "--ytdlp-info", "--members-only", "u", "best"]).unwrap();
-    assert_eq!(options.url.as_deref(), Some(video_url));
-    assert_eq!(options.quality, None);
 }
 
 #[test]

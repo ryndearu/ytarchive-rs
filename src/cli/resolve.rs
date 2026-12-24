@@ -2,32 +2,16 @@ use std::num::NonZeroUsize;
 use std::path;
 use std::time::Duration;
 
-use reqwest::Url;
-
 use super::Cli;
 use super::args::split_ytdlp_opts;
 use crate::error::{Error, Result};
 use crate::formats::{parse_quality_selection, quality_list_string, selectable_qualities};
-use crate::input_url::{InputUrl, parse_gvideo_url, parse_input_url};
+use crate::input_url::{InputUrl, parse_input_url};
 use crate::live_from::{parse_capture_until, parse_duration_or_time, validate_live_from};
 use crate::types::{
-    Action, DEFAULT_MONITOR_SECS, DEFAULT_POLL_SECS, DataType, IpVersion, LogLevel, MINIMUM_MONITOR_SECS, Options,
-    StorageMode, VideoCodec, complete_codec_order,
+    Action, DEFAULT_MONITOR_SECS, DEFAULT_POLL_SECS, IpVersion, LogLevel, MINIMUM_MONITOR_SECS, Options, StorageMode,
+    VideoCodec, complete_codec_order,
 };
-
-fn validate_gvideo_flag(flag: &str, raw: &str, data_type: DataType) -> Result<()> {
-    parse_gvideo_url(raw, data_type).map(|_| ()).map_err(|error| match error {
-        Error::InvalidArg(message) => Error::InvalidArg(format!("{flag}: {message}")),
-        other => other,
-    })
-}
-
-pub fn is_googlevideo(url: &str) -> bool {
-    Url::parse(url)
-        .ok()
-        .and_then(|parsed| parsed.host_str().map(|host| host.ends_with(".googlevideo.com")))
-        .unwrap_or(false)
-}
 
 impl Cli {
     /// `--codec`, else Go's `--av1`/`--vp9`/`--h264` flags (flagged codecs
@@ -68,32 +52,10 @@ impl Cli {
         if self.recover_private && self.disable_save_state {
             return Err(Error::InvalidArg("--recover-private needs state files; drop --disable-save-state".into()));
         }
-        if self.video_url.is_some() && self.no_video {
-            return Err(Error::InvalidArg("--video-url and --no-video cannot be combined".into()));
-        }
-        if self.audio_url.is_some() && self.no_audio {
-            return Err(Error::InvalidArg("--audio-url and --no-audio cannot be combined".into()));
-        }
-        if let Some(raw) = &self.video_url {
-            validate_gvideo_flag("--video-url", raw, DataType::Video)?;
-        }
-        if let Some(raw) = &self.audio_url {
-            validate_gvideo_flag("--audio-url", raw, DataType::Audio)?;
-        }
-
-        // Googlevideo URLs given via flags take precedence over positionals (as in Go).
-        let gv_url = self.video_url.clone().or_else(|| self.audio_url.clone());
-        let (url, quality) = match gv_url {
-            Some(url) => (Some(url), None),
-            None => (self.url.clone(), self.quality.clone()),
-        };
-        let direct_download =
-            self.video_url.is_some() || self.audio_url.is_some() || url.as_deref().is_some_and(is_googlevideo);
         // Go printed "No valid qualities selected" and prompted; unattended
         // runs then waited on stdin or fell back to best. Audio alone under
         // --no-audio leaves nothing to download.
-        if !direct_download
-            && let Some(raw) = quality.as_deref()
+        if let Some(raw) = self.quality.as_deref()
             && parse_quality_selection(raw)
                 .iter()
                 .all(|item| self.no_audio && matches!(item.as_str(), "audio" | "audio_only"))
@@ -104,7 +66,7 @@ impl Cli {
             )));
         }
 
-        if self.ytdlp_info && !direct_download {
+        if self.ytdlp_info {
             // yt-dlp reads only /live, which shows one stream.
             if self.simultaneous_streams.is_some() {
                 return Err(Error::InvalidArg("--ytdlp-info is not compatible with --simultaneous-streams".into()));
@@ -133,7 +95,7 @@ impl Cli {
         // A video URL is downloaded once (with a warning), without the
         // monitoring defaults.
         let monitors = self.monitor_channel
-            && url.as_deref().is_some_and(|raw| matches!(parse_input_url(raw), Ok(InputUrl::Channel { .. })));
+            && self.url.as_deref().is_some_and(|raw| matches!(parse_input_url(raw), Ok(InputUrl::Channel { .. })));
         // Every scheduled stream would count as a failed one, and its pause
         // could last past its start.
         if monitors && self.no_wait {
@@ -187,10 +149,8 @@ impl Cli {
         let codecs = self.codec_order();
 
         let options = Options {
-            url,
-            quality,
-            video_url: self.video_url,
-            audio_url: self.audio_url,
+            url: self.url,
+            quality: self.quality,
             cookies_file: self.cookies,
             ytdlp_cookies_file: None,
             ytdlp_path: self.ytdlp_path,

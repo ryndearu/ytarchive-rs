@@ -95,7 +95,7 @@ cargo build --release
 
     ytarchive [OPTIONS] [URL] [QUALITY]
 
-`URL` can be a watch URL (`youtube.com/watch?v=`, `youtu.be/`, `/live/ID`, `/shorts/ID`, `/embed/ID`), a channel URL (`/@name`, `/channel/ID`, `/c/name`, `/user/name`, `/embed/live_stream?channel=ID`; its `/live` page is used), or a direct googlevideo fragment URL. YouTube URLs work without `https://`, and so do just `@name` (in quotes in PowerShell) or a video ID (use the full URL for an ID that starts with `-`). `QUALITY` is a slash-delimited preference list such as `1080p60/720p/best`. Either one is prompted for if omitted.
+`URL` can be a watch URL (`youtube.com/watch?v=`, `youtu.be/`, `/live/ID`, `/shorts/ID`, `/embed/ID`), or a channel URL (`/@name`, `/channel/ID`, `/c/name`, `/user/name`, `/embed/live_stream?channel=ID`; its `/live` page is used). YouTube URLs work without `https://`, and so do just `@name` (in quotes in PowerShell) or a video ID (use the full URL for an ID that starts with `-`). `QUALITY` is a slash-delimited preference list such as `1080p60/720p/best`. Either one is prompted for if omitted.
 
 Flag names match Go ytarchive, and Go-style single-dash long flags (`-threads 4`, `-td DIR`, `-dp`, `-fp`) are still accepted. `ytarchive --help` prints the same list.
 
@@ -167,8 +167,6 @@ Flag names match Go ytarchive, and Go-style single-dash long flags (`-threads 4`
         --ytdlp-path <PATH>     yt-dlp executable used for URL extraction [default: yt-dlp]
         --ytdlp-opts <OPTIONS>  Extra arguments for yt-dlp, e.g. '--extractor-args youtube:player_client=web'
         --ytdlp-info            Let yt-dlp extract stream info; ytarchive only downloads fragments
-        --video-url <URL>       Googlevideo URL to use for the video stream
-        --audio-url <URL>       Googlevideo URL to use for the audio stream (itag 140)
 
 ### Network Options:
     -4, --ipv4         Force IPv4
@@ -187,8 +185,6 @@ Flag names match Go ytarchive, and Go-style single-dash long flags (`-threads 4`
 Durations accept units (`1d8h10m`, `90s`) or time strings (`01:30:00`). `--live-from` also accepts negative durations (`-30m`), `now`, and the last time your clock showed a time (`T20:30`; without the `T` it means 20 minutes and 30 seconds). On a stream that hasn't started, only `now` works; use `--start-delay` to start later. `--capture-until` takes a clock time (`22:00`, `22:00:30`), which is tomorrow's if it has passed today; it's ignored for a stream that has ended, and can't be combined with `--capture-duration`. With `--monitor-channel` or `--simultaneous-streams`, `-30m` records a stream that hasn't been live that long from its beginning.
 
 Without `--proxy`, the proxy environment variables (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`) are used. The proxy configured in the Windows or macOS system settings is not.
-
-With `--video-url`/`--audio-url` ytarchive gets no stream info, so it assumes 5-second fragments (like Go). On streams with shorter fragments, `--capture-duration` then records less than asked: `10s` gives 4 seconds with 2-second fragments.
 
 ### Quality and codec
 

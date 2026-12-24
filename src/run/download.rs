@@ -307,8 +307,6 @@ pub(super) async fn download(
     let audio_ts = streams.iter().find(|stream| stream.0 == DataType::Audio).map(|stream| moved_ts(stream.1));
     let video_ts = streams.iter().find(|stream| stream.0 == DataType::Video).map(|stream| moved_ts(stream.1));
 
-    // Direct googlevideo URLs: no watch page was read.
-    let saved_is_bare = prepared.extractor.is_none() && !prepared.unavailable;
     let session = Session::new(
         opts.clone(),
         http.clone(),
@@ -368,7 +366,6 @@ pub(super) async fn download(
                 retry_sleep: Duration::from_secs(u64::from(prepared.target_duration.max(1))),
                 progress: sender.clone(),
                 saved: Some(saved.clone()),
-                saved_is_bare,
                 memory_limit: MEMORY_LIMIT,
                 adopt_renamed,
             },

@@ -61,23 +61,15 @@ async fn main() -> ExitCode {
         printer::stderr(format!("ytarchive {VERSION}\n"));
     }
 
-    // Otherwise a missing yt-dlp shows only once the stream is live, maybe
-    // hours into a wait, and the channel monitor gives up on every stream.
-    let direct_download = options.video_url.is_some()
-        || options.audio_url.is_some()
-        || options.url.as_deref().is_some_and(cli::is_googlevideo);
     // Validate the output template early, as Go does, before any network work.
     // A name that comes out empty or too long whatever the stream (`-o ""`,
     // `%(description)s`, which is blanked) would fail only after a wait.
-    // Direct URLs fill in only the ID and URL.
     let sample: types::FormatInfo = types::FORMAT_INFO_KEYS
         .iter()
         .map(|&key| {
             let value = if key == "id" {
                 // A real video ID's length, for the `{id}__XXXX` temp dir's room.
                 "x".repeat(11)
-            } else if direct_download && key != "url" {
-                String::new()
             } else {
                 "x".to_string()
             };
@@ -111,7 +103,9 @@ async fn main() -> ExitCode {
             log_warn!("--metadata {} has no effect without --add-metadata", unused.join(", "));
         }
     }
-    if !direct_download && util::resolve_program(&options.ytdlp_path).is_none() {
+    // Otherwise a missing yt-dlp shows only once the stream is live, maybe
+    // hours into a wait, and the channel monitor gives up on every stream.
+    if util::resolve_program(&options.ytdlp_path).is_none() {
         log_error!("{} not found. Install yt-dlp or give its location with --ytdlp-path", options.ytdlp_path);
         return ExitCode::FAILURE;
     }
@@ -123,8 +117,7 @@ async fn main() -> ExitCode {
             options.ffmpeg_path
         );
     }
-    // Direct URLs pick their own format, so the quality is never used.
-    if !direct_download && let Some(quality) = &options.quality {
+    if let Some(quality) = &options.quality {
         let known = formats::parse_quality_selection(quality);
         let unknown: Vec<&str> = quality
             .split('/')
@@ -141,12 +134,9 @@ async fn main() -> ExitCode {
         Some(path) => match std::fs::read(&path) {
             Ok(data) => {
                 log_info!("Loaded cookie file {}", path.display());
-                // yt-dlp never runs for a direct googlevideo download.
-                if !direct_download {
-                    match ytdlp_cookies::prepare(&path, &data) {
-                        Ok(copy) => options.ytdlp_cookies_file = copy,
-                        Err(error) => log_warn!("Couldn't write a repaired cookies file for yt-dlp: {error}"),
-                    }
+                match ytdlp_cookies::prepare(&path, &data) {
+                    Ok(copy) => options.ytdlp_cookies_file = copy,
+                    Err(error) => log_warn!("Couldn't write a repaired cookies file for yt-dlp: {error}"),
                 }
                 let parsed = cookies::parse_netscape(&data);
                 if parsed.cookies.is_empty() {
@@ -186,8 +176,6 @@ async fn main() -> ExitCode {
     if log::enabled(types::LogLevel::Debug) {
         let mut logged = options.clone();
         logged.url = logged.url.as_deref().map(http::redact_url_for_log);
-        logged.video_url = logged.video_url.as_deref().map(http::redact_url_for_log);
-        logged.audio_url = logged.audio_url.as_deref().map(http::redact_url_for_log);
         logged.proxy = logged.proxy.as_ref().map(http::redact_proxy);
         logged.ytdlp_opts = http::redact_proxy_args(&logged.ytdlp_opts);
         log_debug!("{logged:#?}");

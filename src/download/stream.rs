@@ -137,7 +137,7 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
     let recovering = session.opts.recover_private && sink.is_db();
     let mut saved = Saved::default();
     if recovering && let Sink::Db(database, _) = &sink {
-        match save_info_async(&session, data_type, database, params.saved.as_deref(), !params.saved_is_bare).await {
+        match save_info_async(&session, data_type, database, params.saved.as_deref()).await {
             Ok(in_database) => saved = in_database,
             Err(error) => log_warn!("{name}: Error saving the download info for later retries: {error}"),
         }

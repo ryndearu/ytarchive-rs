@@ -1,14 +1,6 @@
 use std::borrow::Cow;
 
 use crate::error::{Error, Result};
-use crate::types::{AUDIO_ITAG, DataType, FragmentUrl, gvideo_param};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GoogleVideoInput {
-    pub id: String,
-    pub itag: u32,
-    pub url: FragmentUrl,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputUrl {
@@ -17,8 +9,6 @@ pub enum InputUrl {
     /// A channel; `live_url` is the channel's `/live` page, which resolves to
     /// whatever the channel is currently streaming or has scheduled.
     Channel { live_url: String },
-    /// A direct googlevideo fragment URL.
-    GoogleVideo(Box<GoogleVideoInput>),
 }
 
 impl InputUrl {
@@ -26,7 +16,6 @@ impl InputUrl {
         match self {
             InputUrl::Video { id } => watch_url(id),
             InputUrl::Channel { live_url } => live_url.clone(),
-            InputUrl::GoogleVideo(input) => watch_url(&input.id),
         }
     }
 }
@@ -120,48 +109,9 @@ pub fn parse_input_url(raw: &str) -> Result<InputUrl> {
         if !id.is_empty() {
             return video(id);
         }
-    } else if host.ends_with(".googlevideo.com") {
-        let itag = parse_itag(&parsed)?;
-        let data_type = if itag == AUDIO_ITAG { DataType::Audio } else { DataType::Video };
-        let (url, itag) = parse_gvideo_url(raw, data_type)?;
-        let id = gvideo_param(&parsed, "id").unwrap_or_default();
-        // The id parameter looks like `VIDEOID.N`.
-        let id = id.rsplit_once('.').map_or(id.as_ref(), |(value, _)| value);
-        // It becomes part of file and folder names.
-        let id = id.replace(|character: char| !character.is_ascii_alphanumeric() && character != '-', "_");
-        return Ok(InputUrl::GoogleVideo(Box::new(GoogleVideoInput { id, itag, url })));
     }
 
     Err(Error::InvalidArg("the provided URL is not a known valid YouTube URL".into()))
-}
-
-pub fn parse_gvideo_url(raw: &str, data_type: DataType) -> Result<(FragmentUrl, u32)> {
-    let parsed = reqwest::Url::parse(raw.trim())
-        .map_err(|error| Error::InvalidArg(format!("error parsing Google Video URL: {error}")))?;
-    let host = parsed.host_str().unwrap_or("");
-    if !host.ends_with(".googlevideo.com") {
-        return Err(Error::InvalidArg("not a Google Video URL".into()));
-    }
-    let itag = parse_itag(&parsed)?;
-    if gvideo_param(&parsed, "noclen").is_none() {
-        return Err(Error::InvalidArg("given Google Video URL is not for a fragmented stream".into()));
-    }
-    match data_type {
-        DataType::Audio if itag != AUDIO_ITAG => Err(Error::InvalidArg(
-            "given audio URL does not have the audio itag; make sure you set the correct URL(s)".into(),
-        )),
-        DataType::Video if itag == AUDIO_ITAG => Err(Error::InvalidArg(
-            "given video URL has the audio itag set; make sure you set the correct URL(s)".into(),
-        )),
-        _ => Ok((FragmentUrl::with_sq_param(raw.trim()), itag)),
-    }
-}
-
-fn parse_itag(url: &reqwest::Url) -> Result<u32> {
-    gvideo_param(url, "itag")
-        .and_then(|text| text.parse().ok())
-        .filter(|itag| *itag > 0)
-        .ok_or_else(|| Error::InvalidArg("error parsing itag parameter of Google Video URL".into()))
 }
 
 fn query_param(url: &reqwest::Url, key: &str) -> Option<String> {
@@ -219,30 +169,5 @@ mod tests {
             parse_input_url("https://youtube.com/c/Name/").unwrap(),
             channel("https://www.youtube.com/c/Name/live")
         );
-    }
-
-    #[test]
-    fn googlevideo_urls() {
-        let cases = [
-            (
-                "query",
-                "https://rr1---sn-x.googlevideo.com/videoplayback?id=abc.1&itag=299&noclen=1&sq=40&x=%2F",
-                "https://rr1---sn-x.googlevideo.com/videoplayback?id=abc.1&itag=299&noclen=1&x=%2F&sq=1",
-            ),
-            (
-                "path",
-                "https://rr1---sn-x.googlevideo.com/videoplayback/id/abc.1/itag/299/noclen/1/sq/40",
-                "https://rr1---sn-x.googlevideo.com/videoplayback/id/abc.1/itag/299/noclen/1/sq/1",
-            ),
-        ];
-        for (name, raw, first) in cases {
-            match parse_input_url(raw).unwrap() {
-                InputUrl::GoogleVideo(input) => {
-                    assert_eq!((input.id.as_str(), input.itag), ("abc", 299), "{name}");
-                    assert_eq!(input.url.for_seq(1), first, "{name}");
-                }
-                other => panic!("{name}: {other:?}"),
-            }
-        }
     }
 }

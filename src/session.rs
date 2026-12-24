@@ -20,7 +20,7 @@ pub struct Session {
     pub opts: Arc<Options>,
     pub http: Http,
     pub cancel: CancellationToken,
-    /// `None` for direct googlevideo URLs, which can't be refreshed.
+    /// `None` for a kept download, whose stream can't be looked up anymore.
     extractor: Option<tokio::sync::Mutex<Extractor>>,
     page_url: String,
     video_itag: Option<u32>,

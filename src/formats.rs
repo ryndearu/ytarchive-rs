@@ -181,8 +181,8 @@ fn nearest_quality(urls: &UrlMap, selected: &[String]) -> &'static str {
     lower.or_else(higher).copied().unwrap_or(DEFAULT_QUALITY)
 }
 
-/// Selection when the video itag is already fixed (googlevideo URL input or
-/// `--no-video`). `video_itag == None` means audio only.
+/// Selection when the video itag is already fixed (a URL
+/// refresh, or `--no-video`). `video_itag == None` means audio only.
 pub fn select_fixed(urls: &UrlMap, video_itag: Option<u32>, video_only: bool) -> FormatSelection {
     let fragmented = |itag: &u32| urls.get(itag).filter(|url| url.is_fragmented()).cloned();
     FormatSelection {

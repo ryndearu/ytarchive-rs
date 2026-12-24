@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -217,14 +216,10 @@ pub struct FragmentUrl {
 }
 
 impl FragmentUrl {
-    /// URL that takes the sequence as a trailing `&sq=N` query parameter, or
-    /// as an `sq/N` pair at the end of the path for the older
-    /// `/videoplayback/key/value/...` form. Any existing `sq` is removed.
+    /// URL that takes the sequence as a trailing `&sq=N` query parameter.
+    /// Any existing `sq` is removed.
     pub fn with_sq_param(url: &str) -> Self {
         let base = strip_sq_param(url);
-        if let Some((path, query)) = split_path_style(&base) {
-            return Self::from_parts(format!("{path}/sq/"), query);
-        }
         let sep = if base.contains('?') { '&' } else { '?' };
         Self::from_parts(format!("{base}{sep}sq="), String::new())
     }
@@ -236,11 +231,12 @@ impl FragmentUrl {
 
     pub fn from_parts(prefix: String, suffix: String) -> Self {
         let mut url = Self { prefix, suffix, referer: None, expires_at: None };
-        if let Ok(parsed) = Url::parse(&url.base()) {
+        if let Ok(parsed) = Url::parse(url.base()) {
             if let Some(host) = parsed.host_str() {
                 url.referer = HeaderValue::from_str(&format!("https://{host}/")).ok();
             }
-            url.expires_at = gvideo_param(&parsed, "expire").and_then(|value| value.parse().ok());
+            url.expires_at =
+                parsed.query_pairs().find(|(name, _)| name == "expire").and_then(|(_, value)| value.parse().ok());
         }
         url
     }
@@ -250,12 +246,9 @@ impl FragmentUrl {
     }
 
     /// The URL without any sequence number (useful for HEAD probes).
-    pub fn base(&self) -> Cow<'_, str> {
+    pub fn base(&self) -> &str {
         let part = &self.prefix;
-        if let Some(path) = part.strip_suffix("/sq/") {
-            return Cow::Owned(format!("{path}{}", self.suffix));
-        }
-        Cow::Borrowed(part.strip_suffix("&sq=").or_else(|| part.strip_suffix("?sq=")).unwrap_or(part))
+        part.strip_suffix("&sq=").or_else(|| part.strip_suffix("?sq=")).unwrap_or(part)
     }
 
     pub fn referer(&self) -> Option<&HeaderValue> {
@@ -280,40 +273,8 @@ impl FragmentUrl {
     }
 }
 
-/// A googlevideo parameter from the query, or from the path of the older
-/// `/videoplayback/key/value/...` form.
-pub fn gvideo_param<'a>(url: &'a Url, key: &str) -> Option<Cow<'a, str>> {
-    if let Some((_, value)) = url.query_pairs().find(|(name, _)| name == key) {
-        return Some(value);
-    }
-    let mut segments = url.path_segments()?.skip_while(|segment| *segment != "videoplayback").skip(1);
-    while let (Some(name), Some(value)) = (segments.next(), segments.next()) {
-        if name == key {
-            return Some(Cow::Borrowed(value));
-        }
-    }
-    None
-}
-
 pub fn is_fragmented(url: &str) -> bool {
     url.as_bytes().windows(6).position(|window| window.eq_ignore_ascii_case(b"noclen")).is_some_and(|index| index > 0)
-}
-
-/// Splits a `/videoplayback/key/value/...` URL into its path without any
-/// `sq` pair and its query (`?...` or empty). `None` for the query form.
-fn split_path_style(url: &str) -> Option<(String, String)> {
-    let (path, query) = url.split_once('?').map_or((url, String::new()), |(path, query)| (path, format!("?{query}")));
-    let (start, pairs) = path.split_once("/videoplayback/")?;
-    let mut kept = Vec::new();
-    let mut parts = pairs.split('/').filter(|part| !part.is_empty());
-    while let Some(key) = parts.next() {
-        let value = parts.next();
-        if key != "sq" {
-            kept.push(key);
-            kept.extend(value);
-        }
-    }
-    Some((format!("{start}/videoplayback/{}", kept.join("/")), query))
 }
 
 fn strip_sq_param(url: &str) -> String {

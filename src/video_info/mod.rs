@@ -102,7 +102,6 @@ impl Extractor {
         let (is_channel, video_id) = match input {
             InputUrl::Channel { .. } => (true, String::new()),
             InputUrl::Video { id } => (false, id.clone()),
-            InputUrl::GoogleVideo(gvideo) => (false, gvideo.id.clone()),
         };
         let selected = opts.quality.as_deref().map(formats::parse_quality_selection).unwrap_or_default();
         Self {

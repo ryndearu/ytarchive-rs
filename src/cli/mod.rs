@@ -9,7 +9,6 @@ use std::path::PathBuf;
 use clap::{ArgAction, Parser};
 
 pub use args::normalize_args;
-pub use resolve::is_googlevideo;
 
 use crate::types::{DEFAULT_FILENAME_FORMAT, DEFAULT_FRAG_MAX_TRIES, VideoCodec, parse_codec_list};
 
@@ -53,7 +52,7 @@ pub struct CodecList(pub [VideoCodec; 3]);
     args_override_self = true
 )]
 pub struct Cli {
-    /// YouTube livestream, channel, or googlevideo URL. Prompted for if omitted.
+    /// YouTube livestream or channel URL. Prompted for if omitted.
     pub url: Option<String>,
     /// Slash-delimited quality list. Prompted for if omitted.
     pub quality: Option<String>,
@@ -222,12 +221,6 @@ pub struct Cli {
     /// Let yt-dlp extract stream info; ytarchive only downloads fragments.
     #[arg(long, help_heading = EXTRACTION)]
     pub ytdlp_info: bool,
-    /// Googlevideo URL to use for the video stream.
-    #[arg(long, value_name = "URL", help_heading = EXTRACTION)]
-    pub video_url: Option<String>,
-    /// Googlevideo URL to use for the audio stream (itag 140).
-    #[arg(long, value_name = "URL", help_heading = EXTRACTION)]
-    pub audio_url: Option<String>,
 
     /// Force IPv4.
     #[arg(short = '4', long, conflicts_with = "ipv6", help_heading = NETWORK)]

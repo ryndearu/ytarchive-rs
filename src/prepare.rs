@@ -12,23 +12,17 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
-use crate::console::{explain, get_user_input};
 use crate::download::{EarlierMerge, KeptStream, read_kept, read_state};
-use crate::error::Error;
 use crate::formats::parse_quality_selection;
 use crate::http::Http;
-use crate::input_url::{InputUrl, parse_gvideo_url};
+use crate::input_url::InputUrl;
 use crate::output::state_file;
-use crate::stream_meta::apply_metadata;
-use crate::types::{
-    AUDIO_ITAG, DEFAULT_TARGET_DURATION_SECS, DataType, DownloadState, FormatInfo, FormatSelection, FragmentUrl,
-    MetaInfo, Options, new_format_info,
-};
+use crate::types::{AUDIO_ITAG, DownloadState, FormatInfo, FormatSelection, MetaInfo, Options};
 use crate::video_info::Extractor;
-use crate::{log_error, log_general, log_warn};
+use crate::{log_general, log_warn};
 
 pub struct Prepared {
-    /// `None` for direct googlevideo URLs.
+    /// `None` for a kept download (`unavailable`).
     pub extractor: Option<Extractor>,
     pub sel: FormatSelection,
     pub video_id: String,
@@ -66,31 +60,6 @@ pub async fn prepare(
     input: &InputUrl,
     skip_ids: &HashSet<String>,
 ) -> PrepareOutcome {
-    if let InputUrl::GoogleVideo(gvideo) = input {
-        let Some(sel) = gvideo_selection(opts, gvideo.itag, gvideo.url.clone()).await else {
-            return PrepareOutcome::Failed { id: None, transient: false };
-        };
-        let mut format_info = new_format_info();
-        format_info.insert("id".into(), gvideo.id.clone());
-        format_info.insert("url".into(), input.page_url());
-        // No page to take defaults from: only what the user gave.
-        let overrides: MetaInfo = opts.metadata_overrides.iter().cloned().collect();
-        let metadata = apply_metadata(&overrides, &format_info);
-        return PrepareOutcome::Ready(Box::new(Prepared {
-            extractor: None,
-            sel,
-            video_id: gvideo.id.clone(),
-            live: false,
-            last_sq: None,
-            target_duration: DEFAULT_TARGET_DURATION_SECS,
-            format_info,
-            metadata,
-            thumbnail_url: String::new(),
-            unavailable: false,
-            kept_other_stream: false,
-        }));
-    }
-
     let mut extractor = Extractor::new(opts.clone(), http.clone(), cancel.clone(), input, skip_ids);
     let Some(sel) = extractor.get_video_info().await else {
         return if extractor.skipped_already_recorded {
@@ -114,61 +83,6 @@ pub async fn prepare(
         kept_other_stream: false,
         extractor: Some(extractor),
     }))
-}
-
-async fn prompt_url(data_type: DataType) -> Option<(FragmentUrl, u32)> {
-    loop {
-        let raw = get_user_input(&format!("Please enter the {} url, or nothing to skip: ", data_type.as_str())).await;
-        if raw.is_empty() {
-            return None;
-        }
-        match parse_gvideo_url(&raw, data_type) {
-            Ok(video) => return Some(video),
-            Err(error) => explain(&error.to_string()),
-        }
-    }
-}
-
-fn from_flag(raw: Option<&str>, data_type: DataType) -> Result<Option<(FragmentUrl, u32)>, Error> {
-    raw.map(|value| {
-        parse_gvideo_url(value, data_type).inspect_err(|error| log_error!("--{}-url: {error}", data_type.as_str()))
-    })
-    .transpose()
-}
-
-/// Prompts for the other stream's URL if only one was given.
-async fn gvideo_selection(opts: &Options, input_itag: u32, input_url: FragmentUrl) -> Option<FormatSelection> {
-    let mut audio = from_flag(opts.audio_url.as_deref(), DataType::Audio).ok()?;
-    let mut video = from_flag(opts.video_url.as_deref(), DataType::Video).ok()?;
-    if input_itag == AUDIO_ITAG {
-        audio.get_or_insert((input_url, input_itag));
-    } else {
-        video.get_or_insert((input_url, input_itag));
-    }
-
-    if audio.is_none() && !opts.video_only {
-        audio = prompt_url(DataType::Audio).await;
-    }
-    if video.is_none() && !opts.audio_only {
-        video = prompt_url(DataType::Video).await;
-    }
-    if opts.video_only {
-        audio = None;
-    }
-    if opts.audio_only {
-        video = None;
-    }
-    if audio.is_none() && video.is_none() {
-        log_error!("Neither an audio nor a video URL was given.");
-        return None;
-    }
-    Some(FormatSelection {
-        label: String::new(),
-        codec: None,
-        video_itag: video.as_ref().map(|pair| pair.1),
-        audio_url: audio.map(|pair| pair.0),
-        video_url: video.map(|pair| pair.0),
-    })
 }
 
 fn state_itags(dir: &Path, video_id: &str) -> Vec<u32> {

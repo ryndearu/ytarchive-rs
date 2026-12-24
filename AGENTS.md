@@ -62,7 +62,7 @@ cargo clippy -q --all-targets --profile fast -- -D warnings
 - Failing fragments on a real stream: a `--ytdlp-path` wrapper rewrites googlevideo URLs to a local forwarding server (`http://127.0.0.1:PORT/HOST/…`).
 - Moving the wall clock without root (Linux): `LD_PRELOAD` a shim over `clock_gettime(CLOCK_REALTIME)` (Rust's `SystemTime` uses libc).
 - Windows: a scripted Ctrl-C may never arrive; send Ctrl-Break, or call `SetConsoleCtrlHandler(NULL, FALSE)` in the launcher.
-- Benchmarks (keep short): `--audio-url`/`--video-url` (`http://*.googlevideo.com/...&noclen=1&itag=N`) via `--proxy` to a local fake server, a no-op `--ffmpeg-path`, `--threads` (not `-t`). A fake server writing headers and body separately needs `TCP_NODELAY`.
+- Benchmarks (keep short): a `--ytdlp-path` wrapper whose URLs (`...&noclen=1&itag=N`) point to a local fake server, a no-op `--ffmpeg-path`, `--threads` (not `-t`). A fake server writing headers and body separately needs `TCP_NODELAY`.
 - `docs/NOT_TESTED.md` lists what isn't verified (never CI jobs); delete a line once verified.
 
 ## Download rules
@@ -114,7 +114,7 @@ Flow: `main` → `cli` → `run` → `prepare` → `download` → `finish`.
 | `cli/` | clap flags (Go names), `args` rewrites `-threads`-style flags, `resolve` builds `Options` |
 | `types/` | Shared types: `Options`, fragments and `FragmentUrl`, `player_response`, state, yt-dlp output |
 | `run/` | `mod` (one run, or all live streams with `--simultaneous-streams`; streams and start sequence), `monitor` (`--monitor-channel`; searches while muxing, and while recording with `--simultaneous-streams`), `download` (paths, tasks, hand-off to `finish`) |
-| `prepare` | Input URL → formats and stream facts (extraction, direct googlevideo URLs, kept databases) |
+| `prepare` | Input URL → formats and stream facts (extraction, kept databases) |
 | `input_url` | Completes and classifies the command-line URL; builds watch URLs |
 | `video_info/` | Status, metadata, URLs: `watch_mode` (default), `ytdlp_mode` (`--ytdlp-info`, or when the watch page can't be read), `player` (watch page), `wait` (scheduled streams), `channel` (channel `/live`) |
 | `watch_page` | Embedded JSON from watch and `/streams` pages |

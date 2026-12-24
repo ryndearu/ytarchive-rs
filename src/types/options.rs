@@ -124,12 +124,10 @@ pub enum StorageMode {
 
 #[derive(Debug, Clone, Default)]
 pub struct Options {
-    /// Stream, channel, or googlevideo URL. `None` = prompt the user.
+    /// Stream or channel URL. `None` = prompt the user.
     pub url: Option<String>,
     /// Slash-delimited quality list, e.g. `1080p60/best`. `None` = prompt.
     pub quality: Option<String>,
-    pub video_url: Option<String>,
-    pub audio_url: Option<String>,
 
     pub cookies_file: Option<PathBuf>,
     /// Repaired copy of `cookies_file` for yt-dlp, set when yt-dlp couldn't
