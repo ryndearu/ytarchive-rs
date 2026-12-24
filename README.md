@@ -53,6 +53,9 @@ Nightly builds, with the newest changes: [Windows x64](https://github.com/ryndea
 # Arch:          sudo pacman -S ffmpeg deno
 # Debian/Ubuntu: sudo apt install ffmpeg, then install deno from its website
 unzip ytarchive_linux_x64.zip   # arm64: ytarchive_linux_arm64.zip
+# yt-dlp next to it; arm64: yt-dlp_linux_aarch64
+curl -L -o yt-dlp https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp_linux
+chmod +x yt-dlp
 ./ytarchive --help
 ```
 
@@ -73,6 +76,9 @@ While running, ytarchive keeps the PC from going to sleep when idle (macOS: with
 brew install ffmpeg deno
 unzip ytarchive_macos_arm64.zip   # Intel: ytarchive_macos_x64.zip
 xattr -d com.apple.quarantine ytarchive   # unsigned binary
+# yt-dlp next to it
+curl -L -o yt-dlp https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp_macos
+chmod +x yt-dlp
 ./ytarchive --help
 ```
 

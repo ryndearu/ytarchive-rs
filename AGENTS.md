@@ -58,7 +58,7 @@ cargo clippy -q --all-targets --profile fast -- -D warnings
 - Unit tests sit with their module. A module, in `src/` or inside a folder, may keep inline tests (`#[cfg(test)] mod tests { … }`) if the file fits in 800 lines. Otherwise it's a folder with its own `tests.rs` (`finish/tests.rs`).
 - For another input, add a case to a table-driven test (named in each assert), not a new test.
 - Helpers: `test_http.rs` (HTTP servers, temp dirs), `download/tests/` (fake googlevideo server).
-- Download or mux changes also need a short real run (`--live-from now --capture-duration 10s -o '/tmp/x/%(id)s'`) checked with ffprobe.
+- Download or mux changes also need a short real run (`--live-from now --capture-duration 15s -o '/tmp/x/%(id)s' URL 144p/240p/360p`) checked with ffprobe. Never capture more than 15 seconds, use the lowest quality, and run it in the background while going on.
 - Failing fragments on a real stream: a `--ytdlp-path` wrapper rewrites googlevideo URLs to a local forwarding server (`http://127.0.0.1:PORT/HOST/…`).
 - Moving the wall clock without root (Linux): `LD_PRELOAD` a shim over `clock_gettime(CLOCK_REALTIME)` (Rust's `SystemTime` uses libc).
 - Windows: a scripted Ctrl-C may never arrive; send Ctrl-Break, or call `SetConsoleCtrlHandler(NULL, FALSE)` in the launcher.
