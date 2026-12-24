@@ -75,7 +75,6 @@ wrap! {
     Microformat { player_microformat_renderer: PlayerMicroformatRenderer },
     Thumbnails { thumbnails: FirstOnly<Thumbnail> },
     Thumbnail { url: String },
-    YtInitialData { contents: InitialDataContents },
     InitialDataContents { two_column_browse_results_renderer: TwoColumnBrowseResults },
     TwoColumnBrowseResults { tabs: Vec<Tab> },
     Tab { tab_renderer: TabRenderer },
@@ -123,6 +122,13 @@ pub enum VideoBadgeStyle {
     #[default]
     #[serde(other)]
     Other,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct YtInitialData {
+    pub response_context: ResponseContext,
+    pub contents: InitialDataContents,
 }
 
 #[derive(Debug, Default, Deserialize)]

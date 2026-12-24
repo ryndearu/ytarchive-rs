@@ -234,6 +234,8 @@ pub(super) async fn download(
                     );
                 }
             }
+        } else {
+            log_warn!("Option --start-delay is being ignored as the stream isn't live.");
         }
     }
     // Created only now, so a failed --live-from or a cancelled --start-delay

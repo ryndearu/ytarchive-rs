@@ -82,6 +82,8 @@ pub async fn read_body(mut response: Response) -> reqwest::Result<Bytes> {
 #[derive(Debug, Clone)]
 pub struct Http {
     pub client: Client,
+    /// The cookies file (`--cookies`) has some.
+    pub has_cookies: bool,
 }
 
 impl Http {
@@ -135,7 +137,7 @@ impl Http {
             builder = builder.proxy(Proxy::all(proxy.as_str())?);
         }
 
-        Ok(Self { client: builder.build()? })
+        Ok(Self { client: builder.build()?, has_cookies: !cookies.cookies.is_empty() })
     }
 
     pub async fn get_bytes_cancellable(&self, url: &str, cancel: &CancellationToken) -> Result<Bytes> {

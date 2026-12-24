@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytes::Bytes;
 use serde::de::DeserializeOwned;
@@ -7,9 +8,9 @@ use tokio_util::sync::CancellationToken;
 use crate::error::{Error, Result};
 use crate::http::{Http, may_pass};
 use crate::input_url::watch_url;
-use crate::log_debug;
-use crate::types::player_response::{LockupBadgeStyle, RichGridContent, VideoBadgeStyle};
+use crate::types::player_response::{LockupBadgeStyle, ResponseContext, RichGridContent, VideoBadgeStyle};
 use crate::types::{PlayerResponse, RichItemContent, YtInitialData};
+use crate::{log, log_debug, log_warn};
 
 pub const PLAYER_RESPONSE_DECL: &str = "var ytInitialPlayerResponse =";
 pub const INITIAL_DATA_DECL: &str = "var ytInitialData =";
@@ -56,6 +57,18 @@ pub fn parse_player_response_bytes(html: &[u8]) -> Result<PlayerResponse> {
     let result = parse_assigned_json(html, PLAYER_RESPONSE_DECL.as_bytes())
         .ok_or_else(|| Error::BadPage("unable to find the player response in the watch page".into()))?;
     Ok(result?)
+}
+
+/// Warns once if YouTube doesn't accept the cookies as a login. Otherwise that
+/// shows only when a members-only stream starts.
+pub fn warn_if_signed_out(http: &Http, context: &ResponseContext) {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if http.has_cookies && context.main_app_web_response_context.logged_out && !WARNED.swap(true, Ordering::Relaxed) {
+        log::finish_inline();
+        log_warn!(
+            "YouTube treats you as signed out despite the cookies file, so members-only and age-restricted streams won't work. Export the file again."
+        );
+    }
 }
 
 /// Video id from the page's canonical link (used when the page came from a
@@ -176,6 +189,7 @@ async fn fetch_streams_page(
     };
     let data =
         parsed.map_err(|error| Error::BadPage(format!("could not read the channel data of {streams_url}: {error}")))?;
+    warn_if_signed_out(http, &data.response_context);
     Ok(match newest_live_stream(&data, members, skip_ids) {
         Some(url) => StreamsPage::Live(url),
         None if streams_tab(&data).is_empty() => StreamsPage::NoStreams,

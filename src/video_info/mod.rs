@@ -58,6 +58,8 @@ pub struct Extractor {
     /// channel again (a loop, not recursion, since a temporary skip can
     /// repeat for hours).
     recheck_channel: bool,
+    /// YouTube has no such channel (already logged).
+    pub channel_missing: bool,
     /// For bot checks that yt-dlp runs into while waiting on a channel.
     pub(super) blocked_backoff: Backoff,
     /// The last lookup failed on a network or server error that may pass,
@@ -115,6 +117,7 @@ impl Extractor {
             channel_skip_polls: HashMap::new(),
             skipped_already_recorded: false,
             recheck_channel: false,
+            channel_missing: false,
             blocked_backoff: Backoff::default(),
             transient_failure: false,
             wait: opts.wait,

@@ -44,6 +44,8 @@ pub enum PrepareOutcome {
     Ready(Box<Prepared>),
     /// Resolved to a stream in `skip_ids`: recorded or being recorded.
     Skipped,
+    /// YouTube has no such channel (already logged).
+    NoChannel,
     /// Nothing downloadable was found (already logged). `id`: the stream's ID
     /// once one was resolved, so `--monitor-channel` counts the failure.
     /// `transient`: the lookup failed on an error that may pass.
@@ -64,6 +66,8 @@ pub async fn prepare(
     let Some(sel) = extractor.get_video_info().await else {
         return if extractor.skipped_already_recorded {
             PrepareOutcome::Skipped
+        } else if extractor.channel_missing {
+            PrepareOutcome::NoChannel
         } else {
             // A failure that may pass doesn't count against the stream.
             let transient = extractor.transient_failure;

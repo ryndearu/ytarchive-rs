@@ -29,6 +29,8 @@ enum Found<Stream> {
     /// A stream that can't be downloaded.
     Unusable(String),
     Nothing,
+    /// The channel doesn't exist.
+    NoChannel,
     /// The channel, or the stream live on it, couldn't be looked up.
     Failed,
 }
@@ -109,11 +111,11 @@ impl<'a> Monitor<'a> {
         let failures = self.failures.entry(id.clone()).or_default();
         failures.count += 1;
         if failures.count < MAX_FAILURES {
-            log_warn!("Download of {id} exited with code {code}; continuing to monitor the channel.");
+            log_warn!("{id} could not be recorded; continuing to monitor the channel.");
             return Outcome::Retry;
         }
         log_warn!(
-            "Download of {id} failed {} times; not trying it again for {} minutes. Continuing to monitor the channel.",
+            "{id} could not be recorded {} times; not trying it again for {} minutes. Continuing to monitor the channel.",
             failures.count,
             FAILED_PAUSE.as_secs() / 60
         );
@@ -154,6 +156,7 @@ impl<'a> Monitor<'a> {
         let mut downloads = JoinSet::new();
         let slots = Arc::new(Semaphore::new(self.limit));
         let mut backoff = Backoff::default();
+        let mut channel_found = false;
         while !interrupt.is_set() {
             let (started_wall, started_mono) = clock_now();
             let cancel = interrupt.child_token();
@@ -183,8 +186,9 @@ impl<'a> Monitor<'a> {
             if interrupt.is_set() {
                 break;
             }
-            if !cancel.is_cancelled() && !matches!(found, Found::Failed) {
+            if !cancel.is_cancelled() && !matches!(found, Found::Failed | Found::NoChannel) {
                 backoff.reset();
+                channel_found = true;
             }
             match found {
                 _ if cancel.is_cancelled() => {}
@@ -202,7 +206,9 @@ impl<'a> Monitor<'a> {
                     self.report(id, Recorded { code: 1, saved: false });
                 }
                 Found::Nothing => {}
-                Found::Failed => backoff.failed(None),
+                // Mistyped, so waiting won't help.
+                Found::NoChannel if !channel_found => return 1,
+                Found::Failed | Found::NoChannel => backoff.failed(None),
             }
             if self.limit > 1 && slots.available_permits() == 0 {
                 log_general!(
@@ -255,6 +261,7 @@ pub(super) async fn monitor(opts: Arc<Options>, http: Http, input: InputUrl, int
     {
         PrepareOutcome::Ready(prepared) => Found::Stream(prepared.video_id.clone(), prepared),
         PrepareOutcome::Skipped => Found::Nothing,
+        PrepareOutcome::NoChannel => Found::NoChannel,
         PrepareOutcome::Failed { id, .. } => id.map_or(Found::Failed, Found::Unusable),
     };
     let record = |prepared: Box<Prepared>, cancel: CancellationToken, slot| {

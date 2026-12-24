@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 use tokio::task::{self, JoinHandle, JoinSet};
 
 use crate::types::{DataType, LogLevel, PerType, ProgressInfo};
-use crate::util::{format_size, lock, seconds_to_time_str, to_local};
+use crate::util::{format_size, lock, seconds_to_duration_str, seconds_to_time_str, to_local};
 use crate::{log_general, printer};
 
 /// The "Video Fragments: N; Audio Fragments: M; ..." status line.
@@ -286,16 +286,18 @@ pub fn retry_status(retries: u32, total_waited_secs: u64, newlines: bool) {
         return;
     }
     let now = local_now();
-    let msg = format!("Retries: {retries} (Last retry: {now}), Total time waited: {total_waited_secs} seconds");
+    let waited = seconds_to_duration_str(total_waited_secs);
+    let msg = format!("Retries: {retries} (Last retry: {now}), Total time waited: {waited}");
     show_status(&msg, status_is_inline(newlines));
 }
 
 /// The same while a scheduled stream is late.
 pub fn late_status(secs: u64, newlines: bool) {
+    let late = seconds_to_duration_str(secs);
     if !status_is_inline(newlines) {
-        log_general!("Stream is {secs} seconds late...");
+        log_general!("Stream is {late} late...");
     } else if RECORDING.load(Ordering::Relaxed) == 0 {
-        show_status(&format!("{} Stream is {secs} seconds late...", local_now()), true);
+        show_status(&format!("{} Stream is {late} late...", local_now()), true);
     }
 }
 

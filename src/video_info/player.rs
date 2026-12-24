@@ -10,7 +10,9 @@ use crate::input_url::watch_url;
 use crate::types::player_response::{PLAYABLE_ERROR, PLAYABLE_OFFLINE, PLAYABLE_OK, PLAYABLE_UNPLAYABLE};
 use crate::types::{DEFAULT_POLL_SECS, PlayerResponse};
 use crate::util::sleep_or_cancel;
-use crate::watch_page::{MembersFilter, get_video_html, parse_player_response_bytes, video_id_from_watch_page_bytes};
+use crate::watch_page::{
+    MembersFilter, get_video_html, parse_player_response_bytes, video_id_from_watch_page_bytes, warn_if_signed_out,
+};
 use crate::{log, log_debug, log_error, log_general, log_info, log_warn, ytdlp};
 
 pub enum Outcome {
@@ -76,6 +78,7 @@ impl Extractor {
             poll: PollTimer::new(self.opts.status_newlines),
             secs_late: 0,
             wait_on_channel,
+            announced: None,
             scheduled: None,
         };
         let mut response_retries = 0u32;
@@ -84,6 +87,7 @@ impl Extractor {
         let mut unreadable = 0u32;
         let mut details_retries = 0u32;
         let mut last_warned: Option<String> = None;
+        let mut channel_found = false;
         // Checks of an idle channel until its /live page is loaded again.
         let mut live_page_in = 0u32;
 
@@ -109,6 +113,8 @@ impl Extractor {
                     watch_page = is_watch_page;
                     match parse_player_response_bytes(&html_page) {
                         Ok(player_response) => {
+                            warn_if_signed_out(&self.http, &player_response.response_context);
+                            channel_found = true;
                             if self.is_channel {
                                 if !player_response.video_details.video_id.is_empty() {
                                     self.video_id = player_response.video_details.video_id.clone();
@@ -134,6 +140,7 @@ impl Extractor {
                 // An idle channel, like an offline one: wait quietly, or stop
                 // without retrying a lookup that already succeeded.
                 Err(idle @ (Error::NoMembersStream | Error::NoLiveStream)) => {
+                    channel_found = true;
                     if wait_on_channel {
                         log_debug!("Still waiting: {idle}");
                         unreadable = 0;
@@ -181,9 +188,11 @@ impl Extractor {
                     player_response
                 }
                 Err(err) => {
-                    if wait_on_channel {
-                        // Not an idle channel (handled above): a mistyped one,
-                        // expired cookies, or a page change.
+                    let no_channel =
+                        self.is_channel && !channel_found && matches!(err, Error::HttpStatus { status: 404, .. });
+                    if wait_on_channel && !no_channel {
+                        // Not an idle channel (handled above): expired
+                        // cookies, or a page change.
                         warn_once(&mut last_warned, format!("Error while waiting on channel: {err}"), transient);
                         wait_state.poll.backoff.failed(err.retry_after());
                         if !self.reset_and_wait_on_channel(&mut wait_state.poll).await {
@@ -210,6 +219,11 @@ impl Extractor {
                         continue;
                     }
                     log::finish_inline();
+                    if no_channel {
+                        log_error!("YouTube has no channel at {}. Check its name.", self.page_url);
+                        self.channel_missing = true;
+                        return Outcome::NotFound;
+                    }
                     if all_transient {
                         if self.in_progress {
                             log_warn!("Temporary error retrieving player response; continuing with current URLs.");

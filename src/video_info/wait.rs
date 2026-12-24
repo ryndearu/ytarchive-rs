@@ -9,7 +9,7 @@ use crate::console::{explain, get_user_input};
 use crate::stream_meta::local_unix_timestamp;
 use crate::types::player_response::PLAYABLE_OFFLINE;
 use crate::types::{Action, DEFAULT_POLL_SECS, PlayerResponse};
-use crate::util::{Backoff, sleep_or_cancel, sleep_wall_clock};
+use crate::util::{Backoff, seconds_to_duration_str, sleep_or_cancel, sleep_wall_clock};
 use crate::{log, log_debug, log_error, log_general, log_warn};
 
 pub(super) struct PollTimer {
@@ -41,6 +41,8 @@ pub(super) struct OfflineWaitState {
     pub poll: PollTimer,
     pub secs_late: u64,
     pub wait_on_channel: bool,
+    /// For `announce_start`.
+    pub announced: Option<i64>,
     /// The start time being waited for (Unix seconds).
     pub scheduled: Option<i64>,
 }
@@ -64,6 +66,20 @@ pub(super) fn still_ahead(scheduled: Option<i64>) -> Option<i64> {
 pub(super) async fn sleep_until_recheck(cancel: &CancellationToken, start: i64) -> bool {
     let recheck = OffsetDateTime::now_utc().unix_timestamp() + SCHEDULED_RECHECK_SECS;
     sleep_until_unix(cancel, start.min(recheck)).await
+}
+
+/// While polling, says once when a stream is scheduled to start (Unix
+/// seconds). `announced` holds the last time said.
+pub(super) fn announce_start(announced: &mut Option<i64>, start: Option<i64>) {
+    let Some(start) = still_ahead(start).filter(|start| *announced != Some(*start)) else { return };
+    *announced = Some(start);
+    let left = start.saturating_sub(OffsetDateTime::now_utc().unix_timestamp());
+    log::finish_inline();
+    log_general!(
+        "Stream starts at {} in {}.",
+        local_unix_timestamp(start),
+        seconds_to_duration_str(left.unsigned_abs())
+    );
 }
 
 pub(super) enum OfflineStep {
@@ -206,7 +222,11 @@ impl Extractor {
             return OfflineStep::Return(Outcome::NotUsable);
         }
 
+        let streamability = &player_response.playability_status.live_streamability.live_streamability_renderer;
+        let scheduled =
+            streamability.offline_slate.live_stream_offline_slate_renderer.scheduled_start_time.parse::<i64>();
         if let Some(secs) = self.retry_secs {
+            announce_start(&mut state.announced, scheduled.ok());
             if state.wait_on_channel {
                 self.reset_to_channel();
             }
@@ -220,9 +240,6 @@ impl Extractor {
             return OfflineStep::Continue;
         }
 
-        let streamability = &player_response.playability_status.live_streamability.live_streamability_renderer;
-        let scheduled =
-            streamability.offline_slate.live_stream_offline_slate_renderer.scheduled_start_time.parse::<i64>();
         let Ok(scheduled) = scheduled else {
             log_warn!("Failed to get stream start time. Falling back to polling.");
             self.retry_secs = Some(DEFAULT_POLL_SECS);
@@ -243,10 +260,11 @@ impl Extractor {
                     log_general!("Stream rescheduled.");
                 }
                 log_general!(
-                    "Stream starts at {} in {until} seconds. Waiting for this time to elapse...",
+                    "Stream starts at {} in {}. Waiting for this time to elapse...",
                     // The time actually waited for; `startTimestamp` can be empty
                     // or stale after a reschedule.
-                    local_unix_timestamp(scheduled)
+                    local_unix_timestamp(scheduled),
+                    seconds_to_duration_str(until.unsigned_abs())
                 );
             }
             state.first_wait = false;

@@ -241,7 +241,7 @@ On Windows, use double quotes instead of single quotes around templates, e.g. `-
 
 ### Output template keys
 
-`-o` accepts `%(key)s` placeholders: `id`, `title`, `channel_id`, `channel`, `upload_date`, `start_date`, `publish_date`, `year`, `month`, `day`, `start_time`, `hours`, `minutes`, `seconds`, `start_utc` (`2026-11-07T01:02:03Z`), `quality` (`1080p60`, `audio_only`), `codec` (`av1`, `vp9`, `h264`; `aac` for audio only), `url`. `description` is accepted but expands to nothing in file names. Other dates and times are in your PC's time zone, like the log (Go used UTC), and `upload_date` is the day the stream started.
+`-o` accepts `%(key)s` placeholders: `id`, `title`, `channel_id`, `channel`, `upload_date`, `start_date`, `publish_date`, `year`, `month`, `day`, `start_time`, `hours`, `minutes`, `seconds`, `start_utc` (`2026-11-07T01:02:03Z`), `quality` (`1080p60`, `audio_only`), `codec` (`av1`, `vp9`, `h264`; `aac` for audio only), `url`. `description` is accepted but expands to nothing in file names. yt-dlp's other forms, such as `%(title).50s`, aren't supported: they stay in the name as they are, with a warning. Other dates and times are in your PC's time zone, like the log (Go used UTC), and `upload_date` is the day the stream started.
 
 ### Recording a channel
 
@@ -261,6 +261,7 @@ With `--monitor-channel`:
 - Ctrl-C stops every recording and merges it (unless `--no-merge` is given).
 - One stream at a time means that a stream that ends before the recorded one is missed, and a 24/7 stream keeps it from recording any other. With `--simultaneous-streams`, it keeps checking while it records and starts one new stream per check (`-r`, every 60 seconds by default). While the most allowed (3, or N) are recording, it looks for more only once one ends. It doesn't wait for that one to be muxed.
 - A stream that fails is tried once more, then every 30 minutes while it's live. One that has no formats yet, as just after its start, is tried again a few checks later.
+- A channel that doesn't exist (a mistyped name) ends it with exit code 1 (not with `--ytdlp-info`).
 - If the channel can't be checked several times in a row (YouTube asks for a sign-in, the network is down), the checks slow down to one every 10 minutes until one works.
 - Recorded streams are remembered until it exits. After a restart, one that's still live is recorded again.
 - `--ytdlp-info` finds only the stream that the channel's `/live` page shows, so it can't be combined with `--simultaneous-streams`.
@@ -279,7 +280,7 @@ By default, a stream that goes private mid-recording ends the download. With `--
 
 yt-dlp does the extraction, so pass PO tokens to it with `--ytdlp-opts`, e.g. `--ytdlp-opts "--extractor-args youtube:po_token=..."`. yt-dlp doesn't merge `youtube:` extractor args: these replace any from your yt-dlp config, so repeat the ones you need. Cookies (`-c cookies.txt`, Netscape format) are used by yt-dlp and by ytarchive's own requests to the watch, `/live`, and `/streams` pages.
 
-yt-dlp gets the cookies file itself, so it can save refreshed cookies back. The file must start with `# Netscape HTTP Cookie File`, or yt-dlp refuses it. Several ytarchive programs can use the same file; they take turns running yt-dlp. JSON cookie exports aren't supported.
+yt-dlp gets the cookies file itself, so it can save refreshed cookies back. The file must start with `# Netscape HTTP Cookie File`, or yt-dlp refuses it. Several ytarchive programs can use the same file; they take turns running yt-dlp. JSON cookie exports aren't supported. If YouTube doesn't accept the cookies as a login, a warning says so at the first check (not with `--ytdlp-info`).
 
 ### Exit codes
 

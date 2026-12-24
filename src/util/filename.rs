@@ -97,6 +97,7 @@ pub fn format_python_map(format: &str, vals: &BTreeMap<String, String>) -> Resul
     for piece in pieces(format) {
         match piece {
             Piece::Text(text) => out.push_str(text),
+            Piece::NotAField(_) => out.push_str("%("),
             Piece::Key(key) => {
                 let key = key.to_lowercase();
                 let value = vals
@@ -112,6 +113,25 @@ pub fn format_python_map(format: &str, vals: &BTreeMap<String, String>) -> Resul
 enum Piece<'a> {
     Text(&'a str),
     Key(&'a str),
+    /// A `%(` that starts no field, with everything after it, which the next
+    /// pieces repeat.
+    NotAField(&'a str),
+}
+
+/// The parts of a template that look like fields but stay as they are, such
+/// as `%(title)S` or `%(title).50s`.
+pub fn unsupported_fields(format: &str) -> Vec<String> {
+    let field = |after: &str| {
+        let Some((key, tail)) = after.split_once(')') else { return format!("%({after}") };
+        let is_flag = |character: &char| character.is_ascii_digit() || "#+-.".contains(*character);
+        let flags: String = tail.chars().take_while(is_flag).collect();
+        let kind = tail.chars().find(|character| !is_flag(character)).filter(char::is_ascii_alphabetic);
+        format!("%({key}){flags}{}", kind.map_or(String::new(), String::from))
+    };
+    pieces(format)
+        .iter()
+        .filter_map(|piece| if let Piece::NotAField(after) = piece { Some(field(after)) } else { None })
+        .collect()
 }
 
 /// Splits a template into plain text and `%(key)s` fields (key: letters,
@@ -131,7 +151,7 @@ fn pieces(format: &str) -> Vec<Piece<'_>> {
             }
             // Not a field: keep the text and look again right after it.
             _ => {
-                out.push(Piece::Text("%("));
+                out.push(Piece::NotAField(after));
                 rest = after;
             }
         }

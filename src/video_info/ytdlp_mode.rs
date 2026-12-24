@@ -2,15 +2,14 @@ use std::mem;
 use std::time::Duration;
 
 use super::channel::waiting_message;
-use super::wait::{PollTimer, late_poll_secs, sleep_until_recheck, still_ahead};
+use super::wait::{PollTimer, announce_start, late_poll_secs, sleep_until_recheck, still_ahead};
 use super::{ENDED_MESSAGE, Extractor, MAX_RETRIES, RETRY_DELAY};
 use crate::error::{Error, YtdlpFailure};
 use crate::http::is_transient_status;
 use crate::input_url::watch_url;
 use crate::stream_meta::{format_info_from_ytdlp, local_unix_timestamp};
 use crate::types::{FormatSelection, LiveStatus, YtdlpExtraction};
-use crate::util::seconds_to_duration_and_time_str;
-use crate::util::sleep_or_cancel;
+use crate::util::{seconds_to_duration_and_time_str, seconds_to_duration_str, sleep_or_cancel};
 use crate::{log, log_debug, log_error, log_general, log_info, log_warn, ytdlp};
 
 /// A channel wait that fell back to yt-dlp tries YouTube's pages again after
@@ -94,6 +93,7 @@ impl Extractor {
         let mut polling_announced = false;
         let mut last_warned: Option<String> = None;
         let mut scheduled: Option<i64> = None;
+        let mut announced = None;
 
         loop {
             // yt-dlp sees only /live, and each check loads far more.
@@ -222,6 +222,7 @@ impl Extractor {
                 }
                 let mut polling = true;
                 if self.retry_secs.is_some() {
+                    announce_start(&mut announced, info.start_unix);
                     if !polling_announced {
                         log_general!("Waiting for stream, retrying every {secs} seconds...");
                         polling_announced = true;
@@ -233,8 +234,9 @@ impl Extractor {
                                 log_general!("Stream rescheduled.");
                             }
                             log_general!(
-                                "Stream starts at {} in {secs} seconds. Waiting for this time to elapse...",
-                                local_unix_timestamp(start)
+                                "Stream starts at {} in {}. Waiting for this time to elapse...",
+                                local_unix_timestamp(start),
+                                seconds_to_duration_str(secs)
                             );
                         }
                         scheduled = Some(start);

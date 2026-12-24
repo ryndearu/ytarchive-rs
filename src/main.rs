@@ -33,6 +33,7 @@ mod video_info;
 mod watch_page;
 mod ytdlp;
 
+use std::iter;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -86,6 +87,16 @@ async fn main() -> ExitCode {
     if let Err(error) = checked {
         log_error!("{error} (-o {})", options.output_format);
         return OPTION_ERROR.into();
+    }
+    let templates = options.metadata_overrides.iter().map(|(key, value)| (format!("--metadata {key}"), value));
+    for (option, template) in iter::once(("-o".to_string(), &options.output_format)).chain(templates) {
+        let unsupported = util::unsupported_fields(template);
+        if !unsupported.is_empty() {
+            log_warn!(
+                "{option}: {} will be written as it is; only the form %(title)s is supported",
+                unsupported.join(", ")
+            );
+        }
     }
     for (key, value) in &options.metadata_overrides {
         if let Err(error) = util::format_python_map(value, &sample) {

@@ -38,6 +38,7 @@ async fn run(opts: Arc<Options>, http: Http, input: &InputUrl, interrupt: Arc<In
     let prepared = match prepare(&opts, &http, &cancel, input, &HashSet::new()).await {
         PrepareOutcome::Ready(prepared) => *prepared,
         PrepareOutcome::Skipped => return 0,
+        PrepareOutcome::NoChannel => return 1,
         PrepareOutcome::Failed { transient, .. } => {
             // A download kept for retrying missing fragments can still go on
             // with its saved URLs after the stream went private. Not after a
@@ -90,6 +91,10 @@ async fn run_all(opts: Arc<Options>, http: Http, input: &InputUrl, interrupt: Ar
                 }));
             }
             PrepareOutcome::Failed { id: Some(id), .. } if found.insert(id.clone()) => code = 1,
+            PrepareOutcome::NoChannel => {
+                code = 1;
+                break;
+            }
             PrepareOutcome::Failed { .. } if found.is_empty() => return 1,
             PrepareOutcome::Failed { transient: true, .. } => {
                 failed_searches += 1;
