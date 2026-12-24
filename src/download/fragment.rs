@@ -7,7 +7,7 @@ use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue, ORIGIN, REFERER};
 
 use super::oldest::{After, served_after};
 use crate::error::Error;
-use crate::http::{drain, header_u64, is_transient_status, read_body, retry_after, without_query};
+use crate::http::{drain, header_u64, is_transient_status, read_body, retry_after};
 use crate::log;
 use crate::session::Session;
 use crate::types::{
@@ -231,7 +231,7 @@ pub(super) async fn download_fragment(
                     end_of_stream
                 }
                 FetchError::Transport(error) => {
-                    handle_download_error(state, &without_query(error));
+                    handle_download_error(state, &error.without_url());
                     false
                 }
                 FetchError::NotMedia(reason) => {

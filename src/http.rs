@@ -142,18 +142,19 @@ impl Http {
         let resp = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(Error::Cancelled),
-            result = self.client.get(url).send() => result.map_err(without_query)?,
+            result = self.client.get(url).send() => result.map_err(reqwest::Error::without_url)?,
         };
         let status = resp.status();
         if !status.is_success() {
             let retry_after = retry_after(resp.headers());
             drain(cancel, resp).await;
-            return Err(Error::HttpStatus { status: status.as_u16(), what: redact_query(url), retry_after });
+            let what = url.split('?').next().unwrap_or(url).to_string();
+            return Err(Error::HttpStatus { status: status.as_u16(), what, retry_after });
         }
         tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(Error::Cancelled),
-            body = resp.bytes() => Ok(body.map_err(without_query)?),
+            body = resp.bytes() => Ok(body.map_err(reqwest::Error::without_url)?),
         }
     }
 
@@ -240,165 +241,6 @@ pub fn retry_after(headers: &HeaderMap) -> Option<Duration> {
     header_u64(headers, "retry-after").map(Duration::from_secs)
 }
 
-/// Drops the query string from a request error, which for googlevideo URLs
-/// holds the signature and the user's IP address (in the path, for the
-/// `/videoplayback/key/value/...` form).
-pub fn without_query(mut error: reqwest::Error) -> reqwest::Error {
-    if let Some(url) = error.url_mut() {
-        url.set_query(None);
-        let path = redact_videoplayback_path(url.path()).to_string();
-        url.set_path(&path);
-    }
-    error
-}
-
-/// Cuts a path after `/videoplayback`, where path-style googlevideo URLs keep
-/// their parameters.
-fn redact_videoplayback_path(path: &str) -> &str {
-    const MARKER: &str = "/videoplayback/";
-    path.find(MARKER).and_then(|at| path.get(..at + MARKER.len() - 1)).unwrap_or(path)
-}
-
-pub fn redact_proxy(url: &Url) -> Url {
-    let mut redacted = url.clone();
-    if !redacted.username().is_empty() && redacted.set_username("").is_err() {
-        log_trace!("Could not redact username from proxy URL");
-    }
-    if redacted.password().is_some() && redacted.set_password(None).is_err() {
-        log_trace!("Could not redact password from proxy URL");
-    }
-    redacted
-}
-
-/// Redacts credentials and sensitive query parameters from a URL before
-/// logging it. Watch URLs keep their `v` video ID; all other query strings
-/// (including googlevideo signatures and IPs) are dropped.
-pub fn redact_url_for_log(raw: &str) -> String {
-    let Ok(mut url) = Url::parse(raw) else {
-        return redact_query(raw);
-    };
-    url = redact_proxy(&url);
-    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
-    let is_watch = matches!(host.as_str(), "youtube.com" | "www.youtube.com" | "m.youtube.com")
-        && url.path().to_ascii_lowercase().starts_with("/watch");
-    if is_watch {
-        let video_id = url.query_pairs().find(|(key, _)| key == "v").map(|(_, value)| value.into_owned());
-        url.set_query(None);
-        if let Some(id) = video_id {
-            url.query_pairs_mut().append_pair("v", &id);
-        }
-    } else {
-        url.set_query(None);
-        let path = redact_videoplayback_path(url.path()).to_string();
-        url.set_path(&path);
-    }
-    url.to_string()
-}
-
-fn redact_proxy_str(raw: &str) -> String {
-    if raw.contains("://")
-        && let Ok(url) = Url::parse(raw)
-    {
-        return redact_proxy(&url).to_string();
-    }
-    let (authority, rest) = match raw.find('/') {
-        Some(pos) => raw.split_at(pos),
-        None => (raw, ""),
-    };
-    match authority.rsplit_once('@') {
-        Some((_, host)) => format!("{host}{rest}"),
-        None => raw.to_string(),
-    }
-}
-
-fn redact_extractor_args(value: &str) -> String {
-    let redacted = |part: &str| match part.split_once('=') {
-        // As yt-dlp reads the names; the first one follows `youtube:`.
-        Some((name, _))
-            if SECRET_ARGS.iter().any(|arg| name.trim().to_lowercase().replace('-', "_").ends_with(arg)) =>
-        {
-            format!("{name}=<redacted>")
-        }
-        _ => part.to_string(),
-    };
-    value.split(';').map(redacted).collect::<Vec<_>>().join(";")
-}
-
-/// yt-dlp extractor arguments that identify a session.
-const SECRET_ARGS: [&str; 3] = ["po_token", "visitor_data", "data_sync_id"];
-/// yt-dlp options whose value is a password, a one-time code, or a header
-/// (`Authorization`, `Cookie`).
-const SECRET_FLAGS: [&str; 7] = [
-    "--password",
-    "--video-password",
-    "--twofactor",
-    "--ap-password",
-    "--client-certificate-password",
-    "--add-headers",
-    "--add-header",
-];
-const SHORT_SECRET_FLAGS: [&str; 2] = ["-p", "-2"];
-
-/// Returns `args` with proxy credentials, passwords, headers, and session
-/// tokens removed, for `--debug`/`--trace` logging.
-pub fn redact_proxy_args(args: &[String]) -> Vec<String> {
-    enum Expect {
-        None,
-        Proxy,
-        Secret,
-        ExtractorArgs,
-    }
-    let mut out = Vec::with_capacity(args.len());
-    let mut expect = Expect::None;
-    for arg in args {
-        match expect {
-            Expect::Proxy => {
-                expect = Expect::None;
-                out.push(redact_proxy_str(arg));
-                continue;
-            }
-            Expect::Secret => {
-                expect = Expect::None;
-                out.push("<redacted>".into());
-                continue;
-            }
-            Expect::ExtractorArgs => {
-                expect = Expect::None;
-                out.push(redact_extractor_args(arg));
-                continue;
-            }
-            Expect::None => {}
-        }
-        if matches!(arg.as_str(), "--proxy" | "--geo-verification-proxy") {
-            expect = Expect::Proxy;
-            out.push(arg.clone());
-        } else if let Some(raw) = arg.strip_prefix("--proxy=") {
-            out.push(format!("--proxy={}", redact_proxy_str(raw)));
-        } else if let Some(raw) = arg.strip_prefix("--geo-verification-proxy=") {
-            out.push(format!("--geo-verification-proxy={}", redact_proxy_str(raw)));
-        } else if SECRET_FLAGS.contains(&arg.as_str()) || SHORT_SECRET_FLAGS.contains(&arg.as_str()) {
-            expect = Expect::Secret;
-            out.push(arg.clone());
-        } else if let Some((flag, _)) = arg.split_once('=').filter(|(flag, _)| SECRET_FLAGS.contains(flag)) {
-            out.push(format!("{flag}=<redacted>"));
-        } else if let Some(flag) = SHORT_SECRET_FLAGS.into_iter().find(|flag| arg.starts_with(flag)) {
-            out.push(format!("{flag}<redacted>"));
-        } else if arg == "--extractor-args" {
-            expect = Expect::ExtractorArgs;
-            out.push(arg.clone());
-        } else if let Some(raw) = arg.strip_prefix("--extractor-args=") {
-            out.push(format!("--extractor-args={}", redact_extractor_args(raw)));
-        } else {
-            out.push(arg.clone());
-        }
-    }
-    out
-}
-
-fn redact_query(url: &str) -> String {
-    redact_videoplayback_path(url.split_once('?').map_or(url, |(base, _)| base)).to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -421,69 +263,5 @@ mod tests {
         let http = Http::new(&Options::default(), cookies).unwrap();
         let url = format!("http://{addr}/x");
         assert_eq!(&http.get_bytes_cancellable(&url, &CancellationToken::new()).await.unwrap()[..], b"A=b");
-    }
-
-    #[test]
-    fn redacts_urls_and_sensitive_ytdlp_args() {
-        assert_eq!(
-            redact_url_for_log("https://rr1---sn-x.googlevideo.com/videoplayback?itag=140&ip=1.2.3.4&sig=SECRET"),
-            "https://rr1---sn-x.googlevideo.com/videoplayback"
-        );
-        assert_eq!(
-            redact_url_for_log("https://rr1---sn-x.googlevideo.com/videoplayback/ip/1.2.3.4/sig/SECRET"),
-            "https://rr1---sn-x.googlevideo.com/videoplayback"
-        );
-        assert_eq!(redact_query("https://x/videoplayback/ip/1.2.3.4?sig=1"), "https://x/videoplayback");
-        assert_eq!(
-            redact_url_for_log("https://www.youtube.com/watch?v=abc123&si=tracking"),
-            "https://www.youtube.com/watch?v=abc123"
-        );
-        let args: Vec<String> = [
-            "--proxy",
-            "user:pass@proxy.local:1080",
-            "--proxy=socks5h://u:pw@127.0.0.1:9050",
-            "--password",
-            "topsecret",
-            "--client-certificate-password",
-            "certsecret",
-            "--client-certificate-password=certsecret",
-            "--video-password",
-            "videosecret",
-            "--twofactor=123456",
-            "-2",
-            "123456",
-            "-2123456",
-            "--extractor-args",
-            "youtube:po_token=web.gvs+SECRET_A,web.player+SECRET_B;player_client=web;visitor-data=SECRET",
-            "--add-headers",
-            "Cookie:SECRET=1",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect();
-        let redacted = redact_proxy_args(&args);
-        assert_eq!(
-            redacted,
-            [
-                "--proxy",
-                "proxy.local:1080",
-                "--proxy=socks5h://127.0.0.1:9050",
-                "--password",
-                "<redacted>",
-                "--client-certificate-password",
-                "<redacted>",
-                "--client-certificate-password=<redacted>",
-                "--video-password",
-                "<redacted>",
-                "--twofactor=<redacted>",
-                "-2",
-                "<redacted>",
-                "-2<redacted>",
-                "--extractor-args",
-                "youtube:po_token=<redacted>;player_client=web;visitor-data=<redacted>",
-                "--add-headers",
-                "<redacted>",
-            ]
-        );
     }
 }

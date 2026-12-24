@@ -169,10 +169,10 @@ async fn main() -> ExitCode {
 
     if log::enabled(types::LogLevel::Debug) {
         let mut logged = options.clone();
-        logged.url = logged.url.as_deref().map(http::redact_url_for_log);
-        logged.proxy = logged.proxy.as_ref().map(http::redact_proxy);
-        logged.ytdlp_opts = http::redact_proxy_args(&logged.ytdlp_opts);
-        log_debug!("{logged:#?}");
+        // Both can hold passwords or tokens.
+        logged.proxy = None;
+        logged.ytdlp_opts.clear();
+        log_debug!("Options, without --proxy and --ytdlp-opts: {logged:#?}");
     }
     let interrupt = interrupt::Interrupt::install();
     run::start(Arc::new(options), http, interrupt).await

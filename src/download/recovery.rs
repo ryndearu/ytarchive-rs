@@ -14,7 +14,7 @@ use super::db_sink::DbSink;
 use super::fragment::{content_type, fragment_request, not_media, unix_now};
 use super::sink::Event;
 use crate::error::Result;
-use crate::http::{drain, header_u64, read_body, without_query};
+use crate::http::{drain, header_u64, read_body};
 use crate::log::spawn_in_set;
 use crate::session::Session;
 use crate::stream_meta::local_unix_timestamp;
@@ -116,7 +116,7 @@ async fn fetch(
                 continue;
             }
             Err(error) => {
-                log_debug!("Recovery of fragment {seq}: {}", without_query(error));
+                log_debug!("Recovery of fragment {seq}: {}", error.without_url());
                 continue;
             }
         };
@@ -128,7 +128,7 @@ async fn fetch(
             result = read_body(resp) => match result {
                 Ok(body) => body,
                 Err(error) => {
-                    log_debug!("Recovery of fragment {seq}: {}", without_query(error));
+                    log_debug!("Recovery of fragment {seq}: {}", error.without_url());
                     continue;
                 }
             },

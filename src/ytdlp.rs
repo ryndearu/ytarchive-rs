@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::cookies::lock_for_ytdlp;
 use crate::error::{Error, Result, YtdlpFailure};
-use crate::http::{Http, redact_proxy_args, redact_url_for_log};
+use crate::http::Http;
 use crate::log;
 use crate::types::{
     FragmentUrl, IpVersion, LiveStatus, LogLevel, Options, YTDLP_INFO_PRINT_TEMPLATE, YtdlpExtraction, YtdlpFormat,
@@ -267,10 +267,7 @@ async fn run(opts: &Options, url: &str, ignore_no_formats: bool, cancel: &Cancel
     }
     let args = build_args(opts, url, ignore_no_formats);
     let executable = resolve_program(&opts.ytdlp_path).unwrap_or_else(|| PathBuf::from(&opts.ytdlp_path));
-    if log::enabled(LogLevel::Trace) {
-        let shown: Vec<String> = args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
-        log_trace!("Running {} {:?}", executable.display(), redact_proxy_args(&shown));
-    }
+    log_trace!("Running {}", executable.display());
 
     let child = Command::new(&executable)
         .args(&args)
@@ -302,44 +299,38 @@ async fn run(opts: &Options, url: &str, ignore_no_formats: bool, cancel: &Cancel
     // out, or explain a failure.
     if log::enabled(LogLevel::Debug) {
         for line in stderr.lines().map(str::trim).filter(|line| !line.is_empty()) {
-            log_debug!("yt-dlp: {}", redact_urls(line));
+            log_debug!("yt-dlp: {}", hide_urls(line));
         }
     }
     if !out.status.success() {
         if cancelled_soon(cancel).await {
             return Err(Error::Cancelled);
         }
-        let line = redact_urls(stderr_error_line(&stderr));
+        let line = hide_urls(stderr_error_line(&stderr));
         return Err(failure(format!("{}: {line}", out.status)));
     }
     Ok(String::from_utf8(out.stdout).unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
 }
 
-/// Drops the query strings of URLs in yt-dlp's messages (signatures, your IP).
-fn redact_urls(line: &str) -> String {
-    if !line.contains("://") {
-        return line.to_string();
-    }
-    line.split(' ').map(redact_word).collect::<Vec<_>>().join(" ")
-}
-
-/// A URL in a word may be quoted, bracketed, or follow `key=`; only the URL
-/// itself is redacted.
-fn redact_word(word: &str) -> String {
-    let Some(separator) = word.find("://") else {
-        return word.to_string();
+/// Cuts what can hold signatures, your IP, or a proxy's password from the URLs
+/// in yt-dlp's messages.
+fn hide_urls(line: &str) -> String {
+    let hide = |word: &str| {
+        // Connection errors show the path and query without the host.
+        let (shown, cut) = match word.split_once('?') {
+            Some((before, query)) if query.contains('=') => (before, "?..."),
+            _ => (word, ""),
+        };
+        let Some((scheme, rest)) = shown.split_once("://") else {
+            return format!("{shown}{cut}");
+        };
+        let (host, path) = rest.find('/').and_then(|at| rest.split_at_checked(at)).unwrap_or((rest, ""));
+        let host = host.rsplit('@').next().unwrap_or("");
+        // Manifest URLs have their parameters in the path.
+        let path = if host.ends_with(".googlevideo.com") { "/..." } else { path };
+        format!("{scheme}://{host}{path}{cut}")
     };
-    let before = word.get(..separator).unwrap_or("");
-    let start = before
-        .char_indices()
-        .rev()
-        .find(|(_, ch)| !(ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.')))
-        .map_or(0, |(at, ch)| at + ch.len_utf8());
-    let rest = word.get(start..).unwrap_or("");
-    let url = rest.trim_end_matches(['\'', '"', ')', ']', '>', ',', ';', '.']);
-    let prefix = word.get(..start).unwrap_or("");
-    let suffix = rest.get(url.len()..).unwrap_or("");
-    format!("{prefix}{}{suffix}", redact_url_for_log(url))
+    line.split(' ').map(hide).collect::<Vec<_>>().join(" ")
 }
 
 /// Parts of yt-dlp's messages, in lower case. The first match counts: the
