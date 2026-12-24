@@ -53,8 +53,9 @@ impl Extractor {
                 // The watch page can still say playable (cached) after yt-dlp
                 // already sees the stream private or removed.
                 let blocked = matches!(error, Error::Ytdlp { kind: YtdlpFailure::Blocked, .. });
+                let no_formats = matches!(error, Error::Ytdlp { kind: YtdlpFailure::NoFormats, .. });
                 if let Some(secs) = self.channel_wait_secs()
-                    && (blocked || ytdlp::is_permanent_error(&error))
+                    && (blocked || no_formats || ytdlp::is_permanent_error(&error))
                 {
                     log_general!(
                         "The stream on the channel ({}) can't be downloaded ({error}); continuing to check the channel.",
@@ -66,7 +67,7 @@ impl Extractor {
                     } else {
                         secs
                     };
-                    self.skip_channel_stream(secs, blocked).await;
+                    self.skip_channel_stream(secs, blocked || no_formats).await;
                     return None;
                 }
                 if ytdlp::is_ended_error(&error) {
@@ -114,7 +115,7 @@ impl Extractor {
             return None;
         }
 
-        let Some(sel) = self.select(&info.urls).await else {
+        let Some(sel) = self.select(&info.urls, !probe_head).await else {
             if let Some(secs) = self.channel_wait_secs()
                 && !self.cancel.is_cancelled()
             {

@@ -260,7 +260,7 @@ With `--monitor-channel`:
 
 - Ctrl-C stops every recording and merges it (unless `--no-merge` is given).
 - One stream at a time means that a stream that ends before the recorded one is missed, and a 24/7 stream keeps it from recording any other. With `--simultaneous-streams`, it keeps checking while it records and starts one new stream per check (`-r`, every 60 seconds by default). While the most allowed (3, or N) are recording, it looks for more only once one ends. It doesn't wait for that one to be muxed.
-- A stream that fails is tried once more, then every 30 minutes while it's live.
+- A stream that fails is tried once more, then every 30 minutes while it's live. One that has no formats yet, as just after its start, is tried again a few checks later.
 - If the channel can't be checked several times in a row (YouTube asks for a sign-in, the network is down), the checks slow down to one every 10 minutes until one works.
 - Recorded streams are remembered until it exits. After a restart, one that's still live is recorded again.
 - `--ytdlp-info` finds only the stream that the channel's `/live` page shows, so it can't be combined with `--simultaneous-streams`.

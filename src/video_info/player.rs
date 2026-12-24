@@ -160,7 +160,9 @@ impl Extractor {
                 }
                 Err(error) => {
                     unreadable = 0;
-                    let transient = is_transient_error(&error);
+                    // A private or removed video has a page too, so mid-download
+                    // no HTTP status says that the stream is over.
+                    let transient = self.in_progress || is_transient_error(&error);
                     (Err(error), transient)
                 }
             };

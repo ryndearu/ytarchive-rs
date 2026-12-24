@@ -17,6 +17,8 @@ pub enum YtdlpFailure {
     Refused,
     /// The channel isn't live.
     Offline,
+    /// No formats yet, as in the first moments of a stream.
+    NoFormats,
     /// A network or server error.
     Passing,
     Other,

@@ -360,6 +360,10 @@ const FAILURES: &[(YtdlpFailure, &[&str])] = &[
     ),
     (YtdlpFailure::Offline, &["not currently live", "not live", "no live", "live event will begin"]),
     (
+        YtdlpFailure::NoFormats,
+        &["no video formats found", "requested format is not available", "the page needs to be reloaded"],
+    ),
+    (
         YtdlpFailure::Passing,
         &[
             "timed out",

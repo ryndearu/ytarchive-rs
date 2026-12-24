@@ -224,7 +224,8 @@ pub fn is_transient_status(status: u16) -> bool {
     status == 408 || status == 429 || status >= 500
 }
 
-fn may_pass(error: &Error) -> bool {
+/// A network or server error, which a retry may fix.
+pub fn may_pass(error: &Error) -> bool {
     match error {
         Error::Http(_) => true,
         Error::HttpStatus { status, .. } => is_transient_status(*status),

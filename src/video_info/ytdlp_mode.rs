@@ -112,8 +112,9 @@ impl Extractor {
             let extracted = self.run_ytdlp_extraction(probe_head, waiting_on_channel).await;
             let info = match extracted {
                 Ok(info) => info,
-                // `run_with_retry` already retried unparsable output.
-                Err(Error::Json(error)) if still_ahead(scheduled).is_none() => {
+                // `run_with_retry` already retried unparsable output, but not
+                // while waiting on a channel, which goes on below.
+                Err(Error::Json(error)) if !waiting_on_channel && still_ahead(scheduled).is_none() => {
                     return self.keep_urls_or_fail(&format!("Failed to parse yt-dlp JSON: {error}"));
                 }
                 Err(error) => {
@@ -132,6 +133,13 @@ impl Extractor {
                             retries = 0;
                             // Back to idle: warn again if an error comes back.
                             last_warned = None;
+                            poll.backoff.reset();
+                        } else if matches!(
+                            error,
+                            Error::Ytdlp { kind: YtdlpFailure::Refused | YtdlpFailure::NoFormats, .. }
+                        ) {
+                            // About the stream on /live; the channel could be
+                            // checked, and the next stream must not be missed.
                             poll.backoff.reset();
                         } else {
                             poll.backoff.failed(None);
@@ -170,6 +178,13 @@ impl Extractor {
                     if is_transient_error(&error) {
                         log_warn!("Temporary yt-dlp extraction failure: {error}");
                         self.transient_failure = true;
+                    } else if self.in_progress
+                        && let Error::Ytdlp { kind, .. } = &error
+                        && matches!(kind, YtdlpFailure::Start | YtdlpFailure::NoFormats | YtdlpFailure::Other)
+                    {
+                        // Says nothing about the stream: yt-dlp is being
+                        // updated, or YouTube changed something.
+                        return self.keep_urls_or_fail(&format!("yt-dlp extraction failed: {error}"));
                     } else {
                         if self.in_progress {
                             log_debug!("yt-dlp extraction failed: {error}");
@@ -335,7 +350,7 @@ impl Extractor {
         if self.in_progress {
             self.live = info.is_live;
         }
-        let Some(sel) = self.select(&info.urls).await else {
+        let Some(sel) = self.select(&info.urls, !probe_head).await else {
             // /live may show a stream whose formats come later, or another
             // stream once this one ends.
             if let Some(secs) = self.channel_wait_secs()

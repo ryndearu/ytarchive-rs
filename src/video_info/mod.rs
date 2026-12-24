@@ -282,8 +282,8 @@ impl Extractor {
     }
 
     /// Chooses formats: interactively the first time, then the same itag on
-    /// later refreshes.
-    pub(super) async fn select(&mut self, urls: &UrlMap) -> Option<FormatSelection> {
+    /// later refreshes. With `partial`, one of audio and video is enough.
+    pub(super) async fn select(&mut self, urls: &UrlMap, partial: bool) -> Option<FormatSelection> {
         if urls.is_empty() {
             log_error!("No download URLs found");
             return None;
@@ -304,6 +304,10 @@ impl Extractor {
             .ok()?,
         };
         if let Err(error) = formats::validate(&sel, video_only) {
+            if partial && (sel.audio_url.is_some() || sel.video_url.is_some()) {
+                log_warn!("Only some download URLs could be refreshed: {error}");
+                return Some(sel);
+            }
             log_error!("{error}");
             return None;
         }

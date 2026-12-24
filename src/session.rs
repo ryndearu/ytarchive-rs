@@ -71,16 +71,22 @@ impl Session {
         Arc::new(session)
     }
 
-    fn apply_selection(&self, sel: &FormatSelection) {
-        self.set_url(DataType::Audio, sel.audio_url.clone());
-        self.set_url(DataType::Video, sel.video_url.clone());
+    /// A stream without a new URL keeps the current one. Returns whether none
+    /// had to.
+    fn apply_selection(&self, sel: &FormatSelection) -> bool {
+        let mut complete = true;
+        for (data_type, url) in [(DataType::Audio, &sel.audio_url), (DataType::Video, &sel.video_url)] {
+            match url {
+                Some(url) => self.set_url(data_type, url.clone()),
+                None => complete &= !self.has_url(data_type),
+            }
+        }
+        complete
     }
 
-    fn set_url(&self, data_type: DataType, url: Option<FragmentUrl>) {
-        if let Some(new_url) = &url {
-            self.remember(data_type, new_url);
-        }
-        *lock(self.urls.get(data_type)) = url;
+    fn set_url(&self, data_type: DataType, url: FragmentUrl) {
+        self.remember(data_type, &url);
+        *lock(self.urls.get(data_type)) = Some(url);
     }
 
     pub fn remember(&self, data_type: DataType, url: &FragmentUrl) {
@@ -175,22 +181,16 @@ impl Session {
         self.set_finished(DataType::Video);
     }
 
-    /// Re-runs extraction to update live status and URLs. Returns whether new
-    /// URLs were applied.
-    async fn run_refresh(&self, extractor: &mut Extractor) -> bool {
+    /// Re-runs extraction to update live status and URLs.
+    async fn run_refresh(&self, extractor: &mut Extractor) {
         let sel = extractor.refresh_urls().await;
         self.live.store(extractor.live, Ordering::Relaxed);
         self.unavailable.store(extractor.unavailable, Ordering::Relaxed);
         if extractor.target_duration > 0 {
             self.target_duration.store(extractor.target_duration, Ordering::Relaxed);
         }
-        match sel {
-            Some(sel) => {
-                self.apply_selection(&sel);
-                *lock(&self.last_url_refresh) = clock_now();
-                true
-            }
-            None => false,
+        if sel.is_some_and(|sel| self.apply_selection(&sel)) {
+            *lock(&self.last_url_refresh) = clock_now();
         }
     }
 
@@ -370,10 +370,10 @@ impl Session {
         let video_ok = !need_video || video_url.is_some();
         let applied_any = audio_url.is_some() || video_url.is_some();
         if let Some(url) = audio_url {
-            self.set_url(DataType::Audio, Some(url));
+            self.set_url(DataType::Audio, url);
         }
         if let Some(url) = video_url {
-            self.set_url(DataType::Video, Some(url));
+            self.set_url(DataType::Video, url);
         }
         if audio_ok && video_ok {
             self.seems_over.store(false, Ordering::Relaxed);

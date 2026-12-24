@@ -5,7 +5,7 @@ use serde::de::DeserializeOwned;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::{Error, Result};
-use crate::http::{Http, is_transient_status};
+use crate::http::{Http, may_pass};
 use crate::input_url::watch_url;
 use crate::log_debug;
 use crate::types::player_response::{LockupBadgeStyle, RichGridContent, VideoBadgeStyle};
@@ -202,7 +202,9 @@ pub async fn get_video_html(
             Ok(StreamsPage::Live(stream_url)) => match http.get_bytes_cancellable(&stream_url, cancel).await {
                 Ok(page) => return Ok((page, true)),
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
-                Err(error) if members_only => {
+                // /live may show another stream, one that's already recording:
+                // that would end the search for more.
+                Err(error) if members_only || may_pass(&error) => {
                     log_debug!("Failed to retrieve {stream_url}: {error}");
                     return Err(error);
                 }
@@ -211,11 +213,9 @@ pub async fn get_video_html(
             Ok(StreamsPage::NoneLive) if !check_live && !members_only => return Err(Error::NoLiveStream),
             Ok(StreamsPage::NoneLive | StreamsPage::NoStreams) => {}
             Err(Error::Cancelled) => return Err(Error::Cancelled),
-            // Asking for /live right after would only prolong a rate limit,
-            // and lose its `Retry-After`.
-            Err(error)
-                if members_only || matches!(error, Error::HttpStatus { status, .. } if is_transient_status(status)) =>
-            {
+            // The same, and asking right after would only prolong a rate
+            // limit, and lose its `Retry-After`.
+            Err(error) if members_only || may_pass(&error) => {
                 log_debug!("Failed to check /streams for {page_url}: {error}");
                 return Err(error);
             }
