@@ -100,7 +100,7 @@ cargo clippy -q --all-targets --profile fast -- -D warnings
 
 - Release: push a `v*` tag (suffixed = prerelease). The tag sets `YTARCHIVE_VERSION`, so `build.rs` omits the commit.
 - Workflows default to `contents: read`; only `publish` jobs get `contents: write`.
-- `nightly.yml`: manual, Windows x64 and Linux x64. Pick targets in `build.yml`'s list, not a matrix `exclude` (an `include` brings excluded ones back).
+- `nightly.yml`: manual, Windows x64 and Linux x64. It deletes the old nightly before publishing, so a failed publish leaves none until the next run. Pick targets in `build.yml`'s list, not a matrix `exclude` (an `include` brings excluded ones back).
 - `ci.yml`: add new build or check files to its `paths`.
 - `audit.yml`: add new permissive licenses to `deny.toml`.
 
