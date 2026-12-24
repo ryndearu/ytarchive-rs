@@ -124,6 +124,11 @@ pub struct StreamProgress {
     /// out, so nothing may download again to show a fragment is stuck.
     pub capture_done: bool,
     pub max_seq: Option<u64>,
+    /// YouTube no longer serves the fragments before this one.
+    pub gone_before: u64,
+    /// Nothing else downloads, but YouTube still serves newer fragments, so
+    /// it's not an outage.
+    pub newer_served: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -139,6 +144,8 @@ pub struct FragThreadState {
     pub is_403: bool,
     /// 403s in a row from the current URL.
     pub forbidden: u32,
+    /// Requests in a row that got no answer from the current URL's server.
+    pub unanswered: u32,
     pub sleep: Duration,
     /// Failed attempts in a row where the server was unreachable, failing,
     /// or asked for fewer requests; each one doubles the wait.
@@ -167,6 +174,7 @@ impl FragThreadState {
             full_retries: 3,
             is_403: false,
             forbidden: 0,
+            unanswered: 0,
             sleep,
             backoff_step: 0,
             retry_after: None,
@@ -186,6 +194,7 @@ impl FragThreadState {
         self.full_retries = 3;
         self.is_403 = false;
         self.forbidden = 0;
+        self.unanswered = 0;
         self.backoff_step = 0;
         self.retry_after = None;
         self.downloaded_at_start = downloaded;

@@ -106,6 +106,30 @@ async fn stuck_fragments_do_not_keep_a_capture_from_finishing() {
     }
 }
 
+/// Nothing else downloads to show that these are dead: one thread, or
+/// every thread waiting for expired fragments.
+#[tokio::test]
+async fn dead_live_fragments_are_skipped_when_nothing_else_downloads() {
+    let expired: Vec<u64> = (50..=80).collect();
+    let cases = [
+        ("one", vec![50], 1, 2, vec![50]),
+        ("expired, unlimited tries", expired.clone(), 1, 0, (50..=85).collect()),
+        ("expired, 4 threads", expired, 4, 2, (50..=85).collect::<Vec<u64>>()),
+    ];
+    for (name, failing, threads, frag_max_tries, skipped) in cases {
+        let url = serve(200, failing).await;
+        let dir = temp_dir(&format!("dead-{threads}-{frag_max_tries}-{}", skipped.len()));
+        let session = session_for(Options { frag_max_tries, ..opts(threads, true) }, &url, true);
+        let (mut stream_params, _rx) = params(&dir, 200, DownloadState::default());
+        stream_params.start_sq = Some(40);
+        stream_params.capture_duration = Some(Duration::from_secs(100));
+        stream_params.retry_sleep = Duration::from_millis(1);
+        let out = timeout(Duration::from_secs(60), download_stream(session, stream_params)).await.expect(name).unwrap();
+        assert_eq!(out.skipped, skipped, "{name}");
+        assert_output(&dir.join("out.f140.ts"), (40..140).filter(|sequence| !skipped.contains(sequence)));
+    }
+}
+
 #[tokio::test]
 async fn fragments_waiting_in_memory_are_limited() {
     let newest = Arc::new(AtomicU64::new(0));
@@ -153,7 +177,7 @@ async fn a_response_that_is_not_media_is_retried() {
         let dir = temp_dir(&format!("not-media-{name}"));
         let out = download_quickly(session_for(opts(2, false), &fragment_url(addr), false), &dir, 6).await;
         assert_eq!(out.skipped, skipped, "{name}");
-        assert_output(&dir.join("out.f140.ts"), (0..6).filter(|sequence| !skipped.contains(sequence)));
+        assert_output(&dir.join("out.f140.ts"), (0..=6).filter(|sequence| !skipped.contains(sequence)));
     }
 }
 
@@ -199,7 +223,7 @@ async fn refreshed_url_is_retried_after_403_on_ended_stream() {
         let expired = Some(FragmentUrl::with_sq_param(&expired_url));
         let session = Session::for_test_with(options, expired, false, Some(extractor));
         let out = download_quickly(session, &dir, 5).await;
-        assert_complete(&out, &dir, 5);
+        assert_complete(&out, &dir, 6);
         assert_eq!(forbidden.load(Ordering::Relaxed), forbidden_count, "{query:?}, {frag_max_tries} tries");
     }
 }

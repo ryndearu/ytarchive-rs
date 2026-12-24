@@ -22,9 +22,7 @@ use crate::output::{
 use crate::prepare::{Prepared, merged_before};
 use crate::session::Session;
 use crate::types::{DEFAULT_POLL_SECS, DataType, DownloadState, Options, PerType, SavedDownload};
-use crate::util::{
-    off_thread, seconds_to_duration_and_time_str, sequence_ranges, sleep_wall_clock, write_file_with_mode,
-};
+use crate::util::{seconds_to_duration_and_time_str, sequence_ranges, sleep_wall_clock, write_file_with_mode};
 use crate::{log_debug, log_error, log_general, log_info, log_warn};
 
 /// Downloads finish one at a time: streams of a channel recorded at once can
@@ -55,6 +53,42 @@ impl Earlier {
 
     fn resuming(&self) -> bool {
         self.states.iter().any(|state| state.fragments > 0)
+    }
+}
+
+/// Gets the thumbnail into the temp dir. Returns it, and whether ffmpeg can
+/// embed it.
+async fn fetch_thumbnail(
+    opts: &Options,
+    http: &Http,
+    cancel: &CancellationToken,
+    prepared: &Prepared,
+    plan: &OutputPlan,
+    resuming: bool,
+) -> Option<(Moved, bool)> {
+    if !(opts.embed_thumbnail || opts.write_thumbnail) || prepared.thumbnail_url.is_empty() {
+        return None;
+    }
+    let temp = plan.temp(".jpg");
+    // Kept by a run that left fragments to retry.
+    let kept = resuming && fs::metadata(&temp).is_ok_and(|metadata| metadata.len() > 0);
+    let fetched = if kept {
+        log_debug!("Reusing the thumbnail kept in {}", plan.temp_dir.display());
+        Ok(())
+    } else {
+        http.download_image_cancellable(&prepared.thumbnail_url, &temp, opts.file_mode, cancel).await
+    };
+    let is_jpeg = match fetched {
+        Ok(()) => make_jpeg(&opts.ffmpeg_path, &temp, opts.file_mode, cancel).await,
+        Err(error) => Err(error),
+    };
+    match is_jpeg {
+        Ok(embeddable) => Some((Moved { temp, dest: plan.final_path(".jpg") }, embeddable)),
+        Err(Error::Cancelled) => None,
+        Err(error) => {
+            log_warn!("Failed to get the thumbnail: {error}");
+            None
+        }
     }
 }
 
@@ -223,37 +257,7 @@ pub(super) async fn download(
         state.temp_dir = plan.temp_dir.clone();
     }
 
-    // Thumbnail and description go to the temp dir first.
-    let mut thumbnail = None;
-    let mut embeddable = false;
-    if (opts.embed_thumbnail || opts.write_thumbnail) && !prepared.thumbnail_url.is_empty() {
-        let temp = plan.temp(".jpg");
-        // Kept by a run that left fragments to retry.
-        let kept = resuming && fs::metadata(&temp).is_ok_and(|metadata| metadata.len() > 0);
-        let fetched = if kept {
-            log_debug!("Reusing the thumbnail kept in {}", plan.temp_dir.display());
-            Ok(())
-        } else {
-            http.download_image_cancellable(&prepared.thumbnail_url, &temp, opts.file_mode, &cancel).await
-        };
-        let is_jpeg = match fetched {
-            Ok(()) => make_jpeg(&opts.ffmpeg_path, &temp, opts.file_mode, &cancel).await,
-            Err(error) => Err(error),
-        };
-        match is_jpeg {
-            Ok(is_jpeg) => {
-                embeddable = is_jpeg;
-                thumbnail = Some(Moved { temp, dest: plan.final_path(".jpg") });
-            }
-            Err(Error::Cancelled) => {
-                if !resuming && !prepared.kept_other_stream {
-                    off_thread(move || plan.remove_temp_dir(&prepared.video_id)).await;
-                }
-                return interrupt.cancel_code();
-            }
-            Err(error) => log_warn!("Failed to get the thumbnail: {error}"),
-        }
-    }
+    // The description and the thumbnail go to the temp dir first.
     let mut description = None;
     if opts.write_description
         && let Some(comment) = prepared.metadata.get("comment").filter(|text| !text.is_empty())
@@ -276,33 +280,12 @@ pub(super) async fn download(
     let audio_ts = streams.iter().find(|stream| stream.0 == DataType::Audio).map(|stream| moved_ts(stream.1));
     let video_ts = streams.iter().find(|stream| stream.0 == DataType::Video).map(|stream| moved_ts(stream.1));
 
-    // Computed after the thumbnail download so a failed download isn't
-    // referenced (Go built the command first).
-    let embed = thumbnail.as_ref().filter(|_| opts.embed_thumbnail && embeddable).map(|moved| moved.dest.as_path());
-    let main_input = MuxInput {
-        audio: audio_ts.as_ref().map(|moved| moved.dest.as_path()),
-        video: video_ts.as_ref().map(|moved| moved.dest.as_path()),
-        thumbnail: embed,
-        mkv: opts.mkv,
-        metadata: opts.add_metadata.then_some(&prepared.metadata),
-        out_dir: &plan.final_dir,
-        file_name: &plan.file_name,
-    };
-    let mux = ffmpeg_args(&main_input);
-    let audio_mux = (opts.separate_audio && audio_ts.is_some() && video_ts.is_some())
-        .then(|| ffmpeg_args(&MuxInput { video: None, ..main_input }));
-    let mux_file = Moved { temp: plan.temp(".ffmpeg.txt"), dest: plan.final_path(".ffmpeg.txt") };
-    let mux_text = mux_file_contents(&opts.ffmpeg_path, &mux, audio_mux.as_ref());
-    if let Err(error) = write_file_with_mode(&mux_file.temp, mux_text, opts.file_mode).await {
-        log_warn!("Failed to write initial mux file: {error}");
-    }
-
     // Direct googlevideo URLs: no watch page was read.
     let saved_is_bare = prepared.extractor.is_none() && !prepared.unavailable;
     let session = Session::new(
         opts.clone(),
-        http,
-        cancel,
+        http.clone(),
+        cancel.clone(),
         prepared.extractor.take(),
         &prepared.sel,
         prepared.live,
@@ -364,6 +347,32 @@ pub(super) async fn download(
     }
     drop(sender);
 
+    // Go got the thumbnail before the first fragment.
+    let mux_file = Moved { temp: plan.temp(".ffmpeg.txt"), dest: plan.final_path(".ffmpeg.txt") };
+    let preparing_mux = async {
+        let fetched = fetch_thumbnail(&opts, &http, &cancel, &prepared, &plan, resuming).await;
+        // Computed after the thumbnail download so a failed download isn't
+        // referenced (Go built the command first).
+        let embed = fetched.as_ref().filter(|(_, embeddable)| opts.embed_thumbnail && *embeddable);
+        let main_input = MuxInput {
+            audio: audio_ts.as_ref().map(|moved| moved.dest.as_path()),
+            video: video_ts.as_ref().map(|moved| moved.dest.as_path()),
+            thumbnail: embed.map(|(moved, _)| moved.dest.as_path()),
+            mkv: opts.mkv,
+            metadata: opts.add_metadata.then_some(&prepared.metadata),
+            out_dir: &plan.final_dir,
+            file_name: &plan.file_name,
+        };
+        let mux = ffmpeg_args(&main_input);
+        let audio_mux = (opts.separate_audio && audio_ts.is_some() && video_ts.is_some())
+            .then(|| ffmpeg_args(&MuxInput { video: None, ..main_input }));
+        let mux_text = mux_file_contents(&opts.ffmpeg_path, &mux, audio_mux.as_ref());
+        if let Err(error) = write_file_with_mode(&mux_file.temp, mux_text, opts.file_mode).await {
+            log_warn!("Failed to write initial mux file: {error}");
+        }
+        (fetched.map(|(moved, _)| moved), mux, audio_mux)
+    };
+
     let mut frags: PerType<Option<u64>> = PerType::default();
     let mut missing: PerType<u64> = PerType::default();
     let mut storage_failed = false;
@@ -371,43 +380,46 @@ pub(super) async fn download(
     let mut retry_until: Option<u64> = None;
     let mut pending_exports: Vec<PendingExport> = Vec::new();
     let mut state_files = Vec::new();
-    for (task, (data_type, itag)) in tasks.into_iter().zip(&streams) {
-        state_files.push(state_file(&opts, &prepared.video_id, *itag));
-        match task.await {
-            Ok(Ok(out)) => {
-                if !out.skipped.is_empty() {
-                    log_warn!(
-                        "{}: {} fragment(s) could not be downloaded and are missing (with their times since the stream started): {}",
-                        data_type.as_str(),
-                        out.skipped.len(),
-                        sequence_ranges(&out.skipped, prepared.target_duration)
-                    );
+    let downloading = async {
+        for (task, (data_type, itag)) in tasks.into_iter().zip(&streams) {
+            state_files.push(state_file(&opts, &prepared.video_id, *itag));
+            match task.await {
+                Ok(Ok(out)) => {
+                    if !out.skipped.is_empty() {
+                        log_warn!(
+                            "{}: {} fragment(s) could not be downloaded and are missing (with their times since the stream started): {}",
+                            data_type.as_str(),
+                            out.skipped.len(),
+                            sequence_ranges(&out.skipped, prepared.target_duration)
+                        );
+                    }
+                    *frags.get_mut(*data_type) = Some(out.state.fragments);
+                    *missing.get_mut(*data_type) = out.missing;
+                    if let Some(time) = out.retry_until {
+                        retry_until = Some(retry_until.map_or(time, |until| until.max(time)));
+                    }
+                    if let Some(export) = out.pending_export {
+                        pending_exports.push(export);
+                    }
                 }
-                *frags.get_mut(*data_type) = Some(out.state.fragments);
-                *missing.get_mut(*data_type) = out.missing;
-                if let Some(time) = out.retry_until {
-                    retry_until = Some(retry_until.map_or(time, |until| until.max(time)));
+                Ok(Err(error)) => {
+                    // Every error a download returns is about its storage. Only
+                    // `OpenStorage` means the stream stored nothing.
+                    storage_failed = true;
+                    stored_before_failing |= !matches!(error, Error::OpenStorage(_));
+                    log_error!("{} download failed: {error}", data_type.as_str());
+                    session.stop();
                 }
-                if let Some(export) = out.pending_export {
-                    pending_exports.push(export);
+                Err(error) => {
+                    session.stop();
+                    storage_failed = true;
+                    stored_before_failing = true;
+                    log_error!("{} download task panicked: {error}", data_type.as_str());
                 }
-            }
-            Ok(Err(error)) => {
-                // Every error a download returns is about its storage. Only
-                // `OpenStorage` means the stream stored nothing.
-                storage_failed = true;
-                stored_before_failing |= !matches!(error, Error::OpenStorage(_));
-                log_error!("{} download failed: {error}", data_type.as_str());
-                session.stop();
-            }
-            Err(error) => {
-                session.stop();
-                storage_failed = true;
-                stored_before_failing = true;
-                log_error!("{} download task panicked: {error}", data_type.as_str());
             }
         }
-    }
+    };
+    let ((), (thumbnail, mux, audio_mux)) = tokio::join!(downloading, preparing_mux);
     if let Err(error) = reporter.await {
         log_debug!("The progress reporter stopped unexpectedly: {error}");
     }

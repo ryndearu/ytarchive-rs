@@ -136,10 +136,7 @@ fn to_extraction_with_probes(raw: YtdlpRawInfo, max_probes: usize) -> (YtdlpExtr
 async fn finish_extraction(http: &Http, raw: YtdlpRawInfo, cancel: &CancellationToken) -> Result<YtdlpExtraction> {
     let (mut info, probe_urls) = to_extraction_with_probes(raw, PROBE_ATTEMPTS as usize);
     if !probe_urls.is_empty() {
-        let post_live = info.live_status == LiveStatus::PostLive;
-        info.last_sq = probe_x_head_seqnum_candidates(http, &probe_urls, cancel)
-            .await
-            .and_then(|head| seq_boundary(head, post_live));
+        info.last_sq = probe_x_head_seqnum_candidates(http, &probe_urls, cancel).await;
     }
     if !info.urls.is_empty() {
         log_debug!("Loaded {} adaptive format URLs from yt-dlp", info.urls.len());
@@ -229,12 +226,6 @@ async fn probe_x_head_seqnum_candidates(http: &Http, urls: &[String], cancel: &C
         }
     }
     None
-}
-
-/// Sequence boundary for downloading. Post-live, the last couple of fragments
-/// tend to return 503, so stop one short of the head.
-fn seq_boundary(head: u64, post_live: bool) -> Option<u64> {
-    if post_live { (head > 1).then(|| head - 1) } else { Some(head) }
 }
 
 // Go allowed 30 seconds. A run that also solves the JavaScript challenge on a

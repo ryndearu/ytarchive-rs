@@ -224,15 +224,14 @@ async fn downloads_ended_stream_in_order() {
         let (stream_params, mut receiver) = params(&dir, 20, DownloadState::default());
         let out = download_stream(session, stream_params).await.unwrap();
 
-        // Not live: stops before the head sequence, as Go does.
-        assert_output(&dir.join("out.f140.ts"), 0..20);
-        assert_eq!(out.state.fragments, 20);
-        assert_eq!(out.state.size, expected_file(0..20).len() as u64);
+        assert_output(&dir.join("out.f140.ts"), 0..=20);
+        assert_eq!(out.state.fragments, 21);
+        assert_eq!(out.state.size, expected_file(0..=20).len() as u64);
         assert!(out.skipped.is_empty());
 
-        assert_eq!(progress_counts(&mut receiver).len(), 20);
+        assert_eq!(progress_counts(&mut receiver).len(), 21);
         let saved = load_state(&dir.join("out.f140.state")).unwrap();
-        assert_eq!(saved.fragments, 20);
+        assert_eq!(saved.fragments, 21);
         let leftovers: Vec<_> = fs::read_dir(&dir)
             .unwrap()
             .filter_map(|entry| entry.ok())
@@ -244,14 +243,15 @@ async fn downloads_ended_stream_in_order() {
 
 #[tokio::test]
 async fn skips_permanently_failing_fragment() {
-    // A skipped first fragment still leaves `ftyp` at the start.
-    for failing in [3, 0] {
+    // A skipped first fragment still leaves `ftyp` at the start. The last two
+    // may not exist, so they aren't reported.
+    for (failing, skipped) in [(3, vec![3]), (0, vec![0]), (15, vec![])] {
         let url = serve(15, vec![failing]).await;
         let dir = temp_dir(&format!("skip-{failing}"));
         let (stream_params, _rx) = params(&dir, 15, DownloadState::default());
         let out = download_stream(session_for(opts(3, false), &url, false), stream_params).await.unwrap();
-        assert_eq!(out.skipped, [failing]);
-        assert_output(&dir.join("out.f140.ts"), (0..15).filter(|sequence| *sequence != failing));
+        assert_eq!(out.skipped, skipped, "{failing}");
+        assert_output(&dir.join("out.f140.ts"), (0..=15).filter(|sequence| *sequence != failing));
     }
 }
 

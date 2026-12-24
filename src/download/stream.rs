@@ -16,7 +16,7 @@ use crate::log::spawn_for_stream;
 use crate::session::Session;
 use crate::types::{ProgressInfo, StorageMode};
 use crate::util::lock;
-use crate::{log_debug, log_error, log_trace, log_warn};
+use crate::{log_debug, log_error, log_info, log_trace, log_warn};
 
 /// Fragments the workers may have finished before storage takes them.
 const CHANNEL_FLOOR: usize = 8;
@@ -162,6 +162,7 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
         retry: Vec::new(),
         delivered: cur,
         delivered_ahead: BTreeSet::new(),
+        gone_before: 0,
         wake: Arc::default(),
     }));
 
@@ -189,11 +190,18 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
     drop(sender);
 
     let mut skipped = Vec::new();
+    // Warned about together, not one by one.
+    let mut expired = HashSet::new();
     let mut store_err = None;
     while let Some(msg) = receiver.recv().await {
         let (seq, frag) = match msg {
             Msg::Done(fragment) => (fragment.seq, Some(fragment)),
             Msg::Missing(seq) => (seq, None),
+            Msg::Gone(lost) => {
+                log_warn!("{name}: YouTube no longer serves the next {} fragment(s), skipping them", lost.len());
+                expired.extend(lost);
+                continue;
+            }
             Msg::StorageError(seq, error) => {
                 log_error!("{name}: Error writing temp fragment {seq}: {error}");
                 store_err = Some(error);
@@ -251,8 +259,12 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
                     // stream has them all, as a --capture-duration end shows.
                     let max = lock(&dispatch).max_seq;
                     if !session.is_stopping() && (still_live(&session) || max.is_none_or(|newest| gap + 2 < newest)) {
-                        log_warn!("{name}: Fragment {gap} could not be downloaded and was skipped");
+                        if !expired.remove(&gap) {
+                            log_warn!("{name}: Fragment {gap} could not be downloaded and was skipped");
+                        }
                         skipped.push(gap);
+                    } else if !session.is_stopping() && max.is_some_and(|newest| gap <= newest) {
+                        log_info!("{name}: Fragment {gap}, at the end of the stream, isn't available");
                     }
                 }
             }

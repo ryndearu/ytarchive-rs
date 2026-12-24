@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
+use std::iter;
 use std::mem;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -44,6 +45,8 @@ pub(super) struct Dispatch {
     /// up on); `delivered_ahead` holds the later ones that did.
     pub delivered: u64,
     pub delivered_ahead: BTreeSet<u64>,
+    /// YouTube no longer serves the fragments before this one.
+    pub gone_before: u64,
     /// Wakes waiting workers when something `take` checks changes.
     pub wake: Arc<Notify>,
 }
@@ -82,7 +85,9 @@ impl Dispatch {
             return ended(self);
         }
         if let Some(max) = self.max_seq {
-            if !live && self.next >= max {
+            // Go left out this last one, and the one before it when the
+            // stream had ended before the download began.
+            if !live && self.next > max {
                 return ended(self);
             }
             if self.next > max + 1 && self.in_flight > 0 {
@@ -126,7 +131,19 @@ impl Dispatch {
             held: self.held() || none_left,
             capture_done: none_left,
             max_seq: self.max_seq,
+            gone_before: self.gone_before,
+            newer_served: false,
         }
+    }
+
+    /// Continues at `sequence`, before which YouTube serves nothing any
+    /// more. Returns the fragments this leaves out.
+    fn skip_gone(&mut self, sequence: u64) -> Vec<u64> {
+        self.gone_before = self.gone_before.max(sequence);
+        let until = sequence.min(self.end_seq.unwrap_or(u64::MAX));
+        let lost = (self.next..until).filter(|gone| !self.skip.remove(gone)).collect();
+        self.next = self.next.max(until);
+        lost
     }
 
     /// A head reported since `seq` was handed out may already show that
@@ -181,6 +198,8 @@ pub(super) enum Msg {
     Done(Fragment),
     /// Given up on; the sink skips it instead of stalling forever.
     Missing(u64),
+    /// These expired; each one's `Missing` follows.
+    Gone(Vec<u64>),
     /// Writing a temp fragment file failed (e.g. disk full).
     StorageError(u64, Error),
 }
@@ -272,10 +291,20 @@ pub(super) async fn worker(
         let (downloaded, head, end_at) = match &outcome {
             FragOutcome::Downloaded(fragment) => (true, fragment.x_head_seqnum, None),
             FragOutcome::EndOfStream => (false, None, Some(seq)),
-            FragOutcome::Missing | FragOutcome::Stopped | FragOutcome::StorageError(..) => (false, None, None),
+            FragOutcome::Missing | FragOutcome::Gone(_) | FragOutcome::Stopped | FragOutcome::StorageError(..) => {
+                (false, None, None)
+            }
         };
+        let mut lost = Vec::new();
         {
             let mut dispatch = lock(&dispatch);
+            if let FragOutcome::Gone(sequence) = outcome {
+                lost.push(seq);
+                lost.extend(dispatch.skip_gone(sequence));
+                if frag_prefix.is_some() {
+                    lost.iter().for_each(|gone| dispatch.deliver(*gone));
+                }
+            }
             if let Some(stop) = end_at {
                 dispatch.stop_from(stop);
             }
@@ -291,6 +320,15 @@ pub(super) async fn worker(
             FragOutcome::Downloaded(fragment) => Msg::Done(fragment),
             FragOutcome::EndOfStream => continue,
             FragOutcome::Missing => Msg::Missing(seq),
+            FragOutcome::Gone(_) => {
+                let messages = iter::once(Msg::Gone(lost.clone())).chain(lost.into_iter().map(Msg::Missing));
+                for message in messages {
+                    if sender.send(message).await.is_err() {
+                        break;
+                    }
+                }
+                continue;
+            }
             FragOutcome::Stopped => break,
             FragOutcome::StorageError(error) => Msg::StorageError(seq, error),
         };
@@ -329,6 +367,7 @@ mod tests {
             retry: Vec::new(),
             delivered: next,
             delivered_ahead: BTreeSet::new(),
+            gone_before: 0,
             wake: Arc::default(),
         }
     }
@@ -362,7 +401,7 @@ mod tests {
     /// flight, then finish.
     #[test]
     fn ended_waits_for_fragments_in_flight() {
-        let cases = [("stop", 101, Some(101), None), ("head", 101, None, None), ("capture end", 200, None, Some(101))];
+        let cases = [("stop", 101, Some(101), None), ("head", 100, None, None), ("capture end", 200, None, Some(101))];
         for (name, max_seq, stop_from, end_seq) in cases {
             let mut dispatch = dispatch(101, max_seq);
             dispatch.stop_from = stop_from;

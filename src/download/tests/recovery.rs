@@ -28,9 +28,9 @@ async fn recovers_fragments_after_the_stream_goes_private() {
         let out = download_quickly(session, &dir, 12).await;
         assert!(out.skipped.is_empty(), "tries {frag_max_tries}: {:?}", out.skipped);
         assert_eq!(out.retry_until, None, "tries {frag_max_tries}");
-        assert_eq!(out.state.fragments, 12, "tries {frag_max_tries}");
+        assert_eq!(out.state.fragments, 13, "tries {frag_max_tries}");
         out.pending_export.unwrap().export().await.unwrap();
-        assert_output(&dir.join("out.f140.ts"), 0..12);
+        assert_output(&dir.join("out.f140.ts"), 0..=12);
     }
 }
 
@@ -72,8 +72,8 @@ async fn recovery_gives_up_and_a_later_run_retries() {
     stream_params.last_sq = None;
     let out = download_stream(session, stream_params).await.unwrap();
     assert!(out.skipped.is_empty(), "{:?}", out.skipped);
-    // 0..=4 were stored; 5..=11 are fetched again, nothing else.
-    assert_eq!(progress_counts(&mut receiver), [5, 1, 1, 1, 1, 1, 1, 1]);
+    // 0..=4 were stored; 5..=12 are fetched again, nothing else.
+    assert_eq!(progress_counts(&mut receiver), [5, 1, 1, 1, 1, 1, 1, 1, 1]);
     out.pending_export.unwrap().export().await.unwrap();
-    assert_output(&dir.join("out.f140.ts"), 0..12);
+    assert_output(&dir.join("out.f140.ts"), 0..=12);
 }

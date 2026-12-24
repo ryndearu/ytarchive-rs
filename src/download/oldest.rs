@@ -18,7 +18,7 @@ const NEAR_HEAD: u64 = 30;
 const MARGIN: u64 = 5;
 /// YouTube took 13 seconds to answer 500 for one that had just expired.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
-const RETRY_DELAY: Duration = Duration::from_secs(1);
+const RETRY_DELAY: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 1000 });
 
 /// `None` if it can't tell, so the download goes on as usual.
 async fn is_served(session: &Session, url: &FragmentUrl, seq: u64) -> Option<bool> {
@@ -48,6 +48,19 @@ async fn is_served(session: &Session, url: &FragmentUrl, seq: u64) -> Option<boo
     Some(false)
 }
 
+/// The first fragment served after `gone`, up to `served`.
+async fn first_served(session: &Session, url: &FragmentUrl, mut gone: u64, mut served: u64) -> Option<u64> {
+    while served - gone > 1 {
+        let middle = gone + (served - gone) / 2;
+        if is_served(session, url, middle).await? {
+            served = middle;
+        } else {
+            gone = middle;
+        }
+    }
+    Some(served)
+}
+
 /// Where to start instead of `first`; `None` if `first` is still served.
 pub async fn oldest_served(session: &Session, first: u64, last: u64) -> Option<u64> {
     if session.is_unavailable() || first.saturating_add(NEAR_HEAD) >= last {
@@ -62,14 +75,36 @@ pub async fn oldest_served(session: &Session, first: u64, last: u64) -> Option<u
     if !is_served(session, &url, newest).await? {
         return None;
     }
-    let (mut gone, mut served) = (first, newest);
-    while served - gone > 1 {
-        let middle = gone + (served - gone) / 2;
-        if is_served(session, &url, middle).await? {
-            served = middle;
-        } else {
-            gone = middle;
-        }
-    }
+    let served = first_served(session, &url, first, newest).await?;
     Some(served.saturating_add(MARGIN).min(newest))
+}
+
+/// What YouTube serves after a live fragment whose tries ran out.
+pub(super) enum After {
+    /// Nothing, as in an outage, or it can't tell.
+    Unknown,
+    /// The next fragment: only this one fails.
+    Next,
+    /// Nothing before this one.
+    From(u64),
+}
+
+pub(super) async fn served_after(session: &Session, url: &FragmentUrl, seq: u64, head: u64) -> After {
+    let newest = head.saturating_sub(2);
+    if newest <= seq || is_served(session, url, newest).await != Some(true) {
+        return After::Unknown;
+    }
+    let next = seq + 1;
+    if next == newest {
+        return After::Next;
+    }
+    let first = match is_served(session, url, next).await {
+        Some(true) => return After::Next,
+        Some(false) => first_served(session, url, next, newest).await,
+        None => None,
+    };
+    let Some(first) = first else { return After::Unknown };
+    // A few in a row that fail aren't the edge of what YouTube keeps.
+    let margin = if first - seq > MARGIN { MARGIN } else { 0 };
+    After::From((first + margin).min(newest))
 }

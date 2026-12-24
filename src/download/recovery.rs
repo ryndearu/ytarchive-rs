@@ -43,10 +43,12 @@ pub struct Span {
 }
 
 impl Span {
-    /// Not stored yet. The head itself is excluded, as the downloader never
-    /// fetches it once a stream has ended (same as Go).
+    /// Not stored yet, with the head itself: like the two before it, it's
+    /// tried but not required.
     fn unstored(&self, stored: &HashSet<u64>) -> Vec<u64> {
-        (self.start..self.limit()).filter(|sequence| !stored.contains(sequence)).collect()
+        let after_head = self.head.saturating_add(1);
+        let end = self.end.map_or(after_head, |end| end.min(after_head));
+        (self.start..end).filter(|sequence| !stored.contains(sequence)).collect()
     }
 
     fn limit(&self) -> u64 {
