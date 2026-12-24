@@ -170,6 +170,17 @@ pub fn try_select(
     None
 }
 
+/// What to record when the stream offers none of `selected`: the quality
+/// nearest to the first one with a height, lower ones first, or `best`.
+fn nearest_quality(urls: &UrlMap, selected: &[String]) -> &'static str {
+    let wanted = selected.iter().find_map(|quality| height(quality.strip_prefix("max").unwrap_or(quality)));
+    let Some(wanted) = wanted else { return DEFAULT_QUALITY };
+    let qualities = available_qualities(urls);
+    let lower = qualities.iter().rev().find(|label| height(label).is_some_and(|height| height <= wanted));
+    let higher = || qualities.iter().find(|label| height(label).is_some());
+    lower.or_else(higher).copied().unwrap_or(DEFAULT_QUALITY)
+}
+
 /// Selection when the video itag is already fixed (googlevideo URL input or
 /// `--no-video`). `video_itag == None` means audio only.
 pub fn select_fixed(urls: &UrlMap, video_itag: Option<u32>, video_only: bool) -> FormatSelection {
@@ -228,8 +239,8 @@ pub async fn prompt_quality(qualities: &[&str], waiting: bool) -> Option<Vec<Str
 }
 
 /// Picks formats from `selected`, prompting for a quality when nothing was
-/// given. If none of the given qualities are available, `best` is used
-/// without asking. The codec is never asked for: `codecs` (from the CLI) or
+/// given. If none of the given qualities are available, the nearest one is
+/// used without asking. The codec is never asked for: `codecs` (from the CLI) or
 /// the default order is used.
 pub async fn select_interactive(
     urls: &UrlMap,
@@ -256,12 +267,11 @@ pub async fn select_interactive(
     let sel = match try_select(urls, &selected, codecs, video_only) {
         Some(sel) => sel,
         // Go asked again here, which stalls a download chosen ahead of time
-        // with nobody watching; fall back to the default instead.
+        // with nobody watching.
         None => {
-            log_general!(
-                "The qualities you selected ended up unavailable for this stream; using {DEFAULT_QUALITY} instead"
-            );
-            try_select(urls, &[DEFAULT_QUALITY.into()], codecs, video_only)
+            let nearest = nearest_quality(urls, &selected);
+            log_general!("The qualities you selected ended up unavailable for this stream; using {nearest} instead");
+            try_select(urls, &[nearest.into()], codecs, video_only)
                 .ok_or_else(|| Error::NoUrls("this stream".into()))?
         }
     };
@@ -327,6 +337,12 @@ mod tests {
                 .map(|selection| (selection.label, selection.codec));
             assert_eq!(got, expected.map(|(label, codec)| (label.to_string(), codec)), "{case}");
         }
+
+        let itags = urls(&[140, 160, 136, 401]);
+        for (wanted, expected) in [(&["720p60"][..], "720p"), (&["1440p", "480p"], "720p"), (&["max480p"], "144p")] {
+            assert_eq!(nearest_quality(&itags, &sel(wanted)), expected, "{wanted:?}");
+        }
+        assert_eq!(nearest_quality(&urls(&[140, 136, 401]), &sel(&["max480p"])), "720p");
     }
 
     #[test]

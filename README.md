@@ -192,7 +192,7 @@ With `--video-url`/`--audio-url` ytarchive gets no stream info, so it assumes 5-
 
 ### Quality and codec
 
-`QUALITY` is a `/`-separated list, most wanted first: `audio_only`, `144p`, `240p`, `360p`, `480p`, `720p`, `720p60`, `1080p`, `1080p60`, `1440p`, `1440p60`, `2160p`, `2160p60`, `best`. The first one the stream offers wins. `1080p` also matches 1080p60 if that's the only 1080p. `max1080p` (or another height, like `max720p`) is the best quality up to that height. If it offers none, `best` is used without asking (e.g. when the quality was picked while waiting for a scheduled stream).
+`QUALITY` is a `/`-separated list, most wanted first: `audio_only`, `144p`, `240p`, `360p`, `480p`, `720p`, `720p60`, `1080p`, `1080p60`, `1440p`, `1440p60`, `2160p`, `2160p60`, `best`. The first one the stream offers wins. `1080p` also matches 1080p60 if that's the only 1080p. `max1080p` (or another height, like `max720p`) is the best quality up to that height. If the stream offers none of them, the nearest one to the first is used without asking: the same height at another frame rate, else the next lower, else the next higher one.
 
 `--codec` is a `/`-separated list of `av1` (or `av01`), `vp9` (`vp09`), `h264` (`h.264`, `avc`, `avc1`), or `best` (`any`, = `av1/vp9/h264`). Codecs are tried in the order listed, so `vp9/best` tries VP9 first, then AV1 and H.264. Unlisted codecs are a fallback when none of the listed ones are offered. Without the option, `best` is used and the codec is never asked for.
 
