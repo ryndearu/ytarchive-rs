@@ -183,9 +183,6 @@ pub struct Cli {
     /// Also save the audio as a separate file.
     #[arg(long, help_heading = POST)]
     pub separate_audio: bool,
-    /// Write the ffmpeg mux command to a file instead of muxing.
-    #[arg(long, help_heading = POST)]
-    pub write_mux_file: bool,
     /// ffmpeg executable to use.
     #[arg(long, value_name = "PATH", default_value = "ffmpeg", help_heading = POST)]
     pub ffmpeg_path: String,

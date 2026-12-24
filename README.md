@@ -151,7 +151,6 @@ Flag names match Go ytarchive, and Go-style single-dash long flags (`-threads 4`
         --metadata <KEY=VALUE>  Override metadata written by --add-metadata, KEY=VALUE (VALUE is a format template; empty omits the key)
         --mkv                   Mux into mkv instead of mp4 (ignored for audio only) [default: mp4]
         --separate-audio        Also save the audio as a separate file
-        --write-mux-file        Write the ffmpeg mux command to a file instead of muxing
         --ffmpeg-path <PATH>    ffmpeg executable to use [default: ffmpeg]
 
 ### Interrupt (Ctrl-C) Options:
@@ -227,8 +226,6 @@ ytarchive --monitor-channel -r 120 -o '%(channel)s/%(upload_date)s %(title)s' ht
 
 On Windows, use double quotes instead of single quotes around templates, e.g. `-o "%(channel)s/%(title)s"`. In cmd (not PowerShell), write `%` as `%%` inside batch files.
 
-The command in `.ffmpeg.txt` (`--write-mux-file`) works in cmd and PowerShell. Use cmd if a name or metadata in it has `$`, a backtick, or `"`, or if ffmpeg's path is in quotes.
-
 ### File names
 
 - `--windows-filenames` (default on Windows) replaces characters Windows forbids (`<>:"/\|?*`, control characters), renames reserved names (`CON`, `NUL`, …) in folders too, and shortens titles so every file stays within the 260-character path limit. Use it on Linux/macOS for files headed to Windows.
@@ -239,6 +236,7 @@ The command in `.ffmpeg.txt` (`--write-mux-file`) works in cmd and PowerShell. U
 - Data that can't be continued is kept as `{name}.f{itag}.ts.old` (or `.sqlite.old` with `--sqlite`) in the temporary folder. Delete it yourself when done.
 - If data can't be stored (full disk, failed `--sqlite` export), ytarchive exits 1 without merging and keeps everything. Run the same command again to continue.
 - If the muxed file is much smaller than what was downloaded, ffmpeg stopped early: ytarchive exits 1 and keeps the `.ts` files.
+- If ffmpeg fails or is missing, the `.ts` files stay in the output folder too. To mux them yourself: `ffmpeg -i NAME.f140.ts -i NAME.f299.ts -c copy NAME.mp4` (the number after `f` differs by format).
 - Nothing is overwritten: if a file of a recording already exists, all its files are named `{name}-1`, then `{name}-2`, and so on.
 
 ### Output template keys

@@ -156,7 +156,6 @@ pub struct Options {
     pub write_description: bool,
     pub write_thumbnail: bool,
     pub embed_thumbnail: bool,
-    pub write_mux_file: bool,
     pub keep_ts_files: bool,
     pub separate_audio: bool,
     pub ffmpeg_path: String,

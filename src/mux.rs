@@ -1,4 +1,3 @@
-use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
@@ -101,86 +100,6 @@ pub fn ffmpeg_args(mux_input: &MuxInput<'_>) -> MuxCommand {
     MuxCommand { args, output }
 }
 
-/// Replaces `\r\n`, `\r`, and `\n` with spaces so embedded newlines (e.g. in
-/// `COMMENT` metadata) stay on one line in `.ffmpeg.txt`.
-fn flatten_newlines(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut prev_cr = false;
-    for character in text.chars() {
-        if character == '\n' && prev_cr {
-            prev_cr = false;
-            continue;
-        }
-        prev_cr = character == '\r';
-        out.push(if matches!(character, '\r' | '\n') { ' ' } else { character });
-    }
-    out
-}
-
-/// POSIX shell quoting, for the human-readable `.ffmpeg.txt` command on
-/// Linux/macOS.
-pub fn posix_quote(arg: &str) -> String {
-    let flat = flatten_newlines(arg);
-    let safe = !flat.is_empty()
-        && flat.chars().all(|character| character.is_ascii_alphanumeric() || "-_./=:,+@%".contains(character));
-    if safe { flat } else { format!("'{}'", flat.replace('\'', r"'\''")) }
-}
-
-/// Windows command-line quoting (the rules ffmpeg's argument parser uses),
-/// so the `.ffmpeg.txt` command can be pasted into cmd or PowerShell. No
-/// quoting of `$`, a backtick, or `"` works in both; these are right for cmd.
-pub fn windows_quote(arg: &str) -> String {
-    let flat = flatten_newlines(arg);
-    // PowerShell also splits words at `(`, `;`, `'`, `,` and more.
-    let safe = !flat.is_empty()
-        && flat.chars().all(|character| character.is_ascii_alphanumeric() || r"-_./\=:+".contains(character));
-    if safe {
-        return flat;
-    }
-    let mut out = String::from("\"");
-    let mut backslashes = 0;
-    for character in flat.chars() {
-        match character {
-            '\\' => backslashes += 1,
-            '"' => {
-                out.push_str(&"\\".repeat(backslashes * 2 + 1));
-                out.push('"');
-                backslashes = 0;
-            }
-            _ => {
-                out.push_str(&"\\".repeat(backslashes));
-                out.push(character);
-                backslashes = 0;
-            }
-        }
-    }
-    out.push_str(&"\\".repeat(backslashes * 2));
-    out.push('"');
-    out
-}
-
-/// For reading only: a non-UTF-8 argument is shown lossily.
-pub fn command_line(program: &str, args: &[OsString]) -> String {
-    let quote = if cfg!(windows) { windows_quote } else { posix_quote };
-    let args = args.iter().map(|arg| arg.to_string_lossy());
-    std::iter::once(program.into()).chain(args).map(|arg| quote(&arg)).collect::<Vec<_>>().join(" ")
-}
-
-/// Contents of `.ffmpeg.txt`: the main mux command, plus the separate audio
-/// command on a second line when `--separate-audio` is active.
-pub fn mux_file_contents(program: &str, mux: &MuxCommand, audio_mux: Option<&MuxCommand>) -> String {
-    // A shell finds a bare name only on PATH, not next to ytarchive.
-    let exe_dir = env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
-    let beside_exe = resolve_program(program)
-        .filter(|path| Path::new(program).components().count() == 1 && path.parent() == exe_dir.as_deref());
-    let resolved = beside_exe.map(|path| path.to_string_lossy().into_owned());
-    let program = resolved.as_deref().unwrap_or(program);
-    match audio_mux {
-        Some(audio) => format!("{}\n{}", command_line(program, &mux.args), command_line(program, &audio.args)),
-        None => command_line(program, &mux.args),
-    }
-}
-
 /// Whether `program` can be run: a path that exists, a file next to the
 /// ytarchive executable, or a name on PATH.
 pub fn program_exists(program: &str) -> bool {
@@ -211,7 +130,7 @@ pub async fn execute(program: &str, args: &[OsString], cancel: &CancellationToke
     if cancel.is_cancelled() {
         return MuxExit::Cancelled;
     }
-    log_debug!("Executing command: {}", command_line(program, args));
+    log_debug!("Executing command: {program} {args:?}");
     let executable = resolve_program(program).unwrap_or_else(|| PathBuf::from(program));
     let quiet = log::level() <= LogLevel::Quiet;
     let stdout = if quiet { Stdio::null() } else { Stdio::inherit() };

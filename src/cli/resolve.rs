@@ -172,7 +172,6 @@ impl Cli {
             write_description: self.write_description,
             write_thumbnail: self.write_thumbnail,
             embed_thumbnail: self.thumbnail,
-            write_mux_file: self.write_mux_file,
             keep_ts_files: self.keep_ts_files,
             separate_audio: self.separate_audio,
             ffmpeg_path: self.ffmpeg_path,

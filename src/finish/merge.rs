@@ -122,7 +122,7 @@ impl Finish<'_> {
             log_debug!("Could not keep the thumbnail for a retry: {error}");
         }
 
-        let mut to_delete = vec![self.mux_file.dest.clone()];
+        let mut to_delete = Vec::new();
         if !options.keep_ts_files {
             to_delete.extend(self.audio_ts.iter().chain(&self.video_ts).map(|moved| moved.dest.clone()));
         }
@@ -130,20 +130,10 @@ impl Finish<'_> {
             to_delete.extend(self.thumbnail.iter().map(|moved| moved.dest.clone()));
         }
 
-        if options.write_mux_file {
-            if moves_ok {
-                self.mark_merged().await;
-            }
-            self.cleanup_or_keep(moves_ok).await;
-            return if moves_ok { self.fresh_interrupt().map_or(0, Interrupt::cancel_code) } else { 1 };
-        }
         // Also one that stopped a move to another drive.
         if let Some(interrupt) = self.fresh_interrupt() {
             if moves_ok {
-                log_warn!(
-                    "Interrupted before muxing. The ffmpeg command was written to {}",
-                    self.mux_file.dest.display()
-                );
+                log_warn!("Interrupted before muxing. The .ts files were kept in {}", self.plan.final_dir.display());
             } else {
                 log_warn!("Interrupted while moving files to {}.", self.plan.final_dir.display());
             }
@@ -178,10 +168,7 @@ impl Finish<'_> {
         let (exit, part) = self.mux_to_part(mux, &mux_cancel).await;
         let mut code = match exit {
             MuxExit::Cancelled => {
-                log_warn!(
-                    "Muxing interrupted; keeping .ts files. The ffmpeg command was written to {}",
-                    self.mux_file.dest.display()
-                );
+                log_warn!("Muxing interrupted. The .ts files were kept in {}", self.plan.final_dir.display());
                 self.cleanup_or_keep(moves_ok).await;
                 return cancel_code();
             }
@@ -211,11 +198,7 @@ impl Finish<'_> {
             let (exit, part) = self.mux_to_part(audio_mux, &mux_cancel).await;
             audio_code = match exit {
                 MuxExit::Cancelled => {
-                    log_warn!(
-                        "Muxing interrupted; keeping .ts files. The ffmpeg command was written to {}",
-                        self.mux_file.dest.display()
-                    );
-                    self.write_mux_file(&self.mux_file.dest, (code != 0).then_some(mux), Some(audio_mux)).await;
+                    log_warn!("Muxing interrupted. The .ts files were kept in {}", self.plan.final_dir.display());
                     self.cleanup_or_keep(moves_ok).await;
                     return cancel_code();
                 }
@@ -235,14 +218,10 @@ impl Finish<'_> {
             }
         }
         if code != 0 || audio_code != 0 {
-            log_error!("The .ts files will not be deleted in case the final file is broken.");
-            // Only the commands still to run, so rerunning one doesn't
-            // fail on a file that was created.
-            let failed_audio = audio_mux.filter(|_| audio_code != 0 || code == -1);
-            if audio_mux.is_some() && (code == 0 || audio_code == 0) {
-                self.write_mux_file(&self.mux_file.dest, (code != 0).then_some(mux), failed_audio).await;
-            }
-            log_error!("The ffmpeg command(s) were written to {}", self.mux_file.dest.display());
+            log_error!(
+                "The .ts files were kept in {} in case the final file is broken.",
+                self.plan.final_dir.display()
+            );
         }
 
         self.cleanup_or_keep(moves_ok).await;
@@ -295,9 +274,6 @@ impl Finish<'_> {
         };
         let Some(number) = number else { return false };
         let exists = |path: &Path| self.plan.numbered(path, number).exists();
-        if self.opts.write_mux_file {
-            return exists(&self.mux_file.dest);
-        }
         exists(&self.mux.output) && self.audio_mux.as_ref().is_none_or(|audio_mux| exists(&audio_mux.output))
     }
 

@@ -14,7 +14,7 @@ use crate::http::Http;
 use crate::interrupt::Interrupt;
 use crate::live_from::{seekable_start_sq, start_delay};
 use crate::log::{finish_inline, report_progress, run_blocking, spawn_for_stream};
-use crate::mux::{MuxInput, ffmpeg_args, make_jpeg, mux_file_contents};
+use crate::mux::{MuxInput, ffmpeg_args, make_jpeg};
 use crate::output::{
     OutputPlan, StateLock, ensure_dir, fallback_dir, final_location, load_states, lock_states, state_file, temp_dir,
 };
@@ -374,7 +374,6 @@ pub(super) async fn download(
     drop(sender);
 
     // Go got the thumbnail before the first fragment.
-    let mux_file = Moved { temp: plan.temp(".ffmpeg.txt"), dest: plan.final_path(".ffmpeg.txt") };
     let preparing_mux = async {
         let fetched = fetch_thumbnail(&opts, &http, &cancel, &prepared, &plan, resuming).await;
         // Computed after the thumbnail download so a failed download isn't
@@ -392,10 +391,6 @@ pub(super) async fn download(
         let mux = ffmpeg_args(&main_input);
         let audio_mux = (opts.separate_audio && audio_ts.is_some() && video_ts.is_some())
             .then(|| ffmpeg_args(&MuxInput { video: None, ..main_input }));
-        let mux_text = mux_file_contents(&opts.ffmpeg_path, &mux, audio_mux.as_ref());
-        if let Err(error) = write_file_with_mode(&mux_file.temp, mux_text, opts.file_mode).await {
-            log_warn!("Failed to write initial mux file: {error}");
-        }
         (fetched.map(|(moved, _)| moved), mux, audio_mux)
     };
 
@@ -465,7 +460,6 @@ pub(super) async fn download(
         video_ts,
         thumbnail,
         description,
-        mux_file,
         mux,
         audio_mux,
         state_files,

@@ -11,10 +11,10 @@ use crate::download::{PendingExport, local_time};
 use crate::input_url::watch_url;
 use crate::interrupt::Interrupt;
 use crate::log::{spawn_blocking, stream_label};
-use crate::mux::{self, MuxCommand, MuxExit, mux_file_contents};
+use crate::mux::{self, MuxCommand, MuxExit};
 use crate::output::{OutputPlan, remove_stream_files};
 use crate::types::{Action, Options, PerType};
-use crate::util::{move_together, off_thread, try_delete_all, write_file_with_mode};
+use crate::util::{move_together, off_thread, try_delete_all};
 use crate::{log_error, log_warn};
 
 #[derive(Debug, Clone)]
@@ -31,7 +31,6 @@ pub struct Finish<'a> {
     pub video_ts: Option<Moved>,
     pub thumbnail: Option<Moved>,
     pub description: Option<Moved>,
-    pub mux_file: Moved,
     pub mux: MuxCommand,
     pub audio_mux: Option<MuxCommand>,
     pub state_files: Vec<PathBuf>,
@@ -128,7 +127,7 @@ impl Finish<'_> {
     async fn choose_name(&mut self) {
         let plan = self.plan;
         let moved = [&self.audio_ts, &self.video_ts, &self.thumbnail, &self.description].into_iter().flatten();
-        let moved: Vec<Moved> = moved.chain([&self.mux_file]).cloned().collect();
+        let moved: Vec<Moved> = moved.cloned().collect();
         let outputs: Vec<PathBuf> =
             iter::once(&self.mux).chain(&self.audio_mux).map(|mux| mux.output.clone()).collect();
         let checked_plan = plan.clone();
@@ -153,7 +152,7 @@ impl Finish<'_> {
 
         let mut commands: Vec<&mut MuxCommand> = iter::once(&mut self.mux).chain(&mut self.audio_mux).collect();
         let files = [&mut self.audio_ts, &mut self.video_ts, &mut self.thumbnail, &mut self.description];
-        for file in files.into_iter().flatten().chain([&mut self.mux_file]) {
+        for file in files.into_iter().flatten() {
             let dest = plan.numbered(&file.dest, number);
             for command in &mut commands {
                 command.rename(&file.dest, &dest);
@@ -164,18 +163,6 @@ impl Finish<'_> {
             let output = command.output.clone();
             command.rename(&output, &plan.numbered(&output, number));
         }
-        self.write_mux_file(&self.mux_file.temp, Some(&self.mux), self.audio_mux.as_ref()).await;
-    }
-
-    async fn write_mux_file(&self, path: &Path, mux: Option<&MuxCommand>, audio_mux: Option<&MuxCommand>) {
-        let Some(first) = mux.or(audio_mux) else {
-            return;
-        };
-        let rest = audio_mux.filter(|_| mux.is_some());
-        let command = mux_file_contents(&self.opts.ffmpeg_path, first, rest);
-        if let Err(error) = write_file_with_mode(path, command, self.opts.file_mode).await {
-            log_warn!("Failed to update the mux file: {error}");
-        }
     }
 
     /// Moves everything to the final folder. False if a move failed, which
@@ -184,8 +171,7 @@ impl Finish<'_> {
     async fn move_all(&mut self, exported: &[PathBuf]) -> bool {
         self.choose_name().await;
         let files = [&self.audio_ts, &self.video_ts, &self.thumbnail, &self.description].into_iter().flatten();
-        let files: Vec<(PathBuf, PathBuf)> =
-            files.chain([&self.mux_file]).map(|file| (file.temp.clone(), file.dest.clone())).collect();
+        let files: Vec<(PathBuf, PathBuf)> = files.map(|file| (file.temp.clone(), file.dest.clone())).collect();
         let ok = self.move_files(files).await;
         if !ok {
             // The databases stay for the resume, which exports again.
@@ -251,12 +237,8 @@ impl Finish<'_> {
         let keep_other_streams = self.keep_other_streams;
         // The thumbnail stays for the other stream's retry.
         let thumbnail = self.thumbnail.as_ref().filter(|_| !keep_other_streams);
-        let extra: Vec<PathBuf> = thumbnail
-            .into_iter()
-            .chain(&self.description)
-            .chain([&self.mux_file])
-            .map(|moved| moved.temp.clone())
-            .collect();
+        let extra: Vec<PathBuf> =
+            thumbnail.into_iter().chain(&self.description).map(|moved| moved.temp.clone()).collect();
         off_thread(move || {
             if plan.owns_temp_dir(&video_id) {
                 if keep_other_streams {

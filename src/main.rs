@@ -111,7 +111,7 @@ async fn main() -> ExitCode {
     }
     // Only a warning: a live stream can't wait, and ffmpeg may be there by
     // the time it's needed.
-    if !options.write_mux_file && !mux::program_exists(&options.ffmpeg_path) {
+    if !mux::program_exists(&options.ffmpeg_path) {
         log_warn!(
             "{} not found, so the recording would be left as unmuxed .ts files. Install ffmpeg before it ends, or stop and give its location with --ffmpeg-path",
             options.ffmpeg_path

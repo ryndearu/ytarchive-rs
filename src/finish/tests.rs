@@ -20,6 +20,18 @@ fn downloaded(name: &str) -> (TestDir, OutputPlan, PathBuf) {
     (dir, plan, state_file)
 }
 
+/// An `--ffmpeg-path` that exits with 0 whatever the arguments, and writes
+/// nothing.
+fn idle_ffmpeg(dir: &Path) -> String {
+    if cfg!(windows) {
+        let script = dir.join("ffmpeg.cmd");
+        fs::write(&script, "@exit /b 0").unwrap();
+        script.to_str().unwrap().to_string()
+    } else {
+        "true".into()
+    }
+}
+
 fn finish_of<'a>(opts: &'a Options, plan: &'a OutputPlan, state_file: &Path) -> Finish<'a> {
     let moved = |suffix: &str| Moved { temp: plan.temp(suffix), dest: plan.final_path(suffix) };
     let audio = plan.final_path(".f140.ts");
@@ -32,7 +44,6 @@ fn finish_of<'a>(opts: &'a Options, plan: &'a OutputPlan, state_file: &Path) -> 
         video_ts: Some(moved(".f299.ts")),
         thumbnail: Some(moved(".jpg")),
         description: None,
-        mux_file: moved(".ffmpeg.txt"),
         mux: mux::ffmpeg_args(&MuxInput {
             audio: Some(&audio),
             video: None,
@@ -108,14 +119,19 @@ async fn storage_error_keeps_what_can_be_resumed() {
 #[tokio::test]
 async fn cleanup_in_final_dir_deletes_only_our_files() {
     for merged in [true, false] {
-        let (_dir, mut plan, state_file) = downloaded(&format!("final-dir-{merged}"));
+        let (dir, mut plan, state_file) = downloaded(&format!("final-dir-{merged}"));
         fs::remove_dir_all(&plan.temp_dir).unwrap();
         plan.temp_dir = plan.final_dir.clone();
-        for suffix in [".f140.ts", ".f140.sqlite", ".f140.sqlite-wal", ".jpg", ".ffmpeg.txt"] {
+        for suffix in [".f140.ts", ".f140.sqlite", ".f140.sqlite-wal", ".jpg"] {
             fs::write(plan.temp(suffix), b"x").unwrap();
         }
         fs::write(plan.final_dir.join("other.mp4"), b"x").unwrap();
-        let opts = Options { write_mux_file: true, ..Default::default() };
+        let opts = Options {
+            ffmpeg_path: idle_ffmpeg(&dir),
+            keep_ts_files: true,
+            write_thumbnail: true,
+            ..Default::default()
+        };
         let mut finish = finish_of(&opts, &plan, &state_file);
 
         let code = if merged { finish.finish().await } else { finish.on_storage_error(false).await };
@@ -132,7 +148,7 @@ async fn cleanup_in_final_dir_deletes_only_our_files() {
 /// so an earlier recording's files aren't replaced.
 #[tokio::test]
 async fn earlier_recordings_with_the_same_name_are_kept() {
-    let (_dir, plan, state_file) = downloaded("same-name");
+    let (dir, plan, state_file) = downloaded("same-name");
     fs::write(plan.temp(".f299.ts"), b"video").unwrap();
     let audio = plan.final_path(".f140.ts");
     let video = plan.final_path(".f299.ts");
@@ -154,8 +170,6 @@ async fn earlier_recordings_with_the_same_name_are_kept() {
         out_dir: &plan.final_dir,
         file_name: "out",
     });
-    let initial = mux::mux_file_contents("ffmpeg", &main_mux, Some(&audio_mux));
-    fs::write(plan.temp(".ffmpeg.txt"), &initial).unwrap();
     // One earlier recording was merged; the next left its data.
     fs::write(plan.final_path(".m4a"), b"existing").unwrap();
     for number in 1..12 {
@@ -163,9 +177,10 @@ async fn earlier_recordings_with_the_same_name_are_kept() {
     }
 
     let opts = Options {
-        write_mux_file: true,
         separate_audio: true,
-        ffmpeg_path: "ffmpeg".into(),
+        keep_ts_files: true,
+        write_thumbnail: true,
+        ffmpeg_path: idle_ffmpeg(&dir),
         file_mode: 0o644,
         ..Default::default()
     };
@@ -174,13 +189,12 @@ async fn earlier_recordings_with_the_same_name_are_kept() {
     finish.audio_mux = Some(audio_mux);
 
     assert_eq!(finish.finish().await, 0);
-    let written = fs::read_to_string(plan.final_path("-12.ffmpeg.txt")).unwrap();
-    let lines: Vec<&str> = written.lines().collect();
-    assert_eq!(lines.len(), 2, "{written}");
-    for part in ["out-12.f140.ts", "out-12.f299.ts", "out-12.mp4"] {
-        assert!(lines[0].contains(part), "{part}: {written}");
+    let argument = |suffix: &str| plan.final_path(suffix).into_os_string();
+    for suffix in ["-12.f140.ts", "-12.f299.ts", "-12.mp4"] {
+        assert!(finish.mux.args.contains(&argument(suffix)), "{suffix}: {:?}", finish.mux.args);
     }
-    assert!(lines[1].contains("out-12.f140.ts") && lines[1].contains("out-12.m4a"), "{written}");
+    let audio_args = &finish.audio_mux.as_ref().unwrap().args;
+    assert!(audio_args.contains(&argument("-12.f140.ts")) && audio_args.contains(&argument("-12.m4a")));
     assert_eq!(fs::read(plan.final_path("-12.f140.ts")).unwrap(), b"audio");
     assert_eq!(fs::read(plan.final_path("-12.jpg")).unwrap(), b"thumbnail");
     assert_eq!(fs::read(plan.final_path("-1.f140.ts")).unwrap(), b"existing");
@@ -206,15 +220,7 @@ async fn finish_skips_muxing_when_move_fails() {
 #[tokio::test]
 async fn output_cut_short_keeps_the_ts_files() {
     let (dir, plan, state_file) = downloaded("cut-short");
-    // Exits with 0 whatever the arguments, and writes nothing.
-    let program = if cfg!(windows) {
-        let script = dir.join("ffmpeg.cmd");
-        fs::write(&script, "@exit /b 0").unwrap();
-        script.to_str().unwrap().to_string()
-    } else {
-        "true".into()
-    };
-    let opts = Options { ffmpeg_path: program, ..Default::default() };
+    let opts = Options { ffmpeg_path: idle_ffmpeg(&dir), ..Default::default() };
     fs::write(plan.temp(".f140.ts"), [0; 80_000]).unwrap();
     let mut finish = finish_of(&opts, &plan, &state_file);
     assert_eq!(finish.finish().await, 1);
