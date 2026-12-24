@@ -30,7 +30,6 @@ mod util;
 mod video_info;
 mod watch_page;
 mod ytdlp;
-mod ytdlp_cookies;
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -44,7 +43,7 @@ async fn main() -> ExitCode {
     if !console::enable_ansi() {
         log::disable_ansi();
     }
-    let mut options = match cli.into_options() {
+    let options = match cli.into_options() {
         Ok(options) => options,
         Err(error) => {
             log_error!("{error}");
@@ -129,15 +128,10 @@ async fn main() -> ExitCode {
         }
     }
 
-    let _cookies = ytdlp_cookies::guard();
     let cookie_set = match options.cookies_file.clone() {
         Some(path) => match std::fs::read(&path) {
             Ok(data) => {
                 log_info!("Loaded cookie file {}", path.display());
-                match ytdlp_cookies::prepare(&path, &data) {
-                    Ok(copy) => options.ytdlp_cookies_file = copy,
-                    Err(error) => log_warn!("Couldn't write a repaired cookies file for yt-dlp: {error}"),
-                }
                 let parsed = cookies::parse_netscape(&data);
                 if parsed.cookies.is_empty() {
                     log_warn!(

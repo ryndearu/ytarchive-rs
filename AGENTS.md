@@ -36,7 +36,6 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (fork of 
 - Comments only for a non-obvious why (especially Go differences) or a hidden contract (data copied, what `None` means, why a value is clamped). No summaries or section headers.
 - Times stay in UTC (Unix seconds) until shown to a person: logs, file names, and metadata are local (`util::to_local`).
 - Paths stay `OsString`/`PathBuf` until shown to a person, ffmpeg and yt-dlp arguments included; `to_string_lossy` only for display.
-- Cookies are read twice on purpose: `cookies` follows Go for our requests; `ytdlp_cookies` mirrors yt-dlp's loader only to decide whether yt-dlp needs a repaired copy. Keep them separate.
 - Never pass yt-dlp `--extractor-args`: a later `youtube:` set replaces the user's whole set (PO tokens, `player_client`).
 
 ## Testing
@@ -127,7 +126,7 @@ Flow: `main` → `cli` → `run` → `prepare` → `download` → `finish`.
 | `finish/` | Ctrl-C choices, moves, `merge` (normal end) |
 | `mux` | ffmpeg command |
 | `output` | Final/temp paths, state files, cleanup |
-| `http`, `cookies`, `ytdlp_cookies` | HTTP client; cookies for our requests; repaired copy for yt-dlp, and the lock other ytarchive programs wait for |
+| `http`, `cookies` | HTTP client; cookies for our requests, and the lock other ytarchive programs wait for before running yt-dlp |
 | `util/` | `files` (permissions, Windows retries, atomic writes), `filename`, `backoff` (failing channel checks), locks, sleeps |
 | `log.rs`, `printer.rs`, `interrupt.rs`, `console.rs`, `error.rs` | Go-style logs (with stream IDs while several record) and the progress line; the printing thread; signals; console setup, keeping the PC awake, and stdin prompts; crate error type |
 | `test_http.rs` | Test HTTP server and `TestDir` |

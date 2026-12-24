@@ -10,6 +10,7 @@ use tokio::process::Command;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+use crate::cookies::lock_for_ytdlp;
 use crate::error::{Error, Result, YtdlpFailure};
 use crate::http::{Http, redact_proxy_args, redact_url_for_log};
 use crate::log;
@@ -18,7 +19,6 @@ use crate::types::{
     YtdlpRawInfo, codec_of, is_fragmented,
 };
 use crate::util::{cancelled_soon, resolve_program, sleep_or_cancel};
-use crate::ytdlp_cookies::lock_for_ytdlp;
 use crate::{log_debug, log_trace, log_warn};
 
 const PROBE_ATTEMPTS: u32 = 3;
@@ -258,10 +258,9 @@ async fn run(opts: &Options, url: &str, ignore_no_formats: bool, cancel: &Cancel
     } else {
         None
     };
-    // The repaired copy is this program's own.
     let _other_programs = match &opts.cookies_file {
-        Some(path) if opts.ytdlp_cookies_file.is_none() => lock_for_ytdlp(path, cancel).await,
-        _ => None,
+        Some(path) => lock_for_ytdlp(path, cancel).await,
+        None => None,
     };
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
@@ -499,7 +498,7 @@ fn build_args(opts: &Options, url: &str, ignore_no_formats: bool) -> Vec<OsStrin
         "--no-check-formats".into(),
         "--no-playlist".into(),
     ];
-    if let Some(path) = opts.ytdlp_cookies_file.as_ref().or(opts.cookies_file.as_ref()) {
+    if let Some(path) = &opts.cookies_file {
         // Not mixed with --cookies-from-browser from a yt-dlp config.
         args.push("--no-cookies-from-browser".into());
         args.push("--cookies".into());
@@ -584,8 +583,6 @@ mod tests {
         );
         assert_eq!(&args[args.len() - 2..], ["--", "https://youtu.be/x"]);
         assert!(!build_args(&Options::default(), "u", false).iter().any(|arg| arg == "--ignore-no-formats-error"));
-        let repaired = Options { ytdlp_cookies_file: Some("fixed.txt".into()), ..opts };
-        assert_eq!(&build_args(&repaired, "u", false)[17..19], ["--cookies", "fixed.txt"]);
         let v4 = Options { ip_version: IpVersion::V4, ..Options::default() };
         assert!(build_args(&v4, "u", false).iter().any(|arg| arg == "--force-ipv4"));
         let v6 = Options { ip_version: IpVersion::V6, ..Options::default() };

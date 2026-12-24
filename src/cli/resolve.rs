@@ -152,7 +152,6 @@ impl Cli {
             url: self.url,
             quality: self.quality,
             cookies_file: self.cookies,
-            ytdlp_cookies_file: None,
             ytdlp_path: self.ytdlp_path,
             ytdlp_opts: self.ytdlp_opts.as_deref().map(split_ytdlp_opts).transpose()?.unwrap_or_default(),
             ytdlp_info: self.ytdlp_info,

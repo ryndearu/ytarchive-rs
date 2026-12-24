@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::types::LogLevel;
 use crate::util::sleep_wall_clock;
-use crate::{console, log, log_warn, printer, ytdlp_cookies};
+use crate::{console, log, log_warn, printer};
 
 /// True while waiting on an interactive stdin prompt, so an interrupt exits
 /// immediately without a competing signal listener.
@@ -118,7 +118,6 @@ impl Interrupt {
                         }
                         printer::flush();
                         console::restore();
-                        ytdlp_cookies::remove();
                         process::exit(exit_code);
                     }
                     if !quiet {
