@@ -7,7 +7,7 @@ use std::io;
 use std::mem;
 use std::path::{Path, PathBuf};
 
-pub use ts::{TsSink, concat_ranges, fragment_bytes, remove_frag_file, remove_frag_files, write_for_concat};
+pub use ts::{TsSink, concat_ranges, remove_frag_files, write_for_concat};
 
 use super::db_sink::{DbSink, MetaUpdate, db_path};
 use crate::error::Result;

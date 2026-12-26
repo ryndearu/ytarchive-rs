@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
 use super::db_sink::{MetaUpdate, Saved, save_end_async, save_info_async};
+use super::fragment::well_behind;
 use super::recovery::{Span, recover, usable_until};
-use super::sink::remove_frag_file;
+use super::sink::remove_frag_files;
 use super::sink::{self, Event, Sink};
 use super::worker::{Dispatch, Msg, StopOnPanic, worker};
 use super::{StateSaver, StreamOutcome, StreamParams};
@@ -17,6 +18,10 @@ use crate::session::Session;
 use crate::types::{ProgressInfo, StorageMode};
 use crate::util::lock;
 use crate::{log_debug, log_error, log_info, log_trace, log_warn};
+
+/// How many fragments a database stores between saves of the state file: a
+/// resume counts what it holds, and only has to know that it holds something.
+const DB_SAVE_EVERY: u64 = 50;
 
 /// Fragments the workers may have finished before storage takes them.
 const CHANNEL_FLOOR: usize = 8;
@@ -47,10 +52,13 @@ fn fresh_start(params: &StreamParams, target_duration: u32) -> u64 {
     cur
 }
 
-fn record(params: &mut StreamParams, saver: Option<&StateSaver>, max_seq: Option<u64>, bytes: u64) {
+fn record(params: &mut StreamParams, saver: Option<&StateSaver>, is_db: bool, max_seq: Option<u64>, bytes: u64) {
     params.state.fragments += 1;
     params.state.size += bytes;
-    if let Some(saver) = saver {
+    let fragments = params.state.fragments;
+    if let Some(saver) = saver
+        && (!is_db || fragments == 1 || fragments.is_multiple_of(DB_SAVE_EVERY))
+    {
         saver.save(&params.state);
     }
     report(params, 1, bytes, max_seq);
@@ -121,10 +129,11 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
         log_warn!("{name}: {reason}, skipping {skipping} (latest is {last})");
     }
     let mut sink = opened.sink;
+    let is_db = sink.is_db();
     let cur = opened.cur;
     params.state = opened.state;
     // A database is asked for these again.
-    let skipped_before = if sink.is_db() { 0 } else { params.state.skipped };
+    let skipped_before = if is_db { 0 } else { params.state.skipped };
     // Counted from what storage holds, not the state file: a resume that
     // starts over (its .ts file is gone) holds nothing.
     if params.state.fragments > 0 {
@@ -135,10 +144,10 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
         saver.save(&params.state);
     }
     // Only --recover-private keeps stream info and URLs in the database.
-    let recovering = session.opts.recover_private && sink.is_db();
+    let recovering = session.opts.recover_private && is_db;
     let mut saved = Saved::default();
     if recovering && let Sink::Db(database, _) = &sink {
-        match save_info_async(&session, data_type, database, params.saved.as_deref()).await {
+        match save_info_async(&session, data_type, database, &params.saved).await {
             Ok(in_database) => saved = in_database,
             Err(error) => log_warn!("{name}: Error saving the download info for later retries: {error}"),
         }
@@ -165,7 +174,7 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
     let (sender, mut receiver) = mpsc::channel::<Msg>((threads * 2).max(CHANNEL_FLOOR));
     // SQLite stores fragments as they arrive, and a single worker downloads in
     // order, so neither needs temp files for out-of-order buffering.
-    let frag_prefix = (session.opts.frag_files && threads > 1 && !sink.is_db()).then(|| params.frag_prefix.clone());
+    let frag_prefix = (session.opts.frag_files && threads > 1 && !is_db).then(|| params.frag_prefix.clone());
     let mut workers = Vec::with_capacity(threads);
     for index in 1..=threads {
         workers.push(spawn_for_stream(worker(
@@ -235,21 +244,22 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
             match event {
                 Event::Wrote(bytes) => {
                     let max_seq = lock(&dispatch).max_seq;
-                    record(&mut params, saver.as_ref(), max_seq, bytes);
+                    record(&mut params, saver.as_ref(), is_db, max_seq, bytes);
                 }
                 Event::Gap(gap) => {
-                    if !sink.is_db() {
+                    if !is_db {
                         params.state.skipped += 1;
                         if let Some(saver) = &saver {
                             saver.save(&params.state);
                         }
                     }
                     // Fragments near the head of an ended stream often never
-                    // existed; only report real gaps (the same distance as
-                    // `behind_head` in `continue_fragment_download`). A live
-                    // stream has them all, as a --capture-duration end shows.
+                    // existed; only report real gaps. A live stream has them
+                    // all, as a --capture-duration end shows.
                     let max = lock(&dispatch).max_seq;
-                    if !session.is_stopping() && (still_live(&session) || max.is_none_or(|newest| gap + 2 < newest)) {
+                    if !session.is_stopping()
+                        && (still_live(&session) || max.is_none_or(|newest| well_behind(gap, newest)))
+                    {
                         if !expired.remove(&gap) {
                             log_warn!("{name}: Fragment {gap} could not be downloaded and was skipped");
                         }
@@ -266,7 +276,7 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
     receiver.close();
     while let Some(msg) = receiver.recv().await {
         if let Msg::Done(fragment) = msg {
-            remove_frag_file(&fragment.data).await;
+            remove_frag_files([fragment]).await;
         }
     }
     for worker in workers {
@@ -345,7 +355,7 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
                 && let Some(stored) = stored.as_mut()
             {
                 match recover(&session, data_type, database, span, stored, |bytes, latest_head| {
-                    record(&mut params, saver.as_ref(), Some(latest_head), bytes)
+                    record(&mut params, saver.as_ref(), is_db, Some(latest_head), bytes)
                 })
                 .await
                 {
@@ -370,6 +380,9 @@ pub async fn download_stream(session: Arc<Session>, mut params: StreamParams) ->
         }
     }
     if let Some(saver) = saver {
+        if is_db {
+            saver.save(&params.state);
+        }
         saver.finish().await;
     }
     if let Some(error) = store_err {

@@ -2,6 +2,7 @@ use std::fmt::Display;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bytes::Bytes;
 use reqwest::StatusCode;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue, ORIGIN, REFERER};
 
@@ -32,6 +33,18 @@ const FORBIDDEN_TRIES: u32 = 3;
 const UNANSWERED_TRIES: u32 = 3;
 /// New URLs per fragment that start its tries over.
 const MAX_URL_REFRESHES: u32 = 2;
+
+/// Whether `sequence` must exist: the last two before the `head` of an ended
+/// stream were often never created.
+pub(super) fn well_behind(sequence: u64, head: u64) -> bool {
+    sequence.saturating_add(2) < head
+}
+
+/// Not the opposite of `well_behind`, which counts one more as near: both are
+/// Go's comparisons (util.go), kept as they were.
+fn at_the_head(sequence: u64, head: u64) -> bool {
+    sequence.saturating_add(2) > head
+}
 
 pub(super) fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |duration| duration.as_secs())
@@ -78,7 +91,10 @@ fn handle_http_error(session: &Session, state: &mut FragThreadState, response: &
     }
     state.is_403 = status == StatusCode::FORBIDDEN;
     state.forbidden = if state.is_403 { state.forbidden + 1 } else { 0 };
-    if status == StatusCode::NOT_FOUND && !session.is_live() && state.max_seq.is_some_and(|max| state.seq + 2 > max) {
+    if status == StatusCode::NOT_FOUND
+        && !session.is_live()
+        && state.max_seq.is_some_and(|max| at_the_head(state.seq, max))
+    {
         log_debug!(
             "{}: Stream has ended and fragment within the last two not found, probably not actually created",
             state.name
@@ -106,7 +122,7 @@ pub(super) fn fragment_request(session: &Session, url: &FragmentUrl, seq: u64) -
     req
 }
 
-pub(super) fn content_type(headers: &HeaderMap) -> FragmentMime {
+fn content_type(headers: &HeaderMap) -> FragmentMime {
     FragmentMime::parse(headers.get(CONTENT_TYPE).and_then(|value| value.to_str().ok()).unwrap_or(""))
 }
 
@@ -126,16 +142,51 @@ pub(super) enum FragOutcome {
     StorageError(Error),
 }
 
-enum FetchError {
+/// A successful answer: a fragment, or an empty body for one that isn't ready
+/// yet.
+pub(super) struct Answer {
+    /// The stream's newest fragment.
+    pub head: Option<u64>,
+    pub mime_type: FragmentMime,
+    pub body: Bytes,
+}
+
+pub(super) enum FetchError {
+    /// Its body hasn't been read.
     Http(reqwest::Response),
     Transport(reqwest::Error),
-    NotMedia(String),
+    NotMedia {
+        head: Option<u64>,
+        reason: String,
+    },
+}
+
+/// Requests fragment `seq` once. `None` if cancelled.
+pub(super) async fn fetch_once(session: &Session, url: &FragmentUrl, seq: u64) -> Option<Result<Answer, FetchError>> {
+    let fetching = async {
+        let response = fragment_request(session, url, seq).send().await.map_err(FetchError::Transport)?;
+        if !response.status().is_success() {
+            return Err(FetchError::Http(response));
+        }
+        let head = header_u64(response.headers(), "x-head-seqnum");
+        let mime_type = content_type(response.headers());
+        let body = read_body(response).await.map_err(FetchError::Transport)?;
+        if !body.is_empty() && !mime_type.is_media(&body) {
+            return Err(FetchError::NotMedia { head, reason: not_media(&mime_type, &body) });
+        }
+        Ok(Answer { head, mime_type, body })
+    };
+    tokio::select! {
+        biased;
+        _ = session.cancel.cancelled() => None,
+        result = fetching => Some(result),
+    }
 }
 
 /// The error for a successful response that isn't a fragment (a login page, a
 /// proxy's error). It must not be stored: ffmpeg stops at such data without
 /// an error, so everything after it would be lost.
-pub(super) fn not_media(mime: &FragmentMime, body: &[u8]) -> String {
+fn not_media(mime: &FragmentMime, body: &[u8]) -> String {
     format!("the response ({} bytes, type '{mime}') is not media", body.len())
 }
 
@@ -161,69 +212,44 @@ pub(super) async fn download_fragment(
             return FragOutcome::Missing;
         };
         state.retry_after = None;
-        let response = tokio::select! {
-            biased;
-            _ = session.cancel.cancelled() => return FragOutcome::Stopped,
-            result = fragment_request(session, &url, state.seq).send() => result,
+        let Some(result) = fetch_once(session, &url, state.seq).await else {
+            return FragOutcome::Stopped;
         };
-        let fetch_error = match response {
-            Err(error) => Some(FetchError::Transport(error)),
-            Ok(resp) if resp.status().as_u16() >= 400 => Some(FetchError::Http(resp)),
-            Ok(resp) => {
-                let head = header_u64(resp.headers(), "x-head-seqnum");
-                let mime = content_type(resp.headers());
-                let body = tokio::select! {
-                    biased;
-                    _ = session.cancel.cancelled() => return FragOutcome::Stopped,
-                    result = read_body(resp) => result,
-                };
-                match body {
-                    Err(error) => Some(FetchError::Transport(error)),
-                    // Success with no data: the fragment isn't ready yet.
-                    Ok(body) if body.is_empty() => {
-                        seen_head = seen_head.max(head);
-                        state.backoff_step = 0;
-                        state.is_403 = false;
-                        state.forbidden = 0;
-                        None
-                    }
-                    Ok(body) if !mime.is_media(&body) => {
-                        seen_head = seen_head.max(head);
-                        Some(FetchError::NotMedia(not_media(&mime, &body)))
-                    }
-                    Ok(body) => {
-                        if log::enabled(LogLevel::Trace) && !mime.is_known_media() {
-                            log_trace!("{}: fragment {} has unknown MIME type '{mime}'", state.name, state.seq);
-                        }
-                        let data = match frag_file() {
-                            None => FragData::Memory(body),
-                            Some(path) => match write_file_with_mode(&path, body, session.opts.file_mode).await {
-                                Ok(()) => FragData::File(path),
-                                Err(error) => {
-                                    log_debug!(
-                                        "{}: Failed to write fragment {} to file: {error}",
-                                        state.name,
-                                        state.seq
-                                    );
-                                    return FragOutcome::StorageError(error);
-                                }
-                            },
-                        };
-                        return FragOutcome::Downloaded(Fragment {
-                            seq: state.seq,
-                            x_head_seqnum: head,
-                            data,
-                            mime_type: mime,
-                        });
-                    }
+        let fetch_error = match result {
+            Err(error) => Some(error),
+            Ok(Answer { head, body, .. }) if body.is_empty() => {
+                seen_head = seen_head.max(head);
+                state.backoff_step = 0;
+                state.is_403 = false;
+                state.forbidden = 0;
+                None
+            }
+            Ok(Answer { head, mime_type, body }) => {
+                if log::enabled(LogLevel::Trace) && !mime_type.is_known_media() {
+                    log_trace!("{}: fragment {} has unknown MIME type '{mime_type}'", state.name, state.seq);
                 }
+                let data = match frag_file() {
+                    None => FragData::Memory(body),
+                    Some(path) => match write_file_with_mode(&path, body, session.opts.file_mode).await {
+                        Ok(()) => FragData::File(path),
+                        Err(error) => {
+                            log_debug!("{}: Failed to write fragment {} to file: {error}", state.name, state.seq);
+                            return FragOutcome::StorageError(error);
+                        }
+                    },
+                };
+                return FragOutcome::Downloaded(Fragment { seq: state.seq, x_head_seqnum: head, data, mime_type });
             }
         };
         // Also a server that sends the headers, then nothing more.
         let unanswered = matches!(fetch_error, Some(FetchError::Transport(_)));
         state.unanswered = if unanswered { state.unanswered + 1 } else { 0 };
-        if let Some(FetchError::Http(resp)) = &fetch_error {
-            seen_head = seen_head.max(header_u64(resp.headers(), "x-head-seqnum"));
+        match &fetch_error {
+            Some(FetchError::Http(response)) => {
+                seen_head = seen_head.max(header_u64(response.headers(), "x-head-seqnum"));
+            }
+            Some(FetchError::NotMedia { head, .. }) => seen_head = seen_head.max(*head),
+            Some(FetchError::Transport(_)) | None => {}
         }
         if let Some(error) = fetch_error {
             state.max_seq = state.max_seq.max(progress(seen_head).max_seq);
@@ -237,7 +263,7 @@ pub(super) async fn download_fragment(
                     handle_download_error(state, &error.without_url());
                     false
                 }
-                FetchError::NotMedia(reason) => {
+                FetchError::NotMedia { reason, .. } => {
                     handle_download_error(state, &reason);
                     false
                 }
@@ -363,7 +389,7 @@ pub fn continue_fragment_download(
     let at_the_end = !session.is_live()
         && !session.is_unavailable()
         && !state.is_403
-        && progress.max_seq.is_some_and(|newest| state.seq <= newest && state.seq + 2 > newest);
+        && progress.max_seq.is_some_and(|newest| state.seq <= newest && at_the_head(state.seq, newest));
     let max = match session.opts.frag_max_tries {
         0 if at_the_end => END_TRIES,
         max if at_the_end => max.min(END_TRIES),
@@ -405,14 +431,10 @@ pub fn continue_fragment_download(
         return give_up_forbidden(session, state);
     }
 
-    // The "near the head" checks in this file differ by one from each other
-    // (`<` here, `>` after an HTTP 404). Each is Go's comparison (util.go),
-    // kept as it was.
     // Refresh from the stream's latest known head so a fragment that started
     // retrying while live doesn't judge distance against a stale sequence.
     state.max_seq = state.max_seq.max(progress.max_seq);
-    let behind_head = state.max_seq.is_some_and(|max| state.seq + 2 < max);
-    if behind_head {
+    if state.max_seq.is_some_and(|max| well_behind(state.seq, max)) {
         if max == 0 {
             return RetryDecision::Retry;
         }

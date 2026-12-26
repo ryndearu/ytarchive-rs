@@ -11,10 +11,10 @@ use reqwest::StatusCode;
 use tokio::task::JoinSet;
 
 use super::db_sink::DbSink;
-use super::fragment::{content_type, fragment_request, not_media, unix_now};
+use super::fragment::{Answer, FetchError, fetch_once, unix_now, well_behind};
 use super::sink::Event;
 use crate::error::Result;
-use crate::http::{drain, header_u64, read_body};
+use crate::http::drain;
 use crate::log::spawn_in_set;
 use crate::session::Session;
 use crate::stream_meta::local_unix_timestamp;
@@ -56,12 +56,11 @@ impl Span {
     }
 
     /// Not stored and really missing: the last two before the head of an
-    /// ended stream were often never created (see `continue_fragment_download`),
-    /// so they're tried but not required. While the stream is `live`, every
+    /// ended stream were often never created (see `well_behind`), so they're tried but not required. While the stream is `live`, every
     /// one before the head exists.
     pub fn missing(&self, stored: &HashSet<u64>, live: bool) -> Vec<u64> {
         (self.start..self.limit())
-            .filter(|sequence| !stored.contains(sequence) && (live || sequence + 2 < self.head))
+            .filter(|sequence| !stored.contains(sequence) && (live || well_behind(*sequence, self.head)))
             .collect()
     }
 }
@@ -102,47 +101,24 @@ async fn fetch(
         if session.is_stopping() {
             break;
         }
-        let response = tokio::select! {
-            biased;
-            _ = session.cancel.cancelled() => break,
-            result = fragment_request(&session, url, seq).send() => result,
-        };
-        let resp = match response {
-            Ok(response) if response.status().is_success() => response,
-            Ok(response) => {
+        let Some(result) = fetch_once(&session, url, seq).await else { break };
+        match result {
+            Ok(Answer { body, .. }) if body.is_empty() => {}
+            Ok(Answer { head, mime_type, body }) => {
+                preferred.store(index, Ordering::Relaxed);
+                let data = FragData::Memory(body);
+                return (seq, Fetched::Fragment(Fragment { seq, x_head_seqnum: head, data, mime_type }));
+            }
+            Err(FetchError::Http(response)) => {
                 log_debug!("Recovery of fragment {seq}: HTTP {}", response.status());
                 refusals += usize::from(response.status() == StatusCode::FORBIDDEN);
                 drain(&session.cancel, response).await;
-                continue;
             }
-            Err(error) => {
+            Err(FetchError::Transport(error)) => {
                 log_debug!("Recovery of fragment {seq}: {}", error.without_url());
-                continue;
             }
-        };
-        let head = header_u64(resp.headers(), "x-head-seqnum");
-        let mime_type = content_type(resp.headers());
-        let body = tokio::select! {
-            biased;
-            _ = session.cancel.cancelled() => break,
-            result = read_body(resp) => match result {
-                Ok(body) => body,
-                Err(error) => {
-                    log_debug!("Recovery of fragment {seq}: {}", error.without_url());
-                    continue;
-                }
-            },
-        };
-        if body.is_empty() {
-            continue;
+            Err(FetchError::NotMedia { reason, .. }) => log_debug!("Recovery of fragment {seq}: {reason}"),
         }
-        if !mime_type.is_media(&body) {
-            log_debug!("Recovery of fragment {seq}: {}", not_media(&mime_type, &body));
-            continue;
-        }
-        preferred.store(index, Ordering::Relaxed);
-        let data = FragData::Memory(body);
-        return (seq, Fetched::Fragment(Fragment { seq, x_head_seqnum: head, data, mime_type }));
     }
     (seq, if refusals == urls.len() { Fetched::Refused } else { Fetched::Failed })
 }

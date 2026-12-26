@@ -93,10 +93,10 @@ impl Finish<'_> {
         let options = self.opts;
         log_general!("Download Finished");
 
-        if let (Some(audio), Some(value)) = (self.audio_frags, self.video_frags)
-            && audio.abs_diff(value) > EXPECTED_FRAGMENT_DIFFERENCE
+        if let (Some(audio), Some(video)) = (self.audio_frags, self.video_frags)
+            && audio.abs_diff(video) > EXPECTED_FRAGMENT_DIFFERENCE
         {
-            log_warn!("Mismatched number of video ({value}) and audio ({audio}) fragments.");
+            log_warn!("Mismatched number of video ({video}) and audio ({audio}) fragments.");
             log_warn!("The files should still be mergeable but data might be missing.");
         }
 
@@ -158,11 +158,7 @@ impl Finish<'_> {
         let (mux, audio_mux) = (&self.mux, self.audio_mux.as_ref());
         // When merging after a user Ctrl-C, the shared token is already
         // cancelled; only cancel muxing on a fresh signal.
-        let mux_cancel = match self.interrupt {
-            Some(interrupt) if !self.merge_confirmed => interrupt.child_token(),
-            _ => CancellationToken::new(),
-        };
-        let cancel_code = || self.interrupt.map_or(2, Interrupt::cancel_code);
+        let mux_cancel = if self.merge_confirmed { CancellationToken::new() } else { self.interrupt.child_token() };
 
         log_general!("Muxing final file...");
         let (exit, part) = self.mux_to_part(mux, &mux_cancel).await;
@@ -170,7 +166,7 @@ impl Finish<'_> {
             MuxExit::Cancelled => {
                 log_warn!("Muxing interrupted. The .ts files were kept in {}", self.plan.final_dir.display());
                 self.cleanup_or_keep(moves_ok).await;
-                return cancel_code();
+                return self.interrupt.cancel_code();
             }
             MuxExit::Code(code) => code,
         };
@@ -200,7 +196,7 @@ impl Finish<'_> {
                 MuxExit::Cancelled => {
                     log_warn!("Muxing interrupted. The .ts files were kept in {}", self.plan.final_dir.display());
                     self.cleanup_or_keep(moves_ok).await;
-                    return cancel_code();
+                    return self.interrupt.cancel_code();
                 }
                 MuxExit::Code(audio_code) => audio_code,
             };
@@ -280,7 +276,7 @@ impl Finish<'_> {
     /// A Ctrl-C or termination signal that came after the download ended,
     /// not one whose merge the user already chose.
     fn fresh_interrupt(&self) -> Option<&Interrupt> {
-        self.interrupt.filter(|interrupt| interrupt.is_set() && !self.merge_confirmed)
+        Some(self.interrupt).filter(|interrupt| interrupt.is_set() && !self.merge_confirmed)
     }
 
     async fn mark_merged(&self) {

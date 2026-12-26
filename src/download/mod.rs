@@ -51,7 +51,7 @@ pub struct StreamParams {
     pub retry_sleep: Duration,
     pub progress: mpsc::UnboundedSender<ProgressInfo>,
     /// Stored in the SQLite database for retrying in a later run.
-    pub saved: Option<Arc<SavedDownload>>,
+    pub saved: Arc<SavedDownload>,
     pub memory_limit: u64,
     /// True when `data_file` lives in an owned `{video_id}__*` temp dir, so
     /// resuming can adopt an existing `.f{itag}` file under an older title/`-o`.

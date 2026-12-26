@@ -367,7 +367,7 @@ pub(super) async fn download(
                 capture_until: capture_until.clone(),
                 retry_sleep: Duration::from_secs(u64::from(prepared.target_duration.max(1))),
                 progress: sender.clone(),
-                saved: Some(saved.clone()),
+                saved: saved.clone(),
                 memory_limit: MEMORY_LIMIT,
                 adopt_renamed,
             },
@@ -477,7 +477,7 @@ pub(super) async fn download(
         earlier_name: earlier_merge.and_then(|merge| merge.name),
         saved: false,
         pending_exports,
-        interrupt: Some(&interrupt),
+        interrupt: &interrupt,
         merge_confirmed: false,
     };
     if storage_failed {

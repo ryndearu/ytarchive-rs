@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::iter;
 use std::mem;
@@ -11,13 +11,18 @@ use tokio::sync::mpsc::error::SendError;
 use tokio::sync::{Notify, mpsc};
 
 use super::CaptureUntil;
-use super::fragment::{FragOutcome, download_fragment};
-use super::sink::remove_frag_file;
+use super::fragment::{FragOutcome, download_fragment, well_behind};
+use super::sink::remove_frag_files;
 use crate::error::Error;
 use crate::log_debug;
 use crate::session::Session;
 use crate::types::{DataType, FragThreadState, Fragment, StreamProgress};
 use crate::util::lock;
+
+/// Fragment files are written only while this many bytes already wait in memory
+/// behind a missing fragment. Go wrote one for nearly every fragment, so most
+/// data went to disk twice.
+const FILES_ABOVE: u64 = if cfg!(test) { 1 } else { 32 << 20 };
 
 /// Hands out sequence numbers to workers, never running more than one
 /// fragment past the newest known one.
@@ -45,10 +50,6 @@ pub(super) struct Dispatch {
     /// stop holds, and handed out again if a newer head lifts it.
     pub ended: Vec<u64>,
     pub retry: Vec<u64>,
-    /// Every fragment before this one went to the writer (stored or given
-    /// up on); `delivered_ahead` holds the later ones that did.
-    pub delivered: u64,
-    pub delivered_ahead: BTreeSet<u64>,
     /// YouTube no longer serves the fragments before this one.
     pub gone_before: u64,
     /// Wakes waiting workers when something `take` checks changes.
@@ -76,8 +77,6 @@ impl Dispatch {
             memory_limit,
             ended: Vec::new(),
             retry: Vec::new(),
-            delivered: next,
-            delivered_ahead: BTreeSet::new(),
             gone_before: 0,
             wake: Arc::default(),
         }
@@ -174,25 +173,12 @@ impl Dispatch {
     /// A head reported since `seq` was handed out may already show that
     /// fragments after it exist.
     fn stop_from(&mut self, seq: u64) {
-        if self.max_seq.is_some_and(|max| seq.saturating_add(2) < max) {
+        if self.max_seq.is_some_and(|max| well_behind(seq, max)) {
             self.retry.push(seq);
             return;
         }
         self.stop_from = Some(self.stop_from.map_or(seq, |prev| prev.min(seq)));
         self.ended.push(seq);
-    }
-
-    fn deliver(&mut self, seq: u64) {
-        if seq != self.delivered {
-            if seq > self.delivered {
-                self.delivered_ahead.insert(seq);
-            }
-            return;
-        }
-        self.delivered += 1;
-        while self.delivered_ahead.remove(&self.delivered) {
-            self.delivered += 1;
-        }
     }
 
     fn complete(&mut self, downloaded: bool, head: Option<u64>) {
@@ -219,7 +205,7 @@ impl Dispatch {
         self.max_seq = Some(head_seq);
         // The stop was judged near an older head; this one shows that
         // fragments after it exist.
-        if self.stop_from.is_some_and(|stop| stop.saturating_add(2) < head_seq) {
+        if self.stop_from.is_some_and(|stop| well_behind(stop, head_seq)) {
             self.stop_from = None;
             self.retry.append(&mut self.ended);
         }
@@ -302,12 +288,10 @@ pub(super) async fn worker(
             Take::Seq(seq, max) => (seq, max),
         };
         state.reset_for(seq, max, downloaded);
-        // Asked once the body arrives. With every earlier fragment already
-        // sent to the writer, this one can't wait behind a missing one, only
-        // behind storage (bounded by the channel), so it stays in memory.
+        // Asked once the body arrives.
         let frag_file = || {
             let prefix = frag_prefix.as_ref()?;
-            if lock(&dispatch).delivered == seq {
+            if lock(&dispatch).waiting_bytes < FILES_ABOVE {
                 return None;
             }
             let mut name = OsString::with_capacity(prefix.len() + 24);
@@ -335,17 +319,9 @@ pub(super) async fn worker(
             if let FragOutcome::Gone(sequence) = outcome {
                 lost.push(seq);
                 lost.extend(dispatch.skip_gone(sequence));
-                if frag_prefix.is_some() {
-                    lost.iter().for_each(|gone| dispatch.deliver(*gone));
-                }
             }
             if let Some(stop) = end_at {
                 dispatch.stop_from(stop);
-            }
-            // Only temp files need it. A resumed database never delivers its
-            // stored fragments, so `delivered_ahead` would grow until the end.
-            if frag_prefix.is_some() && matches!(outcome, FragOutcome::Downloaded(_) | FragOutcome::Missing) {
-                dispatch.deliver(seq);
             }
             dispatch.complete(downloaded, head);
         }
@@ -373,7 +349,7 @@ pub(super) async fn worker(
             // this fragment's temp file.
             Err(SendError(unsent)) => {
                 if let Msg::Done(fragment) = unsent {
-                    remove_frag_file(&fragment.data).await;
+                    remove_frag_files([fragment]).await;
                 }
                 break;
             }

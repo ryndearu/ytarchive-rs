@@ -47,7 +47,7 @@ async fn recovery_gives_up_and_a_later_run_retries() {
     // First run: nothing works after fragment 5, so recovery gives up.
     let (session, url) = going_private(recovery_opts(2), 12, 5, false).await;
     let (mut stream_params, _rx) = params(&dir, 12, DownloadState::default());
-    stream_params.saved = Some(saved.clone());
+    stream_params.saved = saved.clone();
     let out = download_stream(session, stream_params).await.unwrap();
     // 10 and 11 are within two of the head (12), so they don't count.
     assert_eq!(out.skipped, [5, 6, 7, 8, 9]);

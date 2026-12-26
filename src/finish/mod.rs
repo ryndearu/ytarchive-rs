@@ -60,7 +60,7 @@ pub struct Finish<'a> {
     /// Deferred SQLite exports when interrupted so cancel prompts run first.
     pub pending_exports: Vec<PendingExport>,
     /// Shared signal state, used to cancel ffmpeg if interrupted during muxing.
-    pub interrupt: Option<&'a Interrupt>,
+    pub interrupt: &'a Interrupt,
     /// The user chose to merge after a Ctrl-C, so the signal already set in
     /// `interrupt` doesn't stop the merge.
     pub merge_confirmed: bool,
@@ -184,10 +184,7 @@ impl Finish<'_> {
     async fn move_files(&self, files: Vec<(PathBuf, PathBuf)>) -> bool {
         // A signal from before (a merge or save the user chose) doesn't stop
         // the moves; only a new one does.
-        let cancel = match self.interrupt {
-            Some(interrupt) if !interrupt.is_set() => interrupt.child_token(),
-            _ => CancellationToken::new(),
-        };
+        let cancel = if self.interrupt.is_set() { CancellationToken::new() } else { self.interrupt.child_token() };
         let mode = self.opts.file_mode;
         // A move to another filesystem copies the whole file.
         let result = spawn_blocking(move || move_together(&files, mode, &cancel)).await;

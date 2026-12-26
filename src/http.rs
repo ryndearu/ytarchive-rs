@@ -141,7 +141,17 @@ impl Http {
     }
 
     pub async fn get_bytes_cancellable(&self, url: &str, cancel: &CancellationToken) -> Result<Bytes> {
-        let resp = tokio::select! {
+        self.get_bytes_until(url, cancel, |_| false).await
+    }
+
+    /// Stops once `enough` says so of the body read so far.
+    pub async fn get_bytes_until(
+        &self,
+        url: &str,
+        cancel: &CancellationToken,
+        mut enough: impl FnMut(&[u8]) -> bool,
+    ) -> Result<Bytes> {
+        let mut resp = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(Error::Cancelled),
             result = self.client.get(url).send() => result.map_err(reqwest::Error::without_url)?,
@@ -153,10 +163,20 @@ impl Http {
             let what = url.split('?').next().unwrap_or(url).to_string();
             return Err(Error::HttpStatus { status: status.as_u16(), what, retry_after });
         }
+        let read = async {
+            let mut body = Vec::new();
+            while let Some(chunk) = resp.chunk().await.map_err(reqwest::Error::without_url)? {
+                body.extend_from_slice(&chunk);
+                if enough(&body) {
+                    break;
+                }
+            }
+            Ok(body.into())
+        };
         tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(Error::Cancelled),
-            body = resp.bytes() => Ok(body.map_err(reqwest::Error::without_url)?),
+            body = read => body,
         }
     }
 

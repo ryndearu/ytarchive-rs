@@ -8,12 +8,12 @@ use rusqlite::blob::Blob;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, MAIN_DB, OpenFlags, params};
 
-use super::sink::{Event, concat_ranges, fragment_bytes, remove_frag_file, write_for_concat};
+use super::sink::{Event, concat_ranges, write_for_concat};
 use crate::error::{Error, Result};
 use crate::log::spawn_blocking;
 use crate::log_debug;
 use crate::session::Session;
-use crate::types::{DataType, Fragment, FragmentUrl, SavedDownload};
+use crate::types::{DataType, FragData, Fragment, FragmentUrl, SavedDownload};
 use crate::util::{apply_mode, lock, remove_file_with_retry};
 
 pub struct DbSink {
@@ -61,17 +61,16 @@ fn stored_and_size_with(conn: &Connection) -> Result<(HashSet<u64>, u64)> {
 }
 
 fn save_urls_with(conn: &Connection, urls: &[FragmentUrl]) -> rusqlite::Result<()> {
-    let mut stmt = conn.prepare_cached("INSERT OR IGNORE INTO urls (prefix, suffix) VALUES (?1, ?2)")?;
+    let mut stmt = conn.prepare_cached("INSERT OR IGNORE INTO urls (prefix, suffix) VALUES (?1, '')")?;
     for url in urls {
-        let (prefix, suffix) = url.parts();
-        stmt.execute(params![prefix, suffix])?;
+        stmt.execute(params![url.prefix()])?;
     }
     Ok(())
 }
 
 fn urls_with(conn: &Connection) -> Result<Vec<FragmentUrl>> {
-    let mut stmt = conn.prepare("SELECT prefix, suffix FROM urls ORDER BY rowid")?;
-    let rows = stmt.query_map([], |row| Ok(FragmentUrl::from_parts(row.get(0)?, row.get(1)?)))?;
+    let mut stmt = conn.prepare("SELECT prefix FROM urls WHERE suffix = '' ORDER BY rowid")?;
+    let rows = stmt.query_map([], |row| Ok(FragmentUrl::from_prefix(row.get(0)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -105,7 +104,8 @@ impl DbSink {
                  data BLOB NOT NULL
              );
              -- Every download URL used, so a later run can retry missing
-             -- fragments after the stream went private.
+             -- fragments after the stream went private. Older versions filled
+             -- `suffix` for direct URLs with the number in their path.
              CREATE TABLE IF NOT EXISTS urls (
                  prefix TEXT NOT NULL,
                  suffix TEXT NOT NULL,
@@ -167,9 +167,10 @@ impl DbSink {
         let Some(frag) = frag else {
             return Ok(vec![Event::Gap(seq)]);
         };
-        let data = fragment_bytes(&frag.data).await;
-        remove_frag_file(&frag.data).await;
-        let data = data?;
+        // Workers write fragment files only for a `.ts` download.
+        let FragData::Memory(data) = frag.data else {
+            return Err(io::Error::other(format!("fragment {seq} is in a file, not in memory")).into());
+        };
         let stored = data.len() as u64;
         let mime_type = frag.mime_type;
         // Commits segment and any head/URL metadata together on a blocking thread
@@ -210,7 +211,7 @@ pub(super) async fn save_info_async(
     session: &Session,
     data_type: DataType,
     database: &DbSink,
-    saved: Option<&SavedDownload>,
+    saved: &SavedDownload,
 ) -> Result<Saved> {
     let (older, head) = run_blocking(&database.conn, |conn| {
         let head = meta_with(conn, "head")?.and_then(|text| text.parse().ok());
@@ -220,13 +221,11 @@ pub(super) async fn save_info_async(
     session.remember_older(data_type, older);
     let urls = session.known_urls_oldest_first(data_type);
     let count = urls.len();
-    let download_json = saved.map(serde_json::to_string).transpose()?;
+    let download_json = serde_json::to_string(saved)?;
     run_blocking(&database.conn, move |conn| {
         let tx = conn.transaction()?;
         save_urls_with(&tx, &urls)?;
-        if let Some(json) = download_json {
-            tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('download', ?1)", params![json])?;
-        }
+        tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('download', ?1)", params![download_json])?;
         tx.commit()?;
         Ok(())
     })

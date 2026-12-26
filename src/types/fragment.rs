@@ -204,13 +204,11 @@ impl FragThreadState {
     }
 }
 
-/// A googlevideo URL template with a slot for the fragment sequence number.
-/// Go stored these as `Sprintf` templates (`...&sq=%d` with `%` escaped as
-/// `%%`); splitting around the slot avoids the escaping entirely.
+/// A googlevideo URL that takes the fragment sequence number at its end. Go
+/// stored these as `Sprintf` templates (`...&sq=%d` with `%` escaped as `%%`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FragmentUrl {
     prefix: String,
-    suffix: String,
     /// Pre-built `Referer` header, read for every fragment.
     referer: Option<HeaderValue>,
     expires_at: Option<u64>,
@@ -222,16 +220,16 @@ impl FragmentUrl {
     pub fn with_sq_param(url: &str) -> Self {
         let base = strip_sq_param(url);
         let sep = if base.contains('?') { '&' } else { '?' };
-        Self::from_parts(format!("{base}{sep}sq="), String::new())
+        Self::from_prefix(format!("{base}{sep}sq="))
     }
 
-    /// The text around the sequence number, for storing the URL.
-    pub fn parts(&self) -> (&str, &str) {
-        (&self.prefix, &self.suffix)
+    /// The text before the sequence number, for storing the URL.
+    pub fn prefix(&self) -> &str {
+        &self.prefix
     }
 
-    pub fn from_parts(prefix: String, suffix: String) -> Self {
-        let mut url = Self { prefix, suffix, referer: None, expires_at: None };
+    pub fn from_prefix(prefix: String) -> Self {
+        let mut url = Self { prefix, referer: None, expires_at: None };
         if let Ok(parsed) = Url::parse(url.base()) {
             if let Some(host) = parsed.host_str() {
                 url.referer = HeaderValue::from_str(&format!("https://{host}/")).ok();
@@ -243,7 +241,7 @@ impl FragmentUrl {
     }
 
     pub fn for_seq(&self, seq: u64) -> String {
-        format!("{}{seq}{}", self.prefix, self.suffix)
+        format!("{}{seq}", self.prefix)
     }
 
     /// The URL without any sequence number (useful for HEAD probes).

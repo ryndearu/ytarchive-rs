@@ -18,7 +18,8 @@ Rust port of [dreammu/ytarchive](https://github.com/dreammu/ytarchive) (fork of 
 - `rust-toolchain.toml` pins the oldest supported Rust, for CI too; releases and nightlies build with the version pinned in `build.yml` (1.101.0). Raise the oldest one only if a dependency or the code needs newer Rust, in its own commit, together with `rust-version` in `Cargo.toml` and README's "Building from source".
 - TLS: rustls with `ring` and the OS certificate store, no OpenSSL. rustls 0.23.48+ deprecates `ring::default_provider()`; `http.rs` silences that.
 - `.cargo/config.toml` builds SQLite without the parts `download/db_sink.rs` doesn't use (JSON, full-text search, R-tree); remove the flag there before using one.
-- Measured, keep as is: Tokio `current_thread` (less CPU and memory, same speed), the default allocator (mimalloc used 2–4× the memory), unboxed rarely awaited futures.
+- Fragment servers speak only HTTP/1.1 and send no `Content-Length`, so HTTP/2 settings don't affect downloads; benchmark with chunked bodies.
+- Measured, keep as is: Tokio `current_thread` (less CPU and memory, same speed), the default allocator (mimalloc used 2–4× the memory), unboxed rarely awaited futures, `opt-level = "s"` (SQLite too), `bytes()` for bodies without a size.
 - Blocking work (files, SQLite) goes in `spawn_blocking`, or it stalls every download.
 - Several recordings can run at once (`run/mod`, `run/monitor`): spawn their tasks with `log::spawn_for_stream`, `log::spawn_in_set`, and `log::spawn_blocking`, or log lines lose the stream's ID (clippy checks all but `JoinSet`).
 - Print only through `log` and `printer`: `println!` panics once `| head` has ended, and waits for a frozen terminal. Call `printer::flush_async` before a prompt or a program that prints.
@@ -66,7 +67,7 @@ cargo clippy -q --all-targets --profile fast -- -D warnings
 ## Download rules
 
 - Give up a live fragment only while others download or YouTube still serves newer ones (`oldest::served_after`), while the stream is held at `MEMORY_LIMIT`, or once a `--capture-duration` download started its last fragment. Remove none of these, or a download can wait forever.
-- Check whether a fragment is still served with GET: YouTube answers HEAD with 200 for any (`download/oldest.rs`).
+- Check whether a fragment is still served with a one-byte GET (`Range: bytes=0-0`): YouTube answers HEAD with 200 for any (`download/oldest.rs`).
 - State may lag the data, never lead it: save state only after its fragment is stored.
 - Never merge a download that returned an error (merging moves data away from its state); `run/download.rs` treats every `download_stream` error as a storage error.
 - Never delete `.ts` files on ffmpeg's exit code 0 alone: it stops at bad data without an error, so `finish/merge.rs` also compares sizes (`cut_short`).
@@ -121,7 +122,7 @@ Flow: `main` → `cli` → `run` → `prepare` → `download` → `finish`.
 | `live_from` | `--live-from`/`--start-delay` sequence math, duration and clock time parsing |
 | `session` | Per-stream shared state: URLs, live/unavailable flags, refreshes (every 5 hours) |
 | `stream_meta` | Filename-template values and file metadata |
-| `download/` | `mod` (`StreamParams`, `CaptureUntil`, `MEMORY_LIMIT`, `StateSaver`), `stream` (workers → sink), `worker` (dispatch), `fragment` (one request and its retries), `oldest` (which fragments are still served), `recovery` (`--recover-private`), `sink/` (`ts` writer, strips `sidx`/`ftyp` so fragments concatenate), `db_sink` (SQLite) |
+| `download/` | `mod` (`StreamParams`, `CaptureUntil`, `MEMORY_LIMIT`, `StateSaver`), `stream` (workers → sink), `worker` (dispatch), `fragment` (one request, also used by `recovery`, and its retries), `oldest` (which fragments are still served), `recovery` (`--recover-private`), `sink/` (`ts` writer, strips `sidx`/`ftyp` so fragments concatenate), `db_sink` (SQLite) |
 | `finish/` | Ctrl-C choices, moves, `merge` (normal end) |
 | `mux` | ffmpeg command |
 | `output` | Final/temp paths, state files, cleanup |

@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use super::*;
 use crate::mux::{self, MuxInput};
@@ -19,6 +20,8 @@ fn downloaded(name: &str) -> (TestDir, OutputPlan, PathBuf) {
     fs::write(plan.temp(".jpg"), b"thumbnail").unwrap();
     (dir, plan, state_file)
 }
+
+static NOT_INTERRUPTED: LazyLock<Interrupt> = LazyLock::new(|| Interrupt::for_test(0));
 
 /// An `--ffmpeg-path` that exits with 0 whatever the arguments, and writes
 /// nothing.
@@ -65,7 +68,7 @@ fn finish_of<'a>(opts: &'a Options, plan: &'a OutputPlan, state_file: &Path) -> 
         earlier_name: None,
         saved: false,
         pending_exports: Vec::new(),
-        interrupt: None,
+        interrupt: &NOT_INTERRUPTED,
         merge_confirmed: false,
     }
 }

@@ -53,6 +53,26 @@ fn parse_assigned_json<T: DeserializeOwned>(html: &[u8], decl: &[u8]) -> Option<
     Some(T::deserialize(&mut serde_json::Deserializer::from_slice(trimmed)))
 }
 
+/// Gets a page up to the end of its player response, or whole if it has none.
+/// What follows on a watch page is more than half of the data and comes later.
+async fn get_player_page(http: &Http, url: &str, cancel: &CancellationToken) -> Result<Bytes> {
+    let mut wanted = [PLAYER_RESPONSE_DECL.as_bytes(), b"</script>"].into_iter().peekable();
+    let mut searched = 0;
+    http.get_bytes_until(url, cancel, |page| {
+        while let Some(needle) = wanted.peek() {
+            let Some(at) = page.get(searched..).and_then(|rest| find_bytes(rest, needle)) else {
+                // Its start may be there already.
+                searched = searched.max(page.len().saturating_sub(needle.len()));
+                return false;
+            };
+            searched += at;
+            wanted.next();
+        }
+        true
+    })
+    .await
+}
+
 pub fn parse_player_response_bytes(html: &[u8]) -> Result<PlayerResponse> {
     let result = parse_assigned_json(html, PLAYER_RESPONSE_DECL.as_bytes())
         .ok_or_else(|| Error::BadPage("unable to find the player response in the watch page".into()))?;
@@ -213,7 +233,7 @@ pub async fn get_video_html(
     let members_only = members == MembersFilter::Only;
     if is_channel {
         match fetch_streams_page(http, page_url, members, skip_ids, cancel).await {
-            Ok(StreamsPage::Live(stream_url)) => match http.get_bytes_cancellable(&stream_url, cancel).await {
+            Ok(StreamsPage::Live(stream_url)) => match get_player_page(http, &stream_url, cancel).await {
                 Ok(page) => return Ok((page, true)),
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
                 // /live may show another stream, one that's already recording:
@@ -239,7 +259,7 @@ pub async fn get_video_html(
     if members_only {
         return Err(Error::NoMembersStream);
     }
-    match http.get_bytes_cancellable(page_url, cancel).await {
+    match get_player_page(http, page_url, cancel).await {
         Ok(page)
             if is_channel && find_bytes(&page, PLAYER_RESPONSE_DECL.as_bytes()).is_none() && is_channel_page(&page) =>
         {

@@ -126,7 +126,7 @@ fn params(dir: &Path, last_sq: u64, state: DownloadState) -> (StreamParams, mpsc
             capture_until: None,
             retry_sleep: Duration::from_millis(10),
             progress: sender,
-            saved: None,
+            saved: Arc::default(),
             memory_limit: MEMORY_LIMIT,
             adopt_renamed: true,
         },

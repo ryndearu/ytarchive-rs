@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use reqwest::StatusCode;
+use reqwest::header::RANGE;
 
 use super::fragment::fragment_request;
 use crate::log_debug;
@@ -26,8 +27,9 @@ async fn is_served(session: &Session, url: &FragmentUrl, seq: u64) -> Option<boo
         if attempt > 0 && !sleep_or_cancel(&session.cancel, RETRY_DELAY).await {
             return None;
         }
-        // Not HEAD: YouTube answers that with 200 for any fragment.
-        let request = fragment_request(session, url, seq).timeout(PROBE_TIMEOUT);
+        // Not HEAD: YouTube answers that with 200 for any fragment. One byte
+        // is enough, and keeps the connection usable for the next request.
+        let request = fragment_request(session, url, seq).header(RANGE, "bytes=0-0").timeout(PROBE_TIMEOUT);
         let response = tokio::select! {
             biased;
             _ = session.cancel.cancelled() => return None,

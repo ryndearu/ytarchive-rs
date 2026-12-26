@@ -6,7 +6,6 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bytes::Bytes;
 use tokio::io::AsyncSeekExt;
 
 use super::Event;
@@ -36,11 +35,12 @@ fn memory_bytes(entry: Option<&Fragment>) -> u64 {
     }
 }
 
-pub async fn fragment_bytes(data: &FragData) -> io::Result<Bytes> {
-    match data {
-        // Shares the downloaded buffer instead of copying it.
-        FragData::Memory(bytes) => Ok(bytes.clone()),
-        FragData::File(path) => Ok(tokio::fs::read(path).await?.into()),
+/// Blocks.
+fn delete_frag_file(path: &Path) {
+    if let Err(error) = remove_file_with_retry(path)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        log_debug!("Could not delete the fragment file {}: {error}", path.display());
     }
 }
 
@@ -55,35 +55,9 @@ pub async fn remove_frag_files(fragments: impl IntoIterator<Item = Fragment>) {
     if paths.is_empty() {
         return;
     }
-    let removed = spawn_blocking(move || {
-        for path in paths {
-            if let Err(error) = remove_file_with_retry(&path)
-                && error.kind() != io::ErrorKind::NotFound
-            {
-                log_debug!("Could not delete the fragment file {}: {error}", path.display());
-            }
-        }
-    })
-    .await;
+    let removed = spawn_blocking(move || paths.iter().for_each(|path| delete_frag_file(path))).await;
     if let Err(error) = removed {
         log_debug!("Could not delete fragment files: {error}");
-    }
-}
-
-pub async fn remove_frag_file(data: &FragData) {
-    let FragData::File(path) = data else {
-        return;
-    };
-    let removed = spawn_blocking({
-        let path = path.clone();
-        move || remove_file_with_retry(&path)
-    })
-    .await
-    .unwrap_or_else(|error| Err(io::Error::other(error)));
-    if let Err(error) = removed
-        && error.kind() != io::ErrorKind::NotFound
-    {
-        log_debug!("Could not delete the fragment file {}: {error}", path.display());
     }
 }
 
@@ -153,24 +127,22 @@ impl TsSink {
             };
             let written = spawn_blocking({
                 let file = Arc::clone(&self.file);
-                let data = frag.data.clone();
-                let mime_type = frag.mime_type.clone();
                 let first = !self.wrote_any;
                 move || {
-                    let read;
-                    let bytes = match &data {
-                        FragData::Memory(bytes) => bytes.as_ref(),
+                    let mime_type = frag.mime_type.as_str();
+                    match frag.data {
+                        FragData::Memory(bytes) => write_for_concat(&mut &*file, &bytes, mime_type, first),
                         FragData::File(path) => {
-                            read = std::fs::read(path)?;
-                            read.as_slice()
+                            let written = std::fs::read(&path)
+                                .and_then(|bytes| write_for_concat(&mut &*file, &bytes, mime_type, first));
+                            delete_frag_file(&path);
+                            written
                         }
-                    };
-                    write_for_concat(&mut &*file, bytes, mime_type.as_str(), first)
+                    }
                 }
             })
             .await
             .unwrap_or_else(|error| Err(io::Error::other(error)));
-            remove_frag_file(&frag.data).await;
             match written {
                 Ok(bytes) => {
                     self.wrote_any = true;
