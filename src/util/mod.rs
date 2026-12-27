@@ -20,7 +20,7 @@ pub use filename::{
     NameStyle, format_filename, format_python_map, portable_file_name, sterilize_filename, unsupported_fields,
 };
 pub use files::{
-    LockRetries, apply_mode, apply_mode_async, create_temp_dir, exists, move_together, off_thread,
+    LockRetries, apply_mode, apply_mode_async, create_temp_dir, exists, move_together, off_thread, on_another_drive,
     remove_file_with_retry, rename_with_retry, rename_with_retry_async, try_delete, try_delete_all, with_lock_retry,
     write_atomic, write_file_with_mode,
 };

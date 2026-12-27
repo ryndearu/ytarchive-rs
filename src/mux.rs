@@ -2,9 +2,11 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 
-use tokio::process::Command;
+use tokio::process::{ChildStdin, Command};
+use tokio_util::io::SyncIoBridge;
 use tokio_util::sync::CancellationToken;
 
+use crate::download::PendingExport;
 use crate::error::{Error, Result};
 use crate::types::{ImageKind, LogLevel, MetaInfo};
 use crate::util::{apply_mode_async, cancelled_soon, rename_with_retry_async, resolve_program, try_delete_all};
@@ -41,6 +43,16 @@ impl MuxCommand {
         if self.output == from {
             self.output = to.to_path_buf();
         }
+    }
+
+    /// Makes ffmpeg read `input` from its standard input. False if it isn't
+    /// an input.
+    pub fn read_stdin(&mut self, input: &Path) -> bool {
+        let Some(at) = self.args.iter().position(|argument| argument == input) else { return false };
+        // `-seekable 0` before `-i`, which ffmpeg takes only for files.
+        self.args.drain(at.saturating_sub(3)..at.saturating_sub(1));
+        self.rename(input, Path::new("pipe:0"));
+        true
     }
 }
 
@@ -117,12 +129,26 @@ pub enum MuxExit {
     Cancelled,
 }
 
-/// Runs ffmpeg, passing its stderr (progress stats) through (or silencing both
+/// Writes `export` to ffmpeg's standard input. Returns its size.
+async fn feed(stdin: Option<ChildStdin>, export: Option<&PendingExport>) -> Result<u64> {
+    match (stdin, export) {
+        (Some(stdin), Some(export)) => export.write_to(SyncIoBridge::new(stdin)).await,
+        _ => Ok(0),
+    }
+}
+
+/// Runs ffmpeg with `export`, if any, as its standard input, whose size it
+/// returns too. Passes its stderr (progress stats) through (or silencing both
 /// stdout and stderr under `--quiet`). Kills ffmpeg immediately if `cancel`
 /// triggers.
-pub async fn execute(program: &str, args: &[OsString], cancel: &CancellationToken) -> MuxExit {
+pub async fn execute(
+    program: &str,
+    args: &[OsString],
+    export: Option<&PendingExport>,
+    cancel: &CancellationToken,
+) -> (MuxExit, u64) {
     if cancel.is_cancelled() {
-        return MuxExit::Cancelled;
+        return (MuxExit::Cancelled, 0);
     }
     log_debug!("Executing command: {program} {args:?}");
     let executable = resolve_program(program).await.unwrap_or_else(|| PathBuf::from(program));
@@ -132,7 +158,7 @@ pub async fn execute(program: &str, args: &[OsString], cancel: &CancellationToke
     printer::flush_async().await;
     let mut child = match Command::new(&executable)
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(if export.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(stdout)
         .stderr(stderr)
         .kill_on_drop(true)
@@ -141,23 +167,29 @@ pub async fn execute(program: &str, args: &[OsString], cancel: &CancellationToke
         Ok(child) => child,
         Err(error) => {
             log_error!("{error}");
-            return MuxExit::Code(-1);
+            return (MuxExit::Code(-1), 0);
         }
     };
+    let feeding = feed(child.stdin.take(), export);
     tokio::select! {
         biased;
         _ = cancel.cancelled() => {
             if let Err(error) = child.kill().await {
                 log_debug!("Could not kill ffmpeg after interrupt: {error}");
             }
-            MuxExit::Cancelled
+            (MuxExit::Cancelled, 0)
         }
-        status = child.wait() => match status {
-            Ok(status) if !status.success() && cancelled_soon(cancel).await => MuxExit::Cancelled,
-            Ok(status) => MuxExit::Code(exit_code(status)),
-            Err(error) => {
+        (status, fed) = async { tokio::join!(child.wait(), feeding) } => match (status, fed) {
+            (Ok(status), _) if !status.success() && cancelled_soon(cancel).await => (MuxExit::Cancelled, 0),
+            // ffmpeg takes an input that ends early for a complete one.
+            (Ok(status), Err(error)) if status.success() => {
+                log_error!("Could not pass the downloaded data to ffmpeg: {error}");
+                (MuxExit::Code(1), 0)
+            }
+            (Ok(status), fed) => (MuxExit::Code(exit_code(status)), fed.unwrap_or(0)),
+            (Err(error), _) => {
                 log_error!("{error}");
-                MuxExit::Code(-1)
+                (MuxExit::Code(-1), 0)
             }
         }
     }
@@ -181,7 +213,7 @@ pub async fn make_jpeg(program: &str, path: &Path, mode: u32, cancel: &Cancellat
     args.push(path.into());
     args.extend(["-frames:v", "1", "-c:v", "mjpeg", "-q:v", "2", "-f", "mjpeg"].map(OsString::from));
     args.push(converted.clone().into());
-    let exit = execute(program, &args, cancel).await;
+    let (exit, _) = execute(program, &args, None, cancel).await;
     if exit == MuxExit::Code(0) {
         apply_mode_async(&converted, mode).await;
         rename_with_retry_async(converted, path.to_path_buf()).await?;

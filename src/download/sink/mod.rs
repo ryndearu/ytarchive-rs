@@ -3,7 +3,7 @@ mod ts;
 use std::collections::HashSet;
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::mem;
 use std::path::{Path, PathBuf};
 
@@ -282,6 +282,18 @@ impl fmt::Debug for PendingExport {
 impl PendingExport {
     pub fn out(&self) -> &Path {
         &self.out
+    }
+
+    /// For a database that is deleted once its data is saved.
+    pub fn skip_last_checkpoint(&self) {
+        self.database.skip_last_checkpoint();
+    }
+
+    /// Writes what the `.ts` file would hold to `out` instead. Returns its size.
+    pub async fn write_to(&self, out: impl Write + Send + 'static) -> Result<u64> {
+        let database = self.database.clone();
+        let (_, bytes) = spawn_blocking(move || database.write_to(out)).await.map_err(io::Error::other)??;
+        Ok(bytes)
     }
 
     pub async fn export(self) -> Result<()> {

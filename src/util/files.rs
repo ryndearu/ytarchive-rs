@@ -198,6 +198,22 @@ fn copy_file_data(src: &Path, dst: &Path, mode: u32, cancel: &CancellationToken)
     Ok(())
 }
 
+/// Whether files in the folder `from` can only be copied to `to`, tried with an
+/// empty file called `name`.
+pub fn on_another_drive(from: &Path, to: &Path, name: &str) -> bool {
+    let (source, target) = (from.join(name), to.join(name));
+    let renamed = fs::File::create_new(&source).map(drop).and_then(|()| rename_with_retry(&source, &target));
+    let crosses = renamed.as_ref().is_err_and(only_copies);
+    if let Err(error) = remove_file_with_retry(if renamed.is_ok() { &target } else { &source }) {
+        crate::log_debug!("Could not delete the empty file {name}: {error}");
+    }
+    crosses
+}
+
+fn only_copies(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::CrossesDevices | io::ErrorKind::Unsupported)
+}
+
 /// How `place` brought a file to its destination.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Placed {
@@ -222,7 +238,7 @@ fn place(src: &Path, dst: &Path, mode: u32, cancel: &CancellationToken) -> io::R
         Err(error) if error.kind() == io::ErrorKind::NotFound && !src.exists() => return Ok(Placed::Not),
         // Any other failure would copy a file that stays where it is (e.g.
         // one held by antivirus), leaving two of a multi-GB file.
-        Err(error) if matches!(error.kind(), io::ErrorKind::CrossesDevices | io::ErrorKind::Unsupported) => {
+        Err(error) if only_copies(&error) => {
             log_debug!("Rename failed ({error}); copying {} instead", src.display());
             log_info!("Moving file {} to {}", src.display(), dst.display());
         }

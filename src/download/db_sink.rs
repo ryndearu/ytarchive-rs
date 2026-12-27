@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use rusqlite::blob::Blob;
+use rusqlite::config::DbConfig;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, MAIN_DB, OpenFlags, params};
 
@@ -16,6 +17,7 @@ use crate::session::Session;
 use crate::types::{DataType, FragData, Fragment, FragmentUrl, SavedDownload};
 use crate::util::{apply_mode, lock, remove_file_with_retry};
 
+#[derive(Clone)]
 pub struct DbSink {
     /// Shared so database operations can run on a blocking thread.
     conn: Arc<Mutex<Connection>>,
@@ -122,6 +124,14 @@ impl DbSink {
 
     pub async fn open_async(path: PathBuf) -> Result<Self> {
         spawn_blocking(move || Self::open(&path)).await.map_err(io::Error::other)?
+    }
+
+    /// Leaves the WAL as it is when the database is closed. A later run still
+    /// reads it, as after a crash.
+    pub fn skip_last_checkpoint(&self) {
+        if let Err(error) = lock(&self.conn).set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true) {
+            log_debug!("Could not turn off the last checkpoint of {}: {error}", self.path.display());
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -363,8 +373,13 @@ impl DbSink {
     }
 
     fn write_export(&self, out: &Path, mode: u32) -> Result<(u64, u64)> {
-        let mut file = BufWriter::with_capacity(EXPORT_BUFFER, File::create(out)?);
+        let file = File::create(out)?;
         apply_mode(out, mode);
+        self.write_to(file)
+    }
+
+    pub fn write_to(&self, out: impl Write) -> Result<(u64, u64)> {
+        let mut file = BufWriter::with_capacity(EXPORT_BUFFER, out);
         let conn = lock(&self.conn);
         // `data` is NULL for rows to stream; `length` doesn't read the blob.
         let mut stmt =

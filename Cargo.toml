@@ -26,7 +26,7 @@ serde_json = "1.0.157"
 thiserror = "2.0.24"
 time = { version = "0.3.55", default-features = false, features = ["formatting", "local-offset", "macros", "parsing"] }
 tokio = { version = "1.55.0", features = ["rt", "macros", "fs", "io-util", "process", "signal", "sync", "time"] }
-tokio-util = "0.7.20"
+tokio-util = { version = "0.7.20", features = ["io-util"] }
 # Not used directly: compiles out the HTTP crates' logging, which nothing
 # reads (log.rs is our own), for a 4% smaller binary.
 log = { version = "0.4.35", default-features = false, features = ["max_level_off"] }

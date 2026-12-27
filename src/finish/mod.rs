@@ -105,19 +105,24 @@ impl Finish<'_> {
     }
 
     /// Runs `command` with `part_of` its output, which exists afterwards only
-    /// if ffmpeg exits with 0.
-    async fn mux_to_part(&self, command: &MuxCommand, cancel: &CancellationToken) -> (MuxExit, PathBuf) {
+    /// if ffmpeg exits with 0. Also returns how much of `export` ffmpeg got.
+    async fn mux_to_part(
+        &self,
+        command: &MuxCommand,
+        export: Option<&PendingExport>,
+        cancel: &CancellationToken,
+    ) -> (MuxExit, PathBuf, u64) {
         let part = self.part_of(&command.output);
         // ffmpeg doesn't replace a file.
         try_delete_all(vec![part.clone()]).await;
         let mut command = command.clone();
         let output = command.output.clone();
         command.rename(&output, &part);
-        let exit = mux::execute(&self.opts.ffmpeg_path, &command.args, cancel).await;
+        let (exit, exported) = mux::execute(&self.opts.ffmpeg_path, &command.args, export, cancel).await;
         if exit != MuxExit::Code(0) {
             try_delete_all(vec![part.clone()]).await;
         }
-        (exit, part)
+        (exit, part, exported)
     }
 
     /// Gives this recording's files the first of `name`, `name-1`, `name-2`, …

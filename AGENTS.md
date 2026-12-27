@@ -73,6 +73,8 @@ cargo clippy -q --all-targets --profile fast -- -D warnings
 - Never delete `.ts` files on ffmpeg's exit code 0 alone: it stops at bad data without an error, so `finish/merge.rs` also compares sizes (`cut_short`).
 - No `sync_all` in `util::write_atomic`: saves get 20× slower and resume gets no safer (`.ts` data isn't synced either).
 - Measure on a slow disk before changing `wal_autocheckpoint` (`download/db_sink.rs`); larger values make single inserts pause longer.
+- Keep WAL: `journal_mode = TRUNCATE` writes 30% less at the same speed on SSDs, but was about 70% slower on a simulated SD card.
+- Move a database together with its `-wal` file, which can hold fragments: after a crash, and after a normal close too (`skip_last_checkpoint`).
 - No larger SQLite pages (16 and 64 KiB tried: no faster, and slower for 64 KB fragments).
 - Renaming the SQLite `urls`/`meta` tables or keys needs handling for old databases; `--recover-private` reads them later.
 - No index on `segments` (tried: resume no faster, inserts 7% slower).
@@ -123,8 +125,8 @@ Flow: `main` → `cli` → `run` → `prepare` → `download` → `finish`.
 | `session` | Per-stream shared state: URLs, live/unavailable flags, refreshes (every 5 hours) |
 | `stream_meta` | Filename-template values and file metadata |
 | `download/` | `mod` (`StreamParams`, `CaptureUntil`, `MEMORY_LIMIT`, `StateSaver`), `stream` (workers → sink), `worker` (dispatch), `fragment` (one request, also used by `recovery`, and its retries), `oldest` (which fragments are still served), `recovery` (`--recover-private`), `sink/` (`ts` writer, strips `sidx`/`ftyp` so fragments concatenate), `db_sink` (SQLite) |
-| `finish/` | Ctrl-C choices, moves, `merge` (normal end) |
-| `mux` | ffmpeg command |
+| `finish/` | Ctrl-C choices, moves, `merge` (normal end; muxes straight from the temp folder when it can) |
+| `mux` | ffmpeg command; pipes a database to it |
 | `output` | Final/temp paths, state files, cleanup |
 | `http`, `cookies` | HTTP client; cookies for our requests, and the lock other ytarchive programs wait for before running yt-dlp |
 | `util/` | `files` (permissions, Windows retries, atomic writes), `filename`, `backoff` (failing channel checks), locks, sleeps |

@@ -218,6 +218,20 @@ async fn finish_skips_muxing_when_move_fails() {
     assert!(!finish.saved, "a later run must resume");
 }
 
+/// With the temp folder on another drive, a mux that fails leaves everything
+/// for the usual way, which copies the data first.
+#[tokio::test]
+async fn failed_mux_from_the_temp_folder_changes_nothing() {
+    let (dir, plan, state_file) = downloaded("mux-from-temp");
+    let opts = Options { ffmpeg_path: idle_ffmpeg(&dir), ..Default::default() };
+    fs::write(plan.temp(".f140.ts"), [0; 80_000]).unwrap();
+    let mut finish = finish_of(&opts, &plan, &state_file);
+    assert_eq!(finish.mux_directly(&mut None).await, None);
+    assert!(!finish.saved && state_file.exists());
+    assert!(plan.temp(".f140.ts").exists() && plan.temp(".jpg").exists());
+    assert!(!plan.final_path(".f140.ts").exists() && !plan.final_path(".jpg").exists());
+}
+
 /// ffmpeg exits with 0 after stopping at data it can't read. The downloaded
 /// data is then the only complete copy, so it stays.
 #[tokio::test]
@@ -242,6 +256,6 @@ async fn output_cut_short_keeps_the_ts_files() {
     ] {
         fs::write(plan.final_path(".f299.ts"), vec![0; downloaded]).unwrap();
         fs::write(&output, vec![0; muxed]).unwrap();
-        assert_eq!(merge::cut_short(&output, vec![input.clone()], 12).await, cut, "{name}");
+        assert_eq!(merge::cut_short(&output, vec![input.clone()], 0, 12).await, cut, "{name}");
     }
 }
