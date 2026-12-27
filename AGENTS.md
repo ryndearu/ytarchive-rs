@@ -27,7 +27,7 @@ Before working on one of these, read its section in `docs/DEVELOPMENT.md` (`grep
 - Must build and pass tests on Windows, Linux, and macOS (x64, arm64). No Unix assumptions, tests included (`/tmp`, `sh`, unescaped paths in JSON); gate platform code with `#[cfg(...)]`.
 - Blocking work (files, SQLite) goes in `spawn_blocking`, or it stalls every download. For single lookups: `util::exists`, `util::resolve_program`, `util::apply_mode_async`.
 - Print only through `log` and `printer` (`println!` can panic or hang). Call `printer::flush_async` before a prompt or a program that prints.
-- One primary module per file; split files over 800 lines only while editing them. Leave untouched files alone unless asked.
+- One primary module per file; split files over 500 lines only while editing them. Leave untouched files alone unless asked.
 - Shared types live in `src/types/`; update them before the feature using them.
 - No clippy warnings. Silence false positives with a narrow `#[expect(..., reason = "...")]`, never a crate-wide `allow`.
 - Outside tests, no `unwrap()`/`expect()`, `panic!`, `unreachable!`, `todo!`, `dbg!`, unchecked indexing, or `let _ =` on a `Result`. `clippy.toml` lists functions with a replacement here. Use `util::lock` for mutexes, `util::apply_mode` for permissions that may fail.
@@ -52,7 +52,7 @@ cargo clippy -q --all-targets --profile fast -- -D warnings
 - Local binary: `cargo build --profile fast` (`target/fast/`).
 - Test only downloads, storage, muxing, and what fails silently or is hard to trigger (quality and start selection, file names, yt-dlp output and errors, watch pages, cookies, invalid options). Check the rest with a real run.
 - Bug fixes need no new test if types, existing tests, or a real run cover them. For another input, add a case to a table-driven test (named in each assert).
-- Unit tests stay inline if the file fits in 800 lines; otherwise the module is a folder with a `tests.rs`.
+- Unit tests stay inline if the file fits in 500 lines; otherwise the module is a folder with a `tests.rs`.
 - Helpers: `test_http.rs` (HTTP servers, temp dirs), `download/tests/` (fake googlevideo server).
 - Download or mux changes also need a real run of at most 15 seconds, in the background, checked with ffprobe: `--live-from now --capture-duration 15s -o '/tmp/x/%(id)s' URL QUALITY`.
 - `docs/NOT_TESTED.md` lists what isn't verified (never CI jobs); delete a line once verified.
@@ -85,7 +85,7 @@ Flow: `main` → `cli` → `run` → `prepare` → `download` → `finish`. Not 
 | `prepare` | Input URL → formats and stream facts (extraction, kept databases) |
 | `video_info/` | `watch_mode` (default), `ytdlp_mode` (`--ytdlp-info`, or an unreadable watch page), `player` (watch page), `wait` (scheduled streams), `channel` (channel `/live`) |
 | `watch_page` | Embedded JSON from watch and `/streams` pages |
-| `ytdlp` | Runs yt-dlp, parses its JSON, probes `X-Head-Seqnum` |
+| `ytdlp/` | `mod` (extraction and its retries, probes `X-Head-Seqnum`), `process` (runs yt-dlp), `parse` (its JSON), `failure` (its errors) |
 | `live_from` | Start sequence math; duration and clock time parsing |
 | `session` | Per-stream shared state: URLs, live/unavailable flags, refreshes |
 | `stream_meta` | Filename-template values and file metadata |
