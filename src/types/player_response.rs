@@ -97,9 +97,6 @@ wrap! {
     MetadataRow { badges: Vec<MetadataBadge> },
     MetadataBadge { badge_view_model: LockupBadge },
     LockupBadge { badge_style: LockupBadgeStyle },
-    ThumbnailOverlay { thumbnail_overlay_time_status_renderer: VideoBadge },
-    Badge { metadata_badge_renderer: VideoBadge },
-    VideoBadge { style: VideoBadgeStyle },
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -108,17 +105,6 @@ pub enum LockupBadgeStyle {
     MembersOnly,
     #[serde(rename = "THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE")]
     Live,
-    #[default]
-    #[serde(other)]
-    Other,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-pub enum VideoBadgeStyle {
-    #[serde(rename = "LIVE")]
-    Live,
-    #[serde(rename = "BADGE_STYLE_TYPE_MEMBERS_ONLY")]
-    MembersOnly,
     #[default]
     #[serde(other)]
     Other,
@@ -195,8 +181,6 @@ pub struct TabRenderer {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RichItemContent {
-    /// The older layout; YouTube now sends `lockup_view_model` instead.
-    pub video_renderer: VideoRenderer,
     pub lockup_view_model: LockupViewModel,
 }
 
@@ -213,12 +197,4 @@ pub struct LockupViewModel {
 pub struct ThumbnailViewOverlay {
     pub thumbnail_bottom_overlay_view_model: BottomOverlay,
     pub thumbnail_overlay_badge_view_model: OverlayBadges,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct VideoRenderer {
-    pub video_id: String,
-    pub thumbnail_overlays: Vec<ThumbnailOverlay>,
-    pub badges: Vec<Badge>,
 }

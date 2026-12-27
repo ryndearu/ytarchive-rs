@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::{Error, Result};
 use crate::http::{Http, may_pass};
 use crate::input_url::watch_url;
-use crate::types::player_response::{LockupBadgeStyle, ResponseContext, RichGridContent, VideoBadgeStyle};
+use crate::types::player_response::{LockupBadgeStyle, ResponseContext, RichGridContent};
 use crate::types::{PlayerResponse, RichItemContent, YtInitialData};
 use crate::{log, log_debug, log_warn};
 
@@ -151,38 +151,24 @@ impl StreamItem<'_> {
             .iter()
             .flat_map(|row| &row.badges)
             .any(|badge| badge.badge_view_model.badge_style == LockupBadgeStyle::MembersOnly)
-            || self
-                .content
-                .video_renderer
-                .badges
-                .iter()
-                .any(|badge| badge.metadata_badge_renderer.style == VideoBadgeStyle::MembersOnly)
     }
 }
 
-/// Reads either `/streams` layout; `None` for an item that isn't a video.
+/// `None` for an item that isn't a video.
 fn stream_item(content: &RichItemContent) -> Option<StreamItem<'_>> {
     let lockup = &content.lockup_view_model;
-    if !lockup.content_id.is_empty() {
-        let live = lockup.content_image.thumbnail_view_model.overlays.iter().any(|overlay| {
-            overlay
-                .thumbnail_bottom_overlay_view_model
-                .badges
-                .iter()
-                .chain(&overlay.thumbnail_overlay_badge_view_model.thumbnail_badges)
-                .any(|badge| badge.thumbnail_badge_view_model.badge_style == LockupBadgeStyle::Live)
-        });
-        return Some(StreamItem { id: &lockup.content_id, live, content });
-    }
-    let video = &content.video_renderer;
-    if video.video_id.is_empty() {
+    if lockup.content_id.is_empty() {
         return None;
     }
-    let live = video
-        .thumbnail_overlays
-        .iter()
-        .any(|overlay| overlay.thumbnail_overlay_time_status_renderer.style == VideoBadgeStyle::Live);
-    Some(StreamItem { id: &video.video_id, live, content })
+    let live = lockup.content_image.thumbnail_view_model.overlays.iter().any(|overlay| {
+        overlay
+            .thumbnail_bottom_overlay_view_model
+            .badges
+            .iter()
+            .chain(&overlay.thumbnail_overlay_badge_view_model.thumbnail_badges)
+            .any(|badge| badge.thumbnail_badge_view_model.badge_style == LockupBadgeStyle::Live)
+    });
+    Some(StreamItem { id: &lockup.content_id, live, content })
 }
 
 enum StreamsPage {
@@ -302,31 +288,17 @@ mod tests {
         assert_eq!(video_id_from_watch_page_bytes(b"<html>"), None);
     }
 
-    #[derive(Clone, Copy)]
-    enum Layout {
-        VideoRenderer,
-        Lockup,
-    }
-
-    fn item_in(layout: Layout, id: &str, live: bool, members: bool) -> serde_json::Value {
-        let content = match layout {
-            Layout::VideoRenderer => serde_json::json!({"videoRenderer":{
-                "videoId": id,
-                "thumbnailOverlays": [{"thumbnailOverlayTimeStatusRenderer":{"style": if live {"LIVE"} else {"DEFAULT"}}}],
-                "badges": if members { serde_json::json!([{"metadataBadgeRenderer":{"style":"BADGE_STYLE_TYPE_MEMBERS_ONLY"}}]) } else { serde_json::json!([]) }
-            }}),
-            Layout::Lockup => serde_json::json!({"lockupViewModel":{
-                "contentId": id,
-                "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
-                "contentImage": {"thumbnailViewModel": {"overlays": [{"thumbnailBottomOverlayViewModel": {"badges": [
-                    {"thumbnailBadgeViewModel": {"badgeStyle": if live {"THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE"} else {"THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT"}}}
-                ]}}]}},
-                "metadata": {"lockupMetadataViewModel": {"metadata": {"contentMetadataViewModel": {"metadataRows": [
-                    {"badges": if members { serde_json::json!([{"badgeViewModel":{"badgeStyle":"BADGE_MEMBERS_ONLY"}}]) } else { serde_json::json!([]) }}
-                ]}}}}
-            }}),
-        };
-        serde_json::json!({"richItemRenderer":{"content": content}})
+    fn item(id: &str, live: bool, members: bool) -> serde_json::Value {
+        serde_json::json!({"richItemRenderer":{"content":{"lockupViewModel":{
+            "contentId": id,
+            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+            "contentImage": {"thumbnailViewModel": {"overlays": [{"thumbnailBottomOverlayViewModel": {"badges": [
+                {"thumbnailBadgeViewModel": {"badgeStyle": if live {"THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE"} else {"THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT"}}}
+            ]}}]}},
+            "metadata": {"lockupMetadataViewModel": {"metadata": {"contentMetadataViewModel": {"metadataRows": [
+                {"badges": if members { serde_json::json!([{"badgeViewModel":{"badgeStyle":"BADGE_MEMBERS_ONLY"}}]) } else { serde_json::json!([]) }}
+            ]}}}}
+        }}}})
     }
 
     fn initial_data(items: Vec<serde_json::Value>) -> YtInitialData {
@@ -342,32 +314,23 @@ mod tests {
     fn finds_live_stream() {
         let empty = HashSet::new();
         let skip = HashSet::from(["b".to_string()]);
-        for layout in [Layout::VideoRenderer, Layout::Lockup] {
-            let item = |id, live, members| item_in(layout, id, live, members);
-            let data = initial_data(vec![item("a", false, false), item("b", true, false), item("c", true, true)]);
-            let members_first =
-                initial_data(vec![item("m", true, true), item("p", true, false), item("n", false, false)]);
-            let cases = [
-                ("any", &data, MembersFilter::Any, &empty, Some("b")),
-                ("members only", &data, MembersFilter::Only, &empty, Some("c")),
-                ("skipped", &data, MembersFilter::Any, &skip, Some("c")),
-                ("no cookies", &members_first, MembersFilter::Exclude, &empty, Some("p")),
-                ("cookies", &members_first, MembersFilter::Any, &empty, Some("m")),
-            ];
-            for (case, data, members, skip_ids, expected) in cases {
-                let expected = expected.map(|id| format!("https://www.youtube.com/watch?v={id}"));
-                let layout_name = match layout {
-                    Layout::VideoRenderer => "videoRenderer",
-                    Layout::Lockup => "lockupViewModel",
-                };
-                assert_eq!(newest_live_stream(data, members, skip_ids), expected, "case {case} ({layout_name})");
-            }
+        let data = initial_data(vec![item("a", false, false), item("b", true, false), item("c", true, true)]);
+        let members_first = initial_data(vec![item("m", true, true), item("p", true, false), item("n", false, false)]);
+        let cases = [
+            ("any", &data, MembersFilter::Any, &empty, Some("b")),
+            ("members only", &data, MembersFilter::Only, &empty, Some("c")),
+            ("skipped", &data, MembersFilter::Any, &skip, Some("c")),
+            ("no cookies", &members_first, MembersFilter::Exclude, &empty, Some("p")),
+            ("cookies", &members_first, MembersFilter::Any, &empty, Some("m")),
+        ];
+        for (case, data, members, skip_ids, expected) in cases {
+            let expected = expected.map(|id| format!("https://www.youtube.com/watch?v={id}"));
+            assert_eq!(newest_live_stream(data, members, skip_ids), expected, "case {case}");
         }
 
         // Go stopped after 5 entries.
-        let mut items: Vec<_> =
-            (0..29).map(|number| item_in(Layout::Lockup, &number.to_string(), false, false)).collect();
-        items.push(item_in(Layout::Lockup, "late", true, false));
+        let mut items: Vec<_> = (0..29).map(|number| item(&number.to_string(), false, false)).collect();
+        items.push(item("late", true, false));
         let found = newest_live_stream(&initial_data(items), MembersFilter::Any, &empty);
         assert_eq!(found.as_deref(), Some("https://www.youtube.com/watch?v=late"));
     }

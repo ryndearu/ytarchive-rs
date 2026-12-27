@@ -57,8 +57,8 @@ pub enum Error {
     #[error("no stream is live on the channel")]
     NoLiveStream,
 
-    /// A page without the data it should have (consent wall, captcha, cut
-    /// off, or a layout change).
+    /// A page without the data it should have (captcha, cut off, or a
+    /// layout change).
     #[error("{0}")]
     BadPage(String),
 
