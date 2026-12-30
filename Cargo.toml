@@ -11,14 +11,7 @@ repository = "https://github.com/ryndearu/ytarchive-rs"
 bytes = "1.12.2"
 clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 # rustls with `ring`: no OpenSSL, cmake, or nasm; certificates from the OS store.
-reqwest = { version = "0.13.5", default-features = false, features = [
-    "rustls-no-provider",
-    "http2",
-    "cookies",
-    "gzip",
-    "brotli",
-    "socks",
-] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "http2", "cookies", "gzip", "brotli", "socks"] }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 rusqlite = { version = "0.44.0", default-features = false, features = ["blob", "bundled", "cache"] }
 serde = { version = "1.0.230", features = ["derive"] }
@@ -61,20 +54,7 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 
-# Local test builds (`cargo build --profile fast`): as fast as possible to
-# compile. Downloads are as fast unoptimized; the binary is twice the size.
-[profile.fast]
-inherits = "release"
-opt-level = 0
-overflow-checks = true
-debug-assertions = true
-lto = "off"
-codegen-units = 128
-incremental = true
-
+# Everyday builds and tests. Downloads are as fast unoptimized.
 # File and line in backtraces, at 40% of the full debug info's size.
 [profile.dev]
 debug = "line-tables-only"
-
-[profile.dev.package."*"]
-opt-level = 2

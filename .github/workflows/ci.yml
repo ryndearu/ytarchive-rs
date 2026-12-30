@@ -46,6 +46,6 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo fmt --check
       - name: Clippy
-        run: cargo clippy --all-targets --profile fast --locked -- -D warnings
+        run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test
-        run: cargo test --profile fast --locked
+        run: cargo test --locked

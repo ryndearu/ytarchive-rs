@@ -43,13 +43,13 @@ Before pushing, run separately (clippy is the typecheck; no `cargo check`):
 
 ```sh
 cargo fmt
-cargo test -q --profile fast
-cargo clippy -q --all-targets --profile fast -- -D warnings
+cargo test -q
+cargo clippy -q --all-targets -- -D warnings
 ```
 
-- While working: `cargo test -q --profile fast <name>` after each change, clippy after related ones, the full suite only for broad ones. Reuse passing checks while inputs are unchanged. Rerun only a failed target, once, without `-q`.
+- While working: `cargo test -q <name>` after each change, clippy after related ones, the full suite only for broad ones. Reuse passing checks while inputs are unchanged. Rerun only a failed target, once, without `-q`.
 - Run a baseline only if a failure may predate your change; report it.
-- Local binary: `cargo build --profile fast` (`target/fast/`).
+- Local binary: `cargo build` (`target/debug/`).
 - Test only downloads, storage, muxing, and what fails silently or is hard to trigger (quality and start selection, file names, yt-dlp output and errors, watch pages, cookies, invalid options). Check the rest with a real run.
 - Bug fixes need no new test if types, existing tests, or a real run cover them. For another input, add a case to a table-driven test (named in each assert).
 - Unit tests stay inline if the file fits in 500 lines; otherwise the module is a folder with a `tests.rs`.
